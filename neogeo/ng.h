@@ -90,6 +90,9 @@ void ng_run_frame(uint32_t inputs);
  * end. Either way each row is what MAME's line timing makes of it: the
  * pictures are the same. */
 void ng_set_row_hook(void (*hook)(int row));
+/* hook(row) just after row `row` of the picture was drawn, by the core that
+ * drew it (an overlay of the board's, drawn over that row). NULL: none. */
+void ng_set_row_drawn_hook(void (*hook)(int row));
 /* 0: the next frames' pictures are not drawn (the frameskip); the machine
  * runs the same */
 void ng_set_draw(int on);

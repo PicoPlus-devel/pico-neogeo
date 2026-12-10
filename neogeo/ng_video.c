@@ -1153,6 +1153,8 @@ static void NG_HOT(stage_d)(uint32_t n)
         NG_PROF_BEGIN();
         draw_line(prev, n);
         NG_PROF_END(NG_PROF_DRAW);
+        if (ng.row_drawn)
+            ng.row_drawn(prev - NG_PIC_TOP);
         if (fbufs)
             __atomic_store_n(&fb_busy[n % FBUF], 0, __ATOMIC_RELEASE);
         else
@@ -1344,6 +1346,11 @@ void ng_video_init(void)
 {
     make_levels();
     ng.draw_on = 1;
+}
+
+void ng_set_row_drawn_hook(void (*hook)(int row))
+{
+    ng.row_drawn = hook;
 }
 
 void ng_set_row_hook(void (*hook)(int row))

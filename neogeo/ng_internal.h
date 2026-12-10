@@ -110,6 +110,7 @@ typedef struct
     void (*draw_tick)(void); /* async, the host's tests: after line starts are handed over */
     uint8_t draw_on;
     void (*row_hook)(int row);
+    void (*row_drawn)(int row);
     uint16_t *fb;
     int fb_stride;
     uint32_t c_mask; /* the sprites' graphics address mask (in pixels) */

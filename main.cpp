@@ -925,7 +925,9 @@ static int takeRestartStart()
 
 // While core0 erases or programs flash the QMI reads neither flash nor
 // PSRAM, and core1 goes on (the display): its loop (soundTask()) calls into
-// flash (hstx_getframecounter()), so it is held at its start meanwhile.
+// flash (hstx_getframecounter()), so it is held at its start meanwhile. It is
+// held too while a game is set up (startGame()): out of the drawing and the
+// samples' reader, whose state that resets.
 static volatile bool core1Hold = false, core1Held = false;
 
 static void holdCore1(bool on)
@@ -1213,6 +1215,10 @@ static void startGame(int g)
 {
     const uint64_t t0 = Frens::time_us();
     waitSound(); // core1 is not making sound while the machine is set up
+    // nor drawing, nor reading the card: core1 looks at the drawing's state
+    // (the video RAM writes logged by the game before, ng_video_work()) and
+    // the samples' reader's in its loop, which the set-up below resets
+    holdCore1(true);
     drawLoadingScreen(g);
     freePsramRegions();
 
@@ -1223,6 +1229,7 @@ static void startGame(int g)
                (unsigned long)(flashRoom / 1024));
         drawFailedScreen(g, flashBase ? "It is too large for this board yet." : "It does not fit this board's PSRAM.");
         state = State::Failed;
+        holdCore1(false);
         return;
     }
     if (pl.missing)
@@ -1239,6 +1246,7 @@ static void startGame(int g)
                    (unsigned long)(flashBytes(pl.flash) / 1024), (unsigned long)(flashRoom / 1024));
             drawFailedScreen(g, "It is too large for this board yet.");
             state = State::Failed;
+            holdCore1(false);
             return;
         }
         if (!flashPartValid(g, pl.flash))
@@ -1247,6 +1255,7 @@ static void startGame(int g)
             {
                 drawFailedScreen(g, why);
                 state = State::Failed;
+                holdCore1(false);
                 return;
             }
             restartToStart(g); // see restartToStart()
@@ -1281,6 +1290,7 @@ static void startGame(int g)
                 freePsramRegions();
                 drawFailedScreen(g, mem ? "Its files could not be read." : "It does not fit this board's PSRAM.");
                 state = State::Failed;
+                holdCore1(false);
                 return;
             }
             data[R_VA] = mem;
@@ -1298,6 +1308,7 @@ static void startGame(int g)
             freePsramRegions();
             drawFailedScreen(g, psramRegion[r] ? "Its files could not be read." : "It does not fit this board's PSRAM.");
             state = State::Failed;
+            holdCore1(false);
             return;
         }
         (pl.flash[r] ? dataHi : data)[r] = psramRegion[r];
@@ -1353,6 +1364,7 @@ static void startGame(int g)
         freePsramRegions();
         drawFailedScreen(g, "Its files do not make a cartridge.");
         state = State::Failed;
+        holdCore1(false);
         return;
     }
     startSpriteFetch();
@@ -1361,6 +1373,7 @@ static void startGame(int g)
         ng_synth_start(nullptr, rom.va_size, nullptr, games[g].size[R_VB], SAMPLERATE);
     else
         ng_synth_start(rom.va, rom.va_size, rom.vb, rom.vb_size, SAMPLERATE);
+    holdCore1(false);
     soundStart();
     vstreamOn = streamed; // core1 idle (soundStart()): it looks at the logs from the next frame on
     sdstream_run(streamed);
@@ -2214,8 +2227,42 @@ static bool __not_in_flash_func(rowDue)(int row)
     return (int32_t)(time_us_32() - due) >= 0;
 }
 
-// The row hook on core1 (rowDue() was waited for): the stats and the frame
-// rate's overlay.
+// The frame rate's overlay: two digits over the picture's top left, stamped
+// into each of its rows 0-7 just after the row is drawn (by the core that drew
+// it), so that every picture goes out with it, however late the 68000's frame
+// ends. The font's rows are kept in SRAM, made again when the number changes.
+static volatile bool fpsOverlayOn = false;
+static uint16_t fpsGlyph[FONT_CHAR_HEIGHT]; // bit x: pixel x of 16 set
+static uint32_t fpsGlyphOf = ~0u;
+static uint16_t *fpsRow0; // the picture's row 0 (rows SCREENWIDTH apart, as the drawing's)
+
+static void fpsOverlayUpdate()
+{
+    const bool on = settings.flags.displayFrameRate;
+    if (on && fps != fpsGlyphOf)
+    {
+        const char s[2] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10)};
+        for (int line = 0; line < FONT_CHAR_HEIGHT; line++)
+            fpsGlyph[line] = (uint16_t)((uint8_t)getcharslicefrom8x8font(s[0], line) |
+                                        (uint8_t)getcharslicefrom8x8font(s[1], line) << 8);
+        fpsGlyphOf = fps;
+    }
+    if (!fpsRow0)
+        fpsRow0 = fbLine(PIC_Y);
+    fpsOverlayOn = on;
+}
+
+static void __not_in_flash_func(rowDrawn)(int row)
+{
+    if (row >= FONT_CHAR_HEIGHT || !fpsOverlayOn)
+        return;
+    uint16_t *dst = fpsRow0 + row * SCREENWIDTH;
+    uint32_t bits = fpsGlyph[row];
+    for (int x = 0; x < 2 * FONT_CHAR_WIDTH; x++, bits >>= 1)
+        dst[x] = (bits & 1) ? 0x7fff : 0x0000;
+}
+
+// The row hook on core1 (rowDue() was waited for): the stats.
 static void __not_in_flash_func(rowHookCore1)(int row)
 {
 #if NG_FRAME_STATS
@@ -2317,12 +2364,6 @@ static void __not_in_flash_func(rowHook)(int row)
             stats.slack_min = slack;
     }
 #endif
-    if (row == 8 && settings.flags.displayFrameRate)
-    {
-        // the frame rate over the picture's top left, rows 0-7 drawn
-        char s[3] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10), 0};
-        screenText(0, PIC_Y / 8, s, rgb(255, 255, 255), rgb(0, 0, 0));
-    }
     if ((row & 63) == 0)
     {
         if (!extAudio())
@@ -3326,14 +3367,8 @@ static void processPerFrame()
         hdmiToCore1(soundOnCore1 && !extAudio());
         if (vstreamOn && !sdstream_active())
             sdstream_run(1); // after the menu
+        fpsOverlayUpdate();
         ng_run_frame(in);
-        if (drawOnCore1 && drawing && settings.flags.displayFrameRate)
-        {
-            // over the picture's top left, shown in the next display frame
-            // (the next picture's rows are drawn after the display sent them)
-            char s[3] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10), 0};
-            screenText(0, PIC_Y / 8, s, rgb(255, 255, 255), rgb(0, 0, 0));
-        }
 #if NG_FRAME_STATS
         const uint32_t tRun = time_us_32();
 #endif
@@ -3426,6 +3461,7 @@ int main()
 
     ng_set_framebuffer(fbLine(PIC_Y), SCREENWIDTH);
     ng_set_row_hook(rowHook);
+    ng_set_row_drawn_hook(rowDrawn);
     drawOnCore1Start();
     printf("Drawing on core1\n");
     // the video RAM the drawing never reads, in PSRAM (without PSRAM no game
