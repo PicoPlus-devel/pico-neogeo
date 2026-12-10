@@ -10,11 +10,13 @@
 extern "C" {
 #endif
 
-/* The places on the card of the sample files (B's when vb_size), the card
- * on SPI `spi` (an spi_inst_t *) with chip select cs_pin. 0: they cannot be
- * read this way (no hardware SPI, clusters under 4 KB, too fragmented, no
- * DMA channels). FatFs's, before the reader runs. */
-int sdstream_open(void *spi, unsigned cs_pin, const char *path_a, uint32_t va_size, const char *path_b,
+/* The places on the card of the samples: va_size bytes of the file at
+ * `path` from byte va_ofs, then B's (vb_size, from vb_ofs); the offsets
+ * multiples of NG_VBLK (the game's optimized copy, ngo.h). The card on SPI
+ * `spi` (an spi_inst_t *) with chip select cs_pin. 0: they cannot be read
+ * this way (no hardware SPI, clusters under 4 KB, too fragmented, no DMA
+ * channels). FatFs's, before the reader runs. */
+int sdstream_open(void *spi, unsigned cs_pin, const char *path, uint32_t va_ofs, uint32_t va_size, uint32_t vb_ofs,
                   uint32_t vb_size);
 
 /* core1, often: a little of the reading (while it may) */

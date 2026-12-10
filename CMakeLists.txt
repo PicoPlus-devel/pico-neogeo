@@ -106,6 +106,7 @@ set(NG_M68K_SRC
 
 add_executable(${projectname}
     main.cpp
+    ngo.c
     sdstream.c
     splash.cpp
     ${NG_CORE_SRC}

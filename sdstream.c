@@ -101,32 +101,38 @@ static int free_channel(void)
 
 /* --- The files' places ------------------------------------------------------------ */
 
-/* the runs of a file of `blocks` blocks, numbered from `first` */
-static int map_file(const char *path, uint32_t first, uint32_t blocks)
+/* the runs of `blocks` blocks of the file from byte ofs (a multiple of
+ * NG_VBLK), numbered from `first` */
+static int map_file(const char *path, uint32_t ofs, uint32_t first, uint32_t blocks)
 {
     FIL fil;
     if (f_open(&fil, path, FA_READ) != FR_OK)
         return 0;
     FATFS *fs = fil.obj.fs;
     const uint32_t csize = fs->csize, bytes = csize * 512;
-    int ok = bytes >= NG_VBLK && (uint64_t)blocks * NG_VBLK <= f_size(&fil);
-    const uint32_t per = bytes / NG_VBLK; /* blocks a cluster */
-    for (uint32_t b = 0; ok && b < blocks; b += per)
+    int ok = bytes >= NG_VBLK && ofs % NG_VBLK == 0 && (uint64_t)ofs + (uint64_t)blocks * NG_VBLK <= f_size(&fil);
+    uint32_t cl_at = ~0u, cl_sector = 0; /* the cluster looked up last: its index in the file, its first sector */
+    for (uint32_t b = 0; ok && b < blocks; b++)
     {
-        /* the cluster of byte b * NG_VBLK + 1 (f_lseek() to a cluster's start
-         * stops at the end of the one before) */
-        if (f_lseek(&fil, (FSIZE_t)b * NG_VBLK + 1) != FR_OK || fil.clust < 2)
+        const uint32_t at = ofs + b * NG_VBLK;
+        if (at / bytes != cl_at)
         {
-            ok = 0;
-            break;
+            /* the cluster of byte at + 1 (f_lseek() to a cluster's start
+             * stops at the end of the one before) */
+            if (f_lseek(&fil, (FSIZE_t)at + 1) != FR_OK || fil.clust < 2)
+            {
+                ok = 0;
+                break;
+            }
+            cl_at = at / bytes;
+            cl_sector = (uint32_t)(fs->database + (LBA_t)csize * (fil.clust - 2));
         }
-        const uint32_t sector = (uint32_t)(fs->database + (LBA_t)csize * (fil.clust - 2));
-        const uint32_t n = blocks - b < per ? blocks - b : per;
+        const uint32_t sector = cl_sector + (at % bytes) / 512;
         run_t *r = sd.runs ? &sd.run[sd.runs - 1] : NULL;
         if (r && r->block + r->n == first + b && r->sector + r->n * SECTORS == sector)
-            r->n += n;
+            r->n++;
         else if (sd.runs < MAX_RUNS)
-            sd.run[sd.runs++] = (run_t){first + b, n, sector};
+            sd.run[sd.runs++] = (run_t){first + b, 1, sector};
         else
             ok = 0;
     }
@@ -134,7 +140,7 @@ static int map_file(const char *path, uint32_t first, uint32_t blocks)
     return ok;
 }
 
-int sdstream_open(void *spi, unsigned cs_pin, const char *path_a, uint32_t va_size, const char *path_b,
+int sdstream_open(void *spi, unsigned cs_pin, const char *path, uint32_t va_ofs, uint32_t va_size, uint32_t vb_ofs,
                   uint32_t vb_size)
 {
     sd.ok = 0;
@@ -144,7 +150,8 @@ int sdstream_open(void *spi, unsigned cs_pin, const char *path_a, uint32_t va_si
         return 0;
     sd.spi = (spi_inst_t *)spi;
     sd.cs = cs_pin;
-    if (!map_file(path_a, 0, va_size / NG_VBLK) || (vb_size && !map_file(path_b, va_size / NG_VBLK, vb_size / NG_VBLK)))
+    if (!map_file(path, va_ofs, 0, va_size / NG_VBLK) ||
+        (vb_size && !map_file(path, vb_ofs, va_size / NG_VBLK, vb_size / NG_VBLK)))
         return 0;
     const int ccs = read_ccs();
     if (ccs < 0)

@@ -18,6 +18,7 @@ No ROM or BIOS data is included in this repository or its releases.
 
 - BIOS: `uni-bios.rom`, or the archive `uni-bios-40.zip` that contains it, in `/roms/neogeo/` on the SD card.
 - Games: one folder per game in `/roms/neogeo/`, named after the MAME set (for example `/roms/neogeo/mslug/`), holding the game in Darksoft format: `prom`, `crom0`, `srom`, `m1rom`, `vroma0`, optionally `vromb0`, and `fpga`.
+- The first time a game is started, the board writes an optimized copy of it into the same folder, `<set>.NGO` (for example `/roms/neogeo/mslug/mslug.NGO`), and starts the game from that copy from then on. This needs as much free space on the card as the game's files take, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
 
 ## Building
 
@@ -30,7 +31,10 @@ The core can also be built and run on a Linux host, for testing:
 ```sh
 hosttest/build.sh                                       # -> hosttest/ng_host
 ./hosttest/ng_host /path/to/roms/neogeo/mslug 3600      # run 3600 frames
+./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --live  # play in a window (needs libsdl2-dev)
 ```
+
+[hosttest/README.md](hosttest/README.md) describes the host programs, their options and examples.
 
 ## Licence
 

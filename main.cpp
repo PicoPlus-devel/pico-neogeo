@@ -69,6 +69,7 @@
 #include "ng_games.h"
 #include "ng_synth.h"
 #include "ng_vcache.h"
+#include "ngo.h"
 #include "sdstream.h"
 
 #if !HSTX
@@ -270,7 +271,9 @@ static void screenText(int col, int row, const char *s, uint16_t fg, uint16_t bg
 
 // ---------------------------------------------------------------------------
 // The games on the card: a folder of ROMROOT named after a MAME set of
-// ng_games.h, holding Darksoft's files.
+// ng_games.h, holding Darksoft's files. The game starts from its optimized
+// copy beside them (<SET>.NGO, ngo.h), made the first time it is started and
+// again when the files change; a folder with only the copy is a game too.
 // ---------------------------------------------------------------------------
 enum Region
 {
@@ -282,7 +285,10 @@ enum Region
     R_VB, // ADPCM-B samples (most games: none, those of A)
     R_COUNT
 };
-static const char *const regionFile[R_COUNT] = {"prom", "m1rom", "srom", "crom0", "vroma0", "vromb0"};
+static_assert((int)R_P == NGO_P && (int)R_M1 == NGO_M1 && (int)R_S == NGO_S && (int)R_C == NGO_C &&
+                  (int)R_VA == NGO_VA && (int)R_VB == NGO_VB && (int)R_COUNT == NGO_REGIONS,
+              "the regions are the optimized copy's");
+static const char *const *const regionFile = ngo_source;
 static const char *const regionName[R_COUNT] = {"program", "Z80 program", "fix layer", "graphics", "samples",
                                                 "samples B"};
 
@@ -292,6 +298,7 @@ struct Game
     int16_t id;              // ng_games[]
     uint32_t size[R_COUNT];  // 0: no such file (R_VB only)
     uint32_t stamp[R_COUNT]; // the files' FAT date and time
+    bool ngoOnly;            // no Darksoft files, only the optimized copy
 };
 static Game *games = nullptr; // MAX_GAMES of them, in PSRAM
 static int ngames = 0;
@@ -311,6 +318,12 @@ static void gameDir(int g, char *buf, size_t n)
     snprintf(buf, n, ROMROOT "/%s", gameSet(g));
 }
 
+// the game's optimized copy
+static void ngoPath(int g, char *buf, size_t n)
+{
+    snprintf(buf, n, ROMROOT "/%s/%s.NGO", gameSet(g), gameSet(g));
+}
+
 static uint32_t gameBytes(int g)
 {
     uint32_t t = 0;
@@ -325,6 +338,41 @@ static int findSet(const char *name)
         if (strcasecmp(name, ng_games[i].name) == 0)
             return i;
     return -1;
+}
+
+// The sizes as the machine takes them: the program in 64 KB pieces, the Z80's
+// a power of two (ng_start()).
+static bool sizesOk(const uint32_t *size)
+{
+    return size[R_P] >= 0x10000 && !(size[R_P] & 0xffff) && size[R_M1] >= 0x10000 && !(size[R_M1] & (size[R_M1] - 1)) &&
+           size[R_C] >= 0x80 && size[R_S] && size[R_VA];
+}
+
+// A folder with only the optimized copy: its header whole.
+static bool probeNgo(const char *set, Game *g)
+{
+    char path[80];
+    snprintf(path, sizeof(path), ROMROOT "/%s/%s.NGO", set, set);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    ngo_header_t *h = (ngo_header_t *)Frens::f_malloc(sizeof(ngo_header_t));
+    UINT br = 0;
+    bool ok = fil && h && f_open(fil, path, FA_READ) == FR_OK;
+    if (ok)
+    {
+        ok = f_read(fil, h, sizeof(*h), &br) == FR_OK && br == sizeof(*h) && ngo_check(h) && f_size(fil) >= h->total &&
+             strcasecmp(h->set, set) == 0;
+        f_close(fil);
+    }
+    if (ok)
+        for (int r = 0; r < R_COUNT; r++)
+        {
+            g->size[r] = h->size[r];
+            g->stamp[r] = h->src_stamp[r];
+        }
+    ok = ok && sizesOk(g->size);
+    Frens::f_free(h);
+    Frens::f_free(fil);
+    return ok;
 }
 
 // A folder's files: all there, the sizes as the machine takes them.
@@ -347,12 +395,7 @@ static bool probeGame(const char *set, Game *g)
         g->stamp[r] = ((uint32_t)fno->fdate << 16) | fno->ftime;
     }
     Frens::f_free(fno);
-    // what ng_start() takes: the program in 64 KB pieces, the Z80's a power
-    // of two
-    if (ok && (g->size[R_P] < 0x10000 || (g->size[R_P] & 0xffff) || g->size[R_M1] < 0x10000 ||
-               (g->size[R_M1] & (g->size[R_M1] - 1)) || g->size[R_C] < 0x80))
-        ok = false;
-    return ok;
+    return ok && sizesOk(g->size);
 }
 
 static void scanGames()
@@ -375,6 +418,11 @@ static void scanGames()
             g.id = (int16_t)id;
             if (probeGame(ng_games[id].name, &g))
                 games[ngames++] = g;
+            else if (probeNgo(ng_games[id].name, &g))
+            {
+                g.ngoOnly = true;
+                games[ngames++] = g;
+            }
             else
                 printf("%s: not a complete Darksoft folder\n", fno->fname);
         }
@@ -776,6 +824,161 @@ static void writeLastGame(int g)
 }
 
 // ---------------------------------------------------------------------------
+// The optimized copy (ngo.h): made from the Darksoft files when the game is
+// started and it is missing, not whole (a power cut while it was made) or
+// made from other files; contiguous on the card where there is room for
+// that (the samples' and, later, the graphics' reads while the game runs).
+// ---------------------------------------------------------------------------
+static ngo_header_t ngoHdr; // the started game's copy's
+
+// Whether g's copy is whole and made from its files as they are now (its
+// header into ngoHdr).
+static bool ngoCurrent(int g)
+{
+    char path[80];
+    ngoPath(g, path, sizeof(path));
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    UINT br = 0;
+    bool ok = fil && f_open(fil, path, FA_READ) == FR_OK;
+    if (ok)
+    {
+        ok = f_read(fil, &ngoHdr, sizeof(ngoHdr), &br) == FR_OK && br == sizeof(ngoHdr) && ngo_check(&ngoHdr) &&
+             f_size(fil) >= ngoHdr.total && strcasecmp(ngoHdr.set, gameSet(g)) == 0 &&
+             ngo_same_source(&ngoHdr, games[g].size, games[g].ngoOnly ? nullptr : games[g].stamp);
+        f_close(fil);
+    }
+    Frens::f_free(fil);
+    return ok;
+}
+
+struct NgoMake
+{
+    int g;
+    FIL *src, *out;
+    int srcRegion; // the region src is open for, or -1
+    uint32_t shownKB;
+};
+
+static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
+{
+    NgoMake *m = (NgoMake *)ctx;
+    if (m->srcRegion != r)
+    {
+        if (m->srcRegion >= 0)
+            f_close(m->src);
+        m->srcRegion = -1;
+        char path[64];
+        snprintf(path, sizeof(path), ROMROOT "/%s/%s", gameSet(m->g), regionFile[r]);
+        if (f_open(m->src, path, FA_READ) != FR_OK)
+            return 0;
+        m->srcRegion = r;
+    }
+    UINT br = 0;
+    return f_lseek(m->src, ofs) == FR_OK && f_read(m->src, buf, n, &br) == FR_OK && br == n;
+}
+
+static int ngoWrite(void *ctx, uint32_t ofs, const void *buf, uint32_t n)
+{
+    NgoMake *m = (NgoMake *)ctx;
+    UINT bw = 0;
+    const bool ok = f_lseek(m->out, ofs) == FR_OK && f_write(m->out, buf, n, &bw) == FR_OK && bw == n;
+    // the header (cleared first, whole last) on the card at once
+    return ok && (ofs != 0 || f_sync(m->out) == FR_OK);
+}
+
+static void ngoProgress(void *ctx, uint32_t done, uint32_t total)
+{
+    NgoMake *m = (NgoMake *)ctx;
+    drawLoadBar(done, total);
+    const uint32_t kb = done / 1024;
+    if (kb / 1024 != m->shownKB / 1024)
+    {
+        char line[41];
+        snprintf(line, sizeof(line), "%lu of %lu MB", (unsigned long)(kb / 1024), (unsigned long)(total >> 20));
+        screenText(-1, 20, "                    ", SCR_FG, SCR_BG);
+        screenText(-1, 20, line, SCR_FG, SCR_BG);
+    }
+    m->shownKB = kb;
+    tuh_task();
+}
+
+#define NGO_BUFFER (256 * 1024) // the making's pieces (PSRAM)
+
+// Makes g's copy when it is not current; 0 when it is then, else what went
+// wrong (the failure screen's line).
+static const char *ensureNgo(int g)
+{
+    if (ngoCurrent(g))
+        return nullptr;
+    if (games[g].ngoOnly)
+        return "Its optimized copy is damaged.";
+    const uint64_t t0 = Frens::time_us();
+    ngo_header_t h;
+    ngo_layout(&h, gameSet(g), games[g].size, games[g].stamp);
+    char path[80];
+    ngoPath(g, path, sizeof(path));
+    // room: the card's free space and the copy there now (replaced)
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    const uint64_t old = fno && f_stat(path, fno) == FR_OK ? fno->fsize : 0;
+    Frens::f_free(fno);
+    DWORD freeClusters = 0;
+    FATFS *fs = nullptr;
+    if (f_getfree(ROMROOT, &freeClusters, &fs) != FR_OK || !fs)
+        return "The SD card could not be read.";
+    const uint64_t room = (uint64_t)freeClusters * fs->csize * 512 + old;
+    if (room < (uint64_t)h.total + 64 * 1024)
+    {
+        printf("%s: the copy needs %lu KB, the card has %lu KB\n", gameTitle(g), (unsigned long)(h.total / 1024),
+               (unsigned long)(room / 1024));
+        return "The SD card has no room for its copy.";
+    }
+    screenClear(SCR_BG);
+    screenText(-1, 11, gameTitle(g), SCR_FILE, SCR_BG);
+    drawLoadBar(0, 1);
+    screenText(-1, 16, "Preparing the game for this board", SCR_FG, SCR_BG);
+    screenText(-1, 17, "(the first time only)...", SCR_FG, SCR_BG);
+    printf("Making %s: %lu KB\n", path, (unsigned long)(h.total / 1024));
+    NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, ~0u};
+    uint8_t *buf = (uint8_t *)psramAlloc(NGO_BUFFER);
+    const char *failed = nullptr;
+    bool contiguous = false;
+    if (!m.src || !m.out || !buf)
+        failed = "It does not fit this board's PSRAM.";
+    else if (f_open(m.out, path, FA_READ | FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
+        failed = "Its copy could not be made on the SD card.";
+    else
+    {
+        // its clusters taken now, in one piece when the card has one
+        contiguous = f_expand(m.out, h.total, 1) == FR_OK;
+        if (!contiguous && (f_lseek(m.out, h.total) != FR_OK || f_tell(m.out) != h.total))
+            failed = "The SD card has no room for its copy.";
+        else if (f_sync(m.out) != FR_OK)
+            failed = "Its copy could not be made on the SD card.";
+        if (!failed)
+        {
+            const ngo_io_t io = {&m, ngoRead, ngoWrite, ngoProgress, buf, NGO_BUFFER};
+            if (const char *why = ngo_make(&io, &h))
+                failed = strcmp(why, "read") == 0 ? "Its files could not be read." : "Its copy could not be written.";
+        }
+        if (f_close(m.out) != FR_OK && !failed)
+            failed = "Its copy could not be written.";
+    }
+    if (m.srcRegion >= 0)
+        f_close(m.src);
+    psramFree(buf);
+    Frens::f_free(m.out);
+    Frens::f_free(m.src);
+    printf("Made %s in %lu ms (%s): %s\n", path, (unsigned long)((Frens::time_us() - t0) / 1000),
+           contiguous ? "contiguous" : "in pieces", failed ? failed : "done");
+    if (!failed && !ngoCurrent(g))
+        failed = "Its copy could not be written.";
+    if (!failed)
+        printf("  data CRC %08lx\n", (unsigned long)ngoHdr.data_crc);
+    drawLoadingScreen(g);
+    return failed;
+}
+
+// ---------------------------------------------------------------------------
 // Before initAll(): no restart of picoNeoGeo is a ROM picked in the browser
 // (the SDK's watchdog_enable() mark, which initAll() takes for one).
 // ---------------------------------------------------------------------------
@@ -950,8 +1153,8 @@ static void holdCore1(bool on)
 // machine's work RAM is idle then (ng_scratch).
 #define FLASH_PIECE 4096u
 
-// Reads the regions' parts for flash (their first flen[r] bytes) from their
-// files a window at a time into PSRAM and copies each into the slot, with
+// Reads the regions' parts for flash (their first flen[r] bytes) from the
+// optimized copy a window at a time into PSRAM and copies each into the slot, with
 // pico_shared's progress screen; the header last, so that an interrupted
 // copy is not taken for a whole one. 0 when done, else what went wrong (the
 // failure screen's line).
@@ -977,13 +1180,15 @@ static const char *writeFlashPart(int g, const uint32_t *flen)
     const uint32_t STEP = 0x10000, PIECE = FLASH_PIECE;
     uint32_t erased = 0;
     const char *failed = nullptr;
-    char path[64];
+    char path[80];
+    ngoPath(g, path, sizeof(path));
+    if (!fil || f_open(fil, path, FA_READ) != FR_OK)
+        failed = "Its files could not be read.";
     for (int r = 0; r < R_COUNT && !failed; r++)
     {
         if (!flen[r])
             continue;
-        snprintf(path, sizeof(path), ROMROOT "/%s/%s", gameSet(g), regionFile[r]);
-        if (!fil || f_open(fil, path, FA_READ) != FR_OK)
+        if (f_lseek(fil, ngoHdr.ofs[r]) != FR_OK)
         {
             failed = "Its files could not be read.";
             break;
@@ -1000,10 +1205,6 @@ static const char *writeFlashPart(int g, const uint32_t *flen)
                 failed = "Its files could not be read.";
                 break;
             }
-            if (r == R_C)
-                ng_c_pack(buf, have); // the drawing's form (see ng.h)
-            if (r == R_S)
-                ng_s_pack(buf, have);
             memset(buf + have, 0xff, n - have);
             crc = mz_crc32(crc, buf, n);
             for (uint32_t k = 0; k < n; k += PIECE)
@@ -1023,8 +1224,9 @@ static const char *writeFlashPart(int g, const uint32_t *flen)
                     Frens::flashProgressUpdate(at + PIECE, span);
             }
         }
-        f_close(fil);
     }
+    if (fil && fil->obj.fs)
+        f_close(fil);
     Frens::f_free(fil);
     psramFree(buf);
     if (!failed)
@@ -1181,14 +1383,15 @@ static bool planGame(int g, Plan *pl)
     return ok;
 }
 
-// Bytes from .. from + len - 1 of region r into dst (the graphics and the fix
-// layer in the drawing's form), with the loading bar.
+// Bytes from .. from + len - 1 of region r into dst, from the optimized copy
+// (the graphics and the fix layer in the drawing's form), with the loading
+// bar.
 static bool loadRegion(int g, int r, uint8_t *dst, uint32_t from, uint32_t len, uint32_t *done, uint32_t total)
 {
-    char path[64];
-    snprintf(path, sizeof(path), ROMROOT "/%s/%s", gameSet(g), regionFile[r]);
+    char path[80];
+    ngoPath(g, path, sizeof(path));
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
-    bool ok = fil && f_open(fil, path, FA_READ) == FR_OK && (!from || f_lseek(fil, from) == FR_OK);
+    bool ok = fil && f_open(fil, path, FA_READ) == FR_OK && f_lseek(fil, ngoHdr.ofs[r] + from) == FR_OK;
     if (ok)
     {
         const uint32_t size = len, CHUNK = 64 * 1024;
@@ -1197,10 +1400,6 @@ static bool loadRegion(int g, int r, uint8_t *dst, uint32_t from, uint32_t len, 
             const uint32_t n = size - at < CHUNK ? size - at : CHUNK;
             UINT br = 0;
             ok = f_read(fil, dst + at, n, &br) == FR_OK && br == n;
-            if (ok && r == R_C)
-                ng_c_pack(dst + at, n); // the drawing's form (see ng.h)
-            if (ok && r == R_S)
-                ng_s_pack(dst + at, n);
             *done += n;
             drawLoadBar(*done, total);
             tuh_task();
@@ -1221,6 +1420,13 @@ static void startGame(int g)
     holdCore1(true);
     drawLoadingScreen(g);
     freePsramRegions();
+    if (const char *why = ensureNgo(g))
+    {
+        drawFailedScreen(g, why);
+        state = State::Failed;
+        holdCore1(false);
+        return;
+    }
 
     Plan pl;
     if (!planGame(g, &pl))
@@ -1338,12 +1544,11 @@ static void startGame(int g)
         // the rest read from the card while the game plays, when the card is on
         // the SPI block (not PIO's) and the files' clusters are 4 KB or more
         const uint32_t va = games[g].size[R_VA], vb = games[g].size[R_VB];
-        char pa[64], pb[64];
-        snprintf(pa, sizeof(pa), ROMROOT "/%s/%s", gameSet(g), regionFile[R_VA]);
-        snprintf(pb, sizeof(pb), ROMROOT "/%s/%s", gameSet(g), regionFile[R_VB]);
+        char path[80];
+        ngoPath(g, path, sizeof(path));
         vcacheTables = psramAlloc(ng_vcache_table_bytes(va, vb, pl.vcache / NG_VBLK));
         streamed = vcacheTables && gpio_get_function(SDCARD_PIN_SCK) == GPIO_FUNC_SPI &&
-                   sdstream_open(SDCARD_SPI, SDCARD_PIN_CS, pa, va, pb, vb);
+                   sdstream_open(SDCARD_SPI, SDCARD_PIN_CS, path, ngoHdr.ofs[R_VA], va, ngoHdr.ofs[R_VB], vb);
         if (streamed)
         {
             ng_vcache_init(va, vb, psramRegion[R_VA], pl.vcache / NG_VBLK,

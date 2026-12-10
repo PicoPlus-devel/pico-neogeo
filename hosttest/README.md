@@ -1,0 +1,267 @@
+# Host test programs
+
+The emulator core in `neogeo/` has no dependencies on the Pico SDK. The programs in this folder build it for Linux, so that a game can be run, checked and measured on a PC before a board is involved.
+
+- `ng_host`: runs a game for a number of frames. It writes pictures, sound, checksums and statistics, or plays the game in a window in real time.
+- `pagesim`: the paging simulator. It estimates how a game whose graphics do not fit the board would play with them read from the SD card, using tile traces written by `ng_host`.
+- `ppm2png.py`, `wavcompare.py`, `pcprof.py`: helper scripts, described at the end.
+
+No ROM or BIOS data is included. The examples below assume the games and the BIOS are in one folder:
+
+```sh
+ROMS=/path/to/roms/neogeo        # holds uni-bios-40.zip and one folder per game
+```
+
+## Building
+
+```sh
+hosttest/build.sh                                   # -> hosttest/ng_host
+OPT="-O2" OUT=hosttest/ng_host_o2 hosttest/build.sh  # -> hosttest/ng_host_o2
+gcc -O2 -o hosttest/pagesim hosttest/pagesim.c      # -> hosttest/pagesim
+```
+
+- **`ng_host`:** built with AddressSanitizer and UndefinedBehaviorSanitizer. It reports memory errors and undefined behaviour, and runs about four times slower.
+- **`ng_host_o2`:** built without the sanitizers. Use it for timings and long runs.
+- **Live mode:** when SDL2 is installed (`sudo apt install libsdl2-dev`), both builds can also play a game in a window (`--live`, below). The build script reports whether it found SDL2.
+- **`ng_host_nospin`:** `DEFS="-DNG_NO_SPIN=1" OUT=hosttest/ng_host_nospin hosttest/build.sh` builds the core without the detection of polling loops. Its output must be identical to the normal build's, which checks that skipping those loops changes nothing.
+
+## Game data
+
+The first argument is the game:
+
+- **A Darksoft folder**, such as `$ROMS/mslug`, holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0` and, for some games, `vromb0`. The folder name must be the MAME set name.
+- **An optimized copy**, `<set>.NGO`, as the board writes it (see below).
+
+The BIOS is UniBIOS. By default `ng_host` looks for `uni-bios-40.zip` or `uni-bios.rom` in the folder above the game's folder. `--bios FILE` gives it explicitly.
+
+## Example: one minute of Metal Slug
+
+```sh
+./hosttest/ng_host $ROMS/mslug 3600 \
+    --start 1800 --play 1900 \
+    --dump 600 --out hosttest/out/mslug \
+    --wav hosttest/out/mslug/mslug.wav
+```
+
+- **`3600`:** the number of frames to emulate, 60 seconds of game time. On a PC this takes a few seconds.
+- **`--start 1800`:** presses Start at frame 1800, after the introduction.
+- **`--play 1900`:** from frame 1900, moves the joystick and presses the buttons in a fixed pattern.
+- **`--dump 600 --out DIR`:** writes every 600th frame as a picture, `DIR/frame_00000.ppm` to `DIR/frame_03000.ppm` (320x224).
+- **`--wav FILE`:** writes the sound as a stereo 16-bit WAV file at 44.1 kHz.
+
+The program ends with a summary of the run, including the time per frame on the PC:
+
+```
+3600 frames: core 0.865 ms/frame, synthesis 0.197 ms/frame (0.264 us/sample)
+```
+
+## Playing in a window
+
+```sh
+./hosttest/ng_host_o2 $ROMS/mslug 0 --live
+```
+
+`--live` shows the game in a window at its real speed of 59.185 frames per second, with sound. With `0` frames it runs until the window is closed; with a number it stops after that many frames. All other options still apply, so a live run can also write a WAV file or checksums, and `--start` or `--keys` can press buttons for you. Playing in a window does not change the emulation: a live run gives the same checksums as the same inputs without a window.
+
+| Keyboard | Neo-Geo |
+|---|---|
+| Arrow keys | Joystick |
+| Z, X, C, V | Buttons A, B, C, D |
+| Enter or 1 | Start |
+| Backspace or 5 | Select |
+
+| Key | Function |
+|---|---|
+| Space | Pause and resume |
+| N | While paused: run one frame (held: keep running frame by frame) |
+| Tab (held) | Run as fast as possible, without sound |
+| F3 | The console's reset button |
+| F12 | Save the picture on screen as `DIR/frame_NNNNN.ppm` (`--out DIR`) |
+| Esc | Quit |
+
+Game controllers work as on the board: the d-pad or the left stick is the joystick; the bottom, right, left and top face buttons are A, B, C and D; Start is Start and Back (or Select) is Select. The first controller connected is player 1, together with the keyboard; the second is player 2. Under WSL, a USB controller must first be attached to WSL with `usbipd`; the keyboard needs nothing.
+
+The window is three times the picture's size; `--scale N` changes that, and the window can also be resized. The sound paces the game: if no sound output is available, or with `--no-sound`, a timer does.
+
+## Viewing the output
+
+Pictures to PNG:
+
+```sh
+python3 hosttest/ppm2png.py hosttest/out/mslug/frame_03000.ppm          # -> frame_03000.png
+python3 hosttest/ppm2png.py --board hosttest/out/mslug/*.ppm            # scaled as the board shows them
+```
+
+Every frame as a video (MP4, H.264):
+
+```sh
+./hosttest/ng_host_o2 $ROMS/mslug 3600 --start 1800 --play 1900 --no-sound --video mslug.rgb
+ffmpeg -f rawvideo -pix_fmt rgb24 -s 320x224 -r 59.185 -i mslug.rgb -c:v libx264 -pix_fmt yuv420p mslug.mp4
+```
+
+## Inputs
+
+`--keys` and `--hold` take a mask of inputs in hexadecimal, from `neogeo/ng.h`:
+
+| Input | Mask | Input | Mask |
+|---|---|---|---|
+| Up | `01` | A | `10` |
+| Down | `02` | B | `20` |
+| Left | `04` | C | `40` |
+| Right | `08` | D | `80` |
+| Start (player 1) | `10000` | Select (player 1) | `20000` |
+| Start (player 2) | `40000` | Select (player 2) | `80000` |
+
+Player 2's joystick and buttons are player 1's masks shifted left by 8 bits (for example, A is `1000`). Masks can be combined: `18` is Right and A.
+
+```sh
+# Start at frame 1800, A at frame 2000, Right held from frame 2100 to 2300
+./hosttest/ng_host $ROMS/mslug 2400 --start 1800 --keys 2000:10 --hold 08 2100 2300 --dump 600
+```
+
+## Options
+
+### Output
+
+| Option | Effect |
+|---|---|
+| `--out DIR` | Folder for pictures and RAM dumps (default `hosttest/out`). Created when needed. |
+| `--dump N` | Every Nth frame as `DIR/frame_NNNNN.ppm`. |
+| `--wav FILE` | The sound as WAV. |
+| `--video FILE` | Every frame as raw RGB24 (320x224), for `ffmpeg` as above. |
+| `--no-sound` | No sound synthesis. The sound CPU and the sound chip's timers still run, so the game behaves the same. |
+| `--live` | Plays the game in a window in real time, with sound and input (see above). Needs SDL2 at build time. |
+| `--scale N` | With `--live`: the window's size as a multiple of the picture (default 3). |
+
+### Inputs
+
+| Option | Effect |
+|---|---|
+| `--start F` | Presses Start (player 1) at frame F, for 6 frames. |
+| `--keys F:MASK` | Holds the inputs MASK from frame F, for 6 frames. Up to 64. |
+| `--hold MASK F G` | Holds the inputs MASK from frame F to frame G. Up to 8. |
+| `--play F` | From frame F, joystick and buttons in a fixed pattern. |
+| `--right` | With `--play`: moves right three times out of four, so side-scrolling games advance. |
+| `--continue N` | With `--play`: also presses Start every N frames, to continue after a game over. |
+| `--poke A=V` | From the `--play` frame on, sets the RAM byte at 68000 address A to V before every frame (for example, to keep a credit counter from running out). Up to 8. |
+| `--reset F` | Presses the reset button at frame F. |
+
+### Sound
+
+| Option | Effect |
+|---|---|
+| `--synth fm\|ymfm` | The sound synthesis: `fm` is the board's (the default); `ymfm` is the reference, at the chip's own rate of 55,556 Hz. |
+| `--rate R` | The output rate of the `fm` synthesis (default 44100). |
+| `--mask M` | The parts of the sound chip that play, in hexadecimal: 1 FM, 2 SSG, 4 ADPCM-A, 8 ADPCM-B (default `f`). |
+| `--board-audio` | The board's sound timing: exactly 735 samples per frame at 44.1 kHz. |
+| `--ymlog F G` | Prints the sound chip's register writes in frames F to G. |
+
+### Checks and measurements
+
+| Option | Effect |
+|---|---|
+| `--hash FILE` | Per frame, a CRC32 of the main CPU's RAM, the video RAM, the palette, the sound CPU's RAM and the picture. |
+| `--state-hash FILE` | Per frame, the checksum of the machine state that a board's statistics build prints every 60 frames. |
+| `--stats` | Once per second (60 frames): polling loops skipped, interrupts, sound commands, sound chip writes, video writes during the picture, sprites per line. A summary at the end. |
+| `--profile FILE` | The main CPU's instructions counted per 4 KB page of its program and per instruction handler. |
+| `--pcs F` | Prints both CPUs' program counters at the end of frames F to F+59. |
+| `--dumpram F` | Writes the main CPU's RAM and the video RAM at the end of frame F as `DIR/ram_F.bin` and `DIR/vram_F.bin`. |
+| `--ramlog FILE N` | Appends the main CPU's RAM (64 KB) to FILE every N frames. |
+| `--trace FILE` | Per frame, the sprite tiles drawn and the tiles foreseen at the start of the picture, for `pagesim`. |
+
+### Running as the board does
+
+The board divides the work differently from a plain run on the PC. The following options reproduce that division. Each of them must give exactly the same pictures and sound as a plain run, which is how the board's arrangement is checked on the PC.
+
+| Option | Effect |
+|---|---|
+| `--paced` | Draws in step with the display; counts rows drawn out of order (must be 0). |
+| `--async-draw` | Hands rows over as to the board's second core, and draws them only when the main CPU has to wait for them. Prints the number of waits. |
+| `--tick N` | With `--async-draw`: draws 0 to N-1 rows as they are handed over, at random, as the other core would. |
+| `--fetch` | Fetches the sprites' rows ahead, as the board does. |
+| `--c-split N` | Keeps the graphics from byte N in a second buffer, as when they are split between flash and PSRAM. |
+| `--z80-hot N` | Keeps N of the sound CPU's program pages as the board's fast pages (0 for none). |
+
+The following options reproduce a board's limits, and do change the output:
+
+| Option | Effect |
+|---|---|
+| `--vstream CACHE_KB,KB_A_FRAME` | Plays the ADPCM samples through a cache of CACHE_KB, reading KB_A_FRAME into it per frame, with the sound made one frame after the machine, as the board does when the samples do not fit. The machine runs the same; the sound file differs. |
+| `--va-limit N` | Keeps only the first N bytes of the ADPCM-A samples; the rest plays as silence. |
+| `--draw-every N` | Draws only every Nth frame, as a board that is running late. |
+
+### Optimized copy
+
+| Option | Effect |
+|---|---|
+| `--make-ngo FILE` | Writes the game's optimized copy to FILE and stops. |
+| `--bios FILE` | The BIOS: `uni-bios.rom`, or a zip that contains it. |
+
+## Comparing two builds
+
+A change to the core that is not meant to change the game is checked by running the same frames before and after and comparing the checksum files. They must be identical, as must the WAV files.
+
+```sh
+./hosttest/ng_host_o2 $ROMS/mslug 6000 --start 1800 --play 1900 --hash before.h --wav before.wav
+# ... change and rebuild ...
+./hosttest/ng_host_o2 $ROMS/mslug 6000 --start 1800 --play 1900 --hash after.h --wav after.wav
+cmp before.h after.h && cmp before.wav after.wav && echo identical
+```
+
+Each line of a checksum file holds the frame number and its CRC, so the first line that differs shows the first frame that changed.
+
+To compare the board's synthesis with the reference, `wavcompare.py` reports how well two WAV files of the same run match in level, pitch and spectrum:
+
+```sh
+./hosttest/ng_host_o2 $ROMS/mslug 1200 --wav fm.wav
+./hosttest/ng_host_o2 $ROMS/mslug 1200 --synth ymfm --wav ymfm.wav
+python3 hosttest/wavcompare.py fm.wav ymfm.wav
+```
+
+## The optimized copy
+
+The board starts each game from an optimized copy, `<set>.NGO`, which it writes into the game's folder the first time the game is started. The same file can be made on the PC:
+
+```sh
+./hosttest/ng_host $ROMS/mslug 0 --make-ngo mslug.NGO
+#   mslug.NGO: mslug, 26884 KB, data CRC 13005600, 0.11 s
+
+./hosttest/ng_host mslug.NGO 3600 --bios $ROMS/uni-bios-40.zip --start 1800 --play 1900
+#   mslug.NGO: mslug, data CRC 13005600 (as written)
+```
+
+The data CRC printed by both is the one the board logs when it makes the copy, so the board's file and the PC's can be compared. A game started from its copy gives the same pictures and sound as from its Darksoft folder. The file format is described in `ngo.h`.
+
+## The paging simulator
+
+`pagesim` estimates, from a trace, how often a game would have to pause while missing graphics are read from the SD card.
+
+```sh
+# 15 minutes of scripted play, with a tile trace
+./hosttest/ng_host_o2 $ROMS/kof98 54000 --no-sound --start 1800 --play 1900 --continue 600 --trace kof98_play.ngt
+
+./hosttest/pagesim kof98_play.ngt --page 2 --card sdio12
+```
+
+It prints the share of time held, the number and length of the holds, and how many are long enough to show a picture twice (stalls).
+
+| Option | Effect |
+|---|---|
+| `--page KB` | Page size on the card (default 4). |
+| `--cache KB` | PSRAM cache for the pages (default 6656). |
+| `--flash KB` | Graphics kept in flash for the whole game (default 12288; 0 for none). |
+| `--card spi\|sdio12\|sdio20` | The card's model: SPI at 2 MB/s with 0.5 ms per read command (the default), or 4-bit SDIO at 12 or 20 MB/s. |
+| `--fill MBps` | The rate pages are copied into PSRAM (default 16). |
+| `--slack MS` | The time per frame a hold may take without delaying the picture (default 6). |
+| `--layout orig\|hotpages\|hot\|dedup\|deduphot` | The order of the tiles on the card. `--train FILE` gives the trace the reordered layouts are learned from; `--crom FILE` gives the graphics file the deduplicated layouts are made from. |
+| `--no-margin` | No reading ahead of the sprites about to come into view. |
+| `--csv` | One CSV line instead of the report. |
+| `--sweep` | Runs the full grid of page sizes, caches, cards and layouts, one CSV line each. |
+
+## Helper scripts
+
+| Script | Use |
+|---|---|
+| `ppm2png.py [--x2 \| --board] FILE.ppm...` | Converts pictures to PNG; `--x2` doubles them, `--board` scales them as the board's display output does. |
+| `wavcompare.py A.wav B.wav [window_ms]` | Compares two WAV files of the same run (stereo is mixed to mono; differing rates are resampled). |
+| `pcprof.py LOG ELF` | Maps the program-counter samples that a board build with `NG_PC_PROFILE` prints on its serial port to function names, most frequent first. |

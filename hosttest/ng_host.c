@@ -6,9 +6,10 @@
  *   ./hosttest/ng_host <set-dir> <frames> [options]
  *
  * <set-dir> is a Darksoft folder (prom, crom0, srom, m1rom, vroma0,
- * vromb0 if the set has it). The BIOS is UniBIOS: --bios FILE (the .rom, or
- * a .zip holding uni-bios.rom), by default uni-bios-40.zip or uni-bios.rom
- * beside the folder.
+ * vromb0 if the set has it), or a game's optimized copy (<set>.NGO, ngo.h).
+ * The BIOS is UniBIOS: --bios FILE (the .rom, or a .zip holding
+ * uni-bios.rom), by default uni-bios-40.zip or uni-bios.rom beside the
+ * folder. See hosttest/README.md for examples.
  *
  * Options:
  *   --out DIR      where frames go (default hosttest/out)
@@ -24,6 +25,8 @@
  *   --hash FILE    per frame, a CRC32 of the 68000's RAM, the video RAM, the
  *                  palette, the Z80's RAM and the picture (comparing two
  *                  builds of the core)
+ *   --state-hash FILE  per frame, the machine state's CRC (ng_state_crc()),
+ *                  as a board's stats build prints it every 60 frames
  *   --start F      press start (player 1) at frame F, for 6 frames
  *   --keys F:MASK  hold inputs MASK (NG_IN_*, hex) from frame F for 6 frames
  *   --hold MASK F G  hold inputs MASK (hex) from frame F to frame G (up to 8)
@@ -46,12 +49,42 @@
  *   --no-sound     no synthesis (the core still runs the Z80 and the flags)
  *   --video FILE   every frame as raw RGB24 (320x224), for
  *                  ffmpeg -f rawvideo -pix_fmt rgb24 -s 320x224 -r 59.185 -i FILE
+ *   --make-ngo FILE  write the folder's optimized copy (ngo.h) to FILE and
+ *                  stop; the game's argument may be such a file instead of
+ *                  a folder (the BIOS then from the file's folder's parent)
  *   --ramlog FILE N  append the 68000's RAM (64 KB, big-endian) every N frames
  *   --poke A=V     from --play's frame on, the RAM byte at 68000 address A
  *                  set to V before every frame (up to 8; the paging study's
  *                  long traces: endless lives and the like)
+ *   --live         play in a window, in real time, with sound and input from
+ *                  the keyboard and game controllers (hosttest/host_sdl.c;
+ *                  built when SDL2 is installed). <frames> 0 runs until the
+ *                  window is closed. The other options still apply.
+ *   --scale N      with --live: the window N times the picture (default 3)
  *   --dumpram F    write the 68000's RAM (big-endian, as the 68000 sees it)
- *                  at the end of frame F as DIR/ram_F.bin
+ *                  and the video RAM at the end of frame F as DIR/ram_F.bin
+ *                  and DIR/vram_F.bin
+ *
+ * Run as the board does (these give the same frames and sound):
+ *   --paced        the drawing in step with the display; counts rows drawn
+ *                  out of order
+ *   --async-draw   the rows handed over as to the board's core 1 and drawn
+ *                  only when the 68000 waits for them; counts the waits
+ *   --tick N       with --async-draw: 0..N-1 rows drawn as they are handed
+ *                  over (pseudo-random), as the other core would
+ *   --fetch        the sprites' rows fetched ahead, as the board
+ *   --c-split N    the graphics from byte N in a second buffer (as split
+ *                  between flash and PSRAM)
+ *   --z80-hot N    N of the Z80's program pages kept as the board's hot
+ *                  pages (0 none)
+ * As a board's limits (these change the output):
+ *   --vstream CACHE_KB,KB_A_FRAME  the samples through a cache of CACHE_KB,
+ *                  KB_A_FRAME read into it a frame, the sound made a frame
+ *                  after the machine (the board when they do not fit)
+ *   --va-limit N   only the first N bytes of the ADPCM-A samples (the rest
+ *                  silent)
+ *   --draw-every N only every Nth frame drawn (a board running late)
+ *   --board-audio  the board's sound: 735 samples a frame at 44.1 kHz
  *
  * The summary at the end gives the host time per frame of the core and of
  * the synthesis (build with OPT=-O2 for timings).
@@ -68,6 +101,10 @@
 #include "ng_synth.h"
 #include "ng_vcache.h"
 #include "ng_ymfm.h"
+#include "ngo.h"
+#ifdef HOST_SDL
+#include "host_sdl.h"
+#endif
 
 #include "ng_m68k_dispatch.h"
 #include "ng_m68k_names.h"
@@ -316,13 +353,34 @@ static void tick_draw(void)
         ng_video_work(NULL);
 }
 
+/* the game's name from its argument: the folder's name, or the copy's
+ * without .NGO */
+static void game_name(const char *arg, char *out, size_t n)
+{
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%.255s", arg);
+    size_t l = strlen(tmp);
+    while (l > 1 && tmp[l - 1] == '/')
+        tmp[--l] = 0;
+    const char *b = strrchr(tmp, '/');
+    b = b ? b + 1 : tmp;
+    snprintf(out, n, "%.63s", b);
+    l = strlen(out);
+    if (l > 4 && !strcasecmp(out + l - 4, ".ngo"))
+        out[l - 4] = 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr, "usage: ng_host <set-dir> <frames> [--out DIR] [--dump N] [--wav FILE] [--hash FILE]\n"
                     "       [--start F] [--keys F:MASK] [--hold MASK F G] [--play F] [--reset F] [--stats]\n"
                     "       [--trace FILE] [--profile FILE] [--pcs F] [--no-sound] [--dumpram F] [--video FILE] [--bios FILE]\n"
                     "       [--synth fm|ymfm] [--rate R] [--mask M] [--paced] [--async-draw] [--fetch] [--board-audio]\n"
-                    "       [--vstream CACHE_KB,KB_A_FRAME]\n");
+                    "       [--vstream CACHE_KB,KB_A_FRAME] [--make-ngo FILE] [--right] [--continue N] [--poke A=V]\n"
+                    "       [--ramlog FILE N] [--ymlog F G] [--state-hash FILE] [--tick N] [--c-split N] [--z80-hot N]\n"
+                    "       [--va-limit N] [--draw-every N] [--live] [--scale N]\n"
+                    "<set-dir> may also be a game's optimized copy, <set>.NGO\n"
+                    "with --live, <frames> 0 runs until the window is closed\n");
     exit(2);
 }
 
@@ -385,12 +443,99 @@ static void trace_delta(FILE *f, int s, const uint32_t *tiles, int n)
     fwrite(dels, 4, nd, f);
 }
 
+/* --make-ngo: the folder's optimized copy, made as the board makes it */
+typedef struct
+{
+    const char *dir;
+    FILE *src[NGO_REGIONS], *out;
+} mk_t;
+
+static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
+{
+    mk_t *m = (mk_t *)ctx;
+    if (!m->src[r])
+    {
+        char p[4096];
+        snprintf(p, sizeof(p), "%s/%s", m->dir, ngo_source[r]);
+        if (!(m->src[r] = fopen(p, "rb")))
+            return 0;
+    }
+    return fseek(m->src[r], (long)ofs, SEEK_SET) == 0 && fread(buf, 1, n, m->src[r]) == n;
+}
+
+static int mk_write(void *ctx, uint32_t ofs, const void *buf, uint32_t n)
+{
+    mk_t *m = (mk_t *)ctx;
+    return fseek(m->out, (long)ofs, SEEK_SET) == 0 && fwrite(buf, 1, n, m->out) == n;
+}
+
+static int make_ngo_file(const char *dir, const char *out)
+{
+    /* the set: the folder's name */
+    char set[64];
+    const char *b = dir + strlen(dir);
+    while (b > dir && b[-1] == '/')
+        b--;
+    const char *e = b;
+    while (b > dir && b[-1] != '/')
+        b--;
+    snprintf(set, sizeof(set), "%.*s", (int)(e - b), b);
+    uint32_t size[NGO_REGIONS], stamp[NGO_REGIONS];
+    for (int r = 0; r < NGO_REGIONS; r++)
+    {
+        char p[4096];
+        struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", dir, ngo_source[r]);
+        size[r] = stamp[r] = 0;
+        if (stat(p, &st) != 0)
+        {
+            if (r == NGO_VB)
+                continue;
+            fprintf(stderr, "%s: no %s\n", dir, ngo_source[r]);
+            return 1;
+        }
+        size[r] = (uint32_t)st.st_size;
+        /* the FAT date and time (local), as FatFs gives a file's */
+        struct tm tm;
+        localtime_r(&st.st_mtime, &tm);
+        stamp[r] = ((uint32_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday) << 16) |
+                   (uint32_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
+    }
+    ngo_header_t h;
+    ngo_layout(&h, set, size, stamp);
+    mk_t m;
+    memset(&m, 0, sizeof(m));
+    m.dir = dir;
+    if (!(m.out = fopen(out, "wb")))
+    {
+        perror(out);
+        return 1;
+    }
+    static uint8_t buf[256 * 1024];
+    const ngo_io_t io = {&m, mk_read, mk_write, NULL, buf, sizeof(buf)};
+    const double t0 = now_s();
+    const char *err = ngo_make(&io, &h);
+    for (int r = 0; r < NGO_REGIONS; r++)
+        if (m.src[r])
+            fclose(m.src[r]);
+    if (fclose(m.out) != 0 && !err)
+        err = "write";
+    if (err)
+    {
+        fprintf(stderr, "%s: %s failed\n", out, err);
+        return 1;
+    }
+    printf("%s: %s, %u KB, data CRC %08x, %.2f s\n", out, set, h.total >> 10, h.data_crc, now_s() - t0);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3)
         usage();
     const char *dir = argv[1];
-    const int frames = atoi(argv[2]);
+    int frames = atoi(argv[2]);
+    int live = 0, live_scale = 3;
     const char *outdir = "hosttest/out", *wav_path = NULL, *hash_path = NULL, *trace_path = NULL;
     const char *state_hash_path = NULL;
     const char *profile_path = NULL, *bios_path = NULL;
@@ -403,6 +548,7 @@ int main(int argc, char **argv)
     unsigned mask = NG_SYNTH_ALL;
     const char *video_path = NULL;
     int continue_every = 0, ramlog_every = 0, npokes = 0, right_bias = 0;
+    const char *make_ngo = NULL;
     const char *ramlog_path = NULL;
     uint32_t poke_a[8];
     uint8_t poke_v[8];
@@ -456,6 +602,8 @@ int main(int argc, char **argv)
             poke_v[npokes] = (uint8_t)strtoul(*e == '=' ? e + 1 : "0", NULL, 0);
             npokes++;
         }
+        else if (!strcmp(a, "--make-ngo") && more)
+            make_ngo = argv[++i];
         else if (!strcmp(a, "--right"))
             right_bias = 1;
         else if (!strcmp(a, "--continue") && more)
@@ -511,10 +659,34 @@ int main(int argc, char **argv)
             draw_every = atoi(argv[++i]); /* as a board behind: only every Nth frame drawn */
         else if (!strcmp(a, "--board-audio"))
             board_audio = 1; /* the board's: 735 samples a frame at 44.1 kHz */
+        else if (!strcmp(a, "--live"))
+            live = 1;
+        else if (!strcmp(a, "--scale") && more)
+            live_scale = atoi(argv[++i]);
         else if (!strcmp(a, "--bios") && more)
             bios_path = argv[++i];
         else
             usage();
+    }
+
+    if (make_ngo)
+        return make_ngo_file(dir, make_ngo);
+    /* an optimized copy instead of a folder: the BIOS as for its folder */
+    const char *ngo_path = NULL;
+    static char ngo_dir[2048];
+    {
+        const size_t dl = strlen(dir);
+        if (dl > 4 && !strcasecmp(dir + dl - 4, ".ngo"))
+        {
+            ngo_path = dir;
+            snprintf(ngo_dir, sizeof(ngo_dir), "%s", dir);
+            char *slash = strrchr(ngo_dir, '/');
+            if (slash)
+                *slash = 0;
+            else
+                strcpy(ngo_dir, ".");
+            dir = ngo_dir;
+        }
     }
 
     /* the data */
@@ -540,16 +712,45 @@ int main(int argc, char **argv)
         return 1;
     }
     rom.bios = (const uint16_t *)bios;
-    rom.p = (const uint16_t *)read_in(dir, "prom", &rom.p_size);
-    rom.c = read_in(dir, "crom0", &rom.c_size);
-    if (rom.c)
-        ng_c_pack((uint8_t *)rom.c, rom.c_size);
-    rom.s = read_in(dir, "srom", &rom.s_size);
-    if (rom.s)
-        ng_s_pack((uint8_t *)rom.s, rom.s_size);
-    rom.m1 = read_in(dir, "m1rom", &rom.m1_size);
-    rom.va = read_in(dir, "vroma0", &rom.va_size);
-    rom.vb = read_in(dir, "vromb0", &rom.vb_size);
+    if (ngo_path)
+    {
+        uint32_t n = 0;
+        uint8_t *f = read_file(ngo_path, &n);
+        const ngo_header_t *h = (const ngo_header_t *)f;
+        if (!f || n < NGO_HEADER || !ngo_check(h) || h->total != n)
+        {
+            fprintf(stderr, "%s: not a whole optimized copy (layout %u)\n", ngo_path, NGO_LAYOUT);
+            return 1;
+        }
+        const uint32_t crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, f + NGO_HEADER, n - NGO_HEADER);
+        printf("%s: %s, data CRC %08x (%s)\n", ngo_path, h->set, crc, crc == h->data_crc ? "as written" : "DIFFERS");
+        rom.p = (const uint16_t *)(f + h->ofs[NGO_P]);
+        rom.p_size = h->size[NGO_P];
+        rom.m1 = f + h->ofs[NGO_M1];
+        rom.m1_size = h->size[NGO_M1];
+        rom.s = f + h->ofs[NGO_S];
+        rom.s_size = h->size[NGO_S];
+        rom.c = f + h->ofs[NGO_C];
+        rom.c_size = h->size[NGO_C];
+        rom.va = f + h->ofs[NGO_VA];
+        rom.va_size = h->size[NGO_VA];
+        rom.vb = h->size[NGO_VB] ? f + h->ofs[NGO_VB] : NULL;
+        rom.vb_size = h->size[NGO_VB];
+        /* already in the drawing's form */
+    }
+    else
+    {
+        rom.p = (const uint16_t *)read_in(dir, "prom", &rom.p_size);
+        rom.c = read_in(dir, "crom0", &rom.c_size);
+        if (rom.c)
+            ng_c_pack((uint8_t *)rom.c, rom.c_size);
+        rom.s = read_in(dir, "srom", &rom.s_size);
+        if (rom.s)
+            ng_s_pack((uint8_t *)rom.s, rom.s_size);
+        rom.m1 = read_in(dir, "m1rom", &rom.m1_size);
+        rom.va = read_in(dir, "vroma0", &rom.va_size);
+        rom.vb = read_in(dir, "vromb0", &rom.vb_size);
+    }
     if (!rom.p || !rom.c || !rom.s || !rom.m1 || !rom.va)
     {
         fprintf(stderr, "%s: not a Darksoft folder (prom, crom0, srom, m1rom, vroma0)\n", dir);
@@ -638,14 +839,19 @@ int main(int argc, char **argv)
         const uint32_t hdr[3] = {0x3254474eu /* "NGT2" */, rom.c_size, NG_TRACE_MARGIN_PX};
         fwrite(hdr, 4, 3, trace);
     }
+    if (dump_every)
+        mkdir(outdir, 0755); /* first: the other files may go into it */
     FILE *hash = hash_path ? fopen(hash_path, "w") : NULL;
     FILE *state_hash = state_hash_path ? fopen(state_hash_path, "w") : NULL;
     FILE *wav = wav_path ? fopen(wav_path, "wb") : NULL;
     FILE *video = video_path ? fopen(video_path, "wb") : NULL;
+    if ((hash_path && !hash) || (state_hash_path && !state_hash) || (wav_path && !wav) || (video_path && !video))
+    {
+        perror("an output file");
+        return 1;
+    }
     if (wav)
         wav_header(wav, 0, rate);
-    if (dump_every)
-        mkdir(outdir, 0755);
     profiling = profile_path != NULL;
 
     static int16_t audio[2 * 2048];
@@ -656,9 +862,66 @@ int main(int argc, char **argv)
     double t_core = 0, t_synth = 0;
     uint64_t synth_samples = 0;
     ng_stats_t last = *ng_stats();
+#ifdef HOST_SDL
+    static uint32_t live_px[NG_W * NG_H];
+    if (live)
+    {
+        char name[64];
+        game_name(dir, name, sizeof(name));
+        /* the frame period: NG_FRAME_CYCLES of the 68000 at 12 MHz, 16,896 us
+         * (59.185 Hz) */
+        if (!hsdl_init(NG_W, NG_H, live_scale, sound ? rate : 0, NG_FRAME_CYCLES / 12, name))
+            return 1;
+        if (frames <= 0)
+            frames = 0x7fffffff; /* until the window is closed */
+    }
+#else
+    if (live)
+    {
+        fprintf(stderr, "this ng_host was built without SDL2: install libsdl2-dev and rerun hosttest/build.sh\n");
+        return 2;
+    }
+#endif
+    int frames_run = 0;
     for (int f = 0; f < frames; f++)
     {
         uint32_t in = 0;
+#ifdef HOST_SDL
+        if (live)
+        {
+            /* the window's events; while paused, wait here (N runs a frame) */
+            int quit = 0;
+            for (;;)
+            {
+                int ev = 0;
+                uint32_t pad2 = 0;
+                const uint32_t pad1 = hsdl_poll(&ev, &pad2);
+                if (ev & HSDL_EV_QUIT)
+                {
+                    quit = 1;
+                    break;
+                }
+                if (ev & HSDL_EV_RESET)
+                    ng_reset();
+                if ((ev & HSDL_EV_DUMP) && f > 0)
+                {
+                    mkdir(outdir, 0755);
+                    dump_ppm(outdir, f - 1);
+                    printf("LIVE: saved %s/frame_%05d.ppm\n", outdir, f - 1);
+                }
+                hsdl_status(f);
+                in = (pad1 & 0xff) | (pad1 & HSDL_START ? NG_IN_START1 : 0) | (pad1 & HSDL_SELECT ? NG_IN_SELECT1 : 0) |
+                     NG_IN_P2(pad2 & 0xff) | (pad2 & HSDL_START ? NG_IN_START2 : 0) |
+                     (pad2 & HSDL_SELECT ? NG_IN_SELECT2 : 0);
+                if (!hsdl_paused() || (ev & HSDL_EV_STEP))
+                    break;
+                hsdl_idle();
+            }
+            if (quit)
+                break;
+        }
+        int live_n = 0; /* this frame's samples */
+#endif
         if (start_at >= 0 && f >= start_at && f < start_at + 6)
             in |= NG_IN_START1;
         for (int k = 0; k < nkeys; k++)
@@ -698,6 +961,7 @@ int main(int argc, char **argv)
             }
         const double t0 = now_s();
         ng_run_frame(in);
+        frames_run = f + 1;
 #ifdef NG_DRAWSTATS
         {
             extern uint64_t ng_ds[8];
@@ -744,6 +1008,9 @@ int main(int argc, char **argv)
                                             : ng_synth_frame(play, audio);
                 t_synth += now_s() - t1;
                 synth_samples += (uint64_t)n;
+#ifdef HOST_SDL
+                live_n = n;
+#endif
                 if (wav)
                 {
                     fwrite(audio, 4, (size_t)n, wav);
@@ -768,6 +1035,23 @@ int main(int argc, char **argv)
                 }
             }
         }
+#ifdef HOST_SDL
+        if (live)
+        {
+            static uint8_t lvl[32];
+            if (!lvl[31])
+                for (int v = 0; v < 32; v++)
+                    lvl[v] = (uint8_t)(v * 255 / 31);
+            for (int i = 0; i < NG_W * NG_H; i++)
+            {
+                const uint16_t p = fb[i];
+                live_px[i] = (uint32_t)lvl[(p >> 10) & 31] << 16 | (uint32_t)lvl[(p >> 5) & 31] << 8 | lvl[p & 31];
+            }
+            hsdl_present(live_px);
+            hsdl_audio(audio, live_n);
+            hsdl_pace();
+        }
+#endif
         if (dump_every && f % dump_every == 0)
             dump_ppm(outdir, f);
         if (video)
@@ -893,6 +1177,11 @@ int main(int argc, char **argv)
             last = *s;
         }
     }
+#ifdef HOST_SDL
+    if (live)
+        hsdl_quit();
+#endif
+    frames = frames_run; /* for the summary: --live may stop early */
     if (sound && vs_cache_kb && vs_prev.entry)
     {
         /* the last frame's sound */
