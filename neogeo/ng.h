@@ -1,0 +1,244 @@
+/*
+ * The Neo-Geo core: an AES (home console) with the cartridge's data in
+ * memory, run a frame at a time.
+ *
+ *   - ng_start(): the BIOS and the cartridge's regions (the Darksoft
+ *     folder's files, see ng_rom_t), then ng_run_frame() once per frame.
+ *   - The picture: NG_W x NG_H, RGB555 (r << 10 | g << 5 | b), drawn into
+ *     the framebuffer given with ng_set_framebuffer(), a line at a time as the
+ *     frame runs.
+ *   - The sound: the 68000's frame runs the Z80 and the YM2610's timers and
+ *     flags with it (they talk both ways through the sound latches). The
+ *     YM2610's register writes are logged with the sample they come before
+ *     (ng_ym_take_log()); ng_synth (another core, a frame behind) turns them
+ *     into sound.
+ *
+ * The timing is MAME's (neogeo.cpp, neogeo_spr.cpp, neogeo_v.cpp): the
+ * 68000 at 12 MHz, 264 lines of 768 of its cycles, the Z80 at a third of it,
+ * the YM2610's FM samples every 72 Z80 cycles. A frame starts at the start of
+ * line 240 (vblank), so that the input given to a frame is read by its
+ * vblank interrupt and the picture it shows is complete when it returns.
+ */
+#ifndef NG_H_INCLUDED
+#define NG_H_INCLUDED
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NG_W 320
+#define NG_H 224
+#define NG_LINES 264
+#define NG_LINE_CYCLES 768u
+#define NG_FRAME_CYCLES (NG_LINES * NG_LINE_CYCLES) /* 202,752 */
+#define NG_Z80_PER_FRAME (NG_FRAME_CYCLES / 3u)     /* 67,584 */
+#define NG_FM_DIV 72u                               /* Z80 cycles a YM2610 FM sample */
+#define NG_FM_RATE 55556                            /* 4 MHz / 72, rounded */
+#define NG_PIC_TOP 16                               /* the first line shown */
+
+/* The inputs (ng_run_frame), set = pressed. Player 1 in bits 0-7, player 2
+ * the same in bits 8-15. */
+#define NG_IN_UP 0x01u
+#define NG_IN_DOWN 0x02u
+#define NG_IN_LEFT 0x04u
+#define NG_IN_RIGHT 0x08u
+#define NG_IN_A 0x10u
+#define NG_IN_B 0x20u
+#define NG_IN_C 0x40u
+#define NG_IN_D 0x80u
+#define NG_IN_P2(b) ((uint32_t)(b) << 8)
+#define NG_IN_START1 0x10000u
+#define NG_IN_SELECT1 0x20000u
+#define NG_IN_START2 0x40000u
+#define NG_IN_SELECT2 0x80000u
+
+/* The data. The 68000's (bios, p) are 16-bit words in the host's byte order
+ * (little-endian: Darksoft's prom and the BIOS files are). c is the sprites' graphics as MAME's sprite region (Darksoft's
+ * crom0); vb is NULL when the samples of ADPCM-B are those of ADPCM-A.
+ * The graphics may be in two parts: bytes 0 .. c_split - 1 at c, the rest at
+ * c_hi (c_hi NULL: all at c). Samples past va_size / vb_size play as silence
+ * (a board that cannot hold them all). */
+typedef struct
+{
+    const uint16_t *bios; /* 128 KB */
+    const uint16_t *p;
+    uint32_t p_size;
+    const uint8_t *s, *m1, *c, *va, *vb;
+    uint32_t s_size, m1_size, c_size, va_size, vb_size;
+    const uint8_t *c_hi;
+    uint32_t c_split;
+} ng_rom_t;
+
+/* the machine's state, cleared; the tables the drawing uses */
+void ng_init(void);
+/* 0: the data does not make a cartridge (sizes) */
+int ng_start(const ng_rom_t *rom);
+/* the reset button */
+void ng_reset(void);
+
+void ng_set_framebuffer(uint16_t *fb, int stride);
+void ng_run_frame(uint32_t inputs);
+
+/* Drawing in step with a display (the board). With a hook, ng_run_frame()
+ * draws each row of the picture as the 68000 passes its line (it runs in
+ * slices of a line while rows are due), and calls hook(row) just before
+ * row `row` (0 .. NG_H - 1) is drawn: the board waits there until the
+ * display has sent that row of the last picture. NULL (the default): the
+ * rows are drawn when something is about to change them, or at the frame's
+ * end. Either way each row is what MAME's line timing makes of it: the
+ * pictures are the same. */
+void ng_set_row_hook(void (*hook)(int row));
+/* 0: the next frames' pictures are not drawn (the frameskip); the machine
+ * runs the same */
+void ng_set_draw(int on);
+/* Drawing on other cores (the board's core0 and core1): the line starts due
+ * are only handed over; the drawers call ng_video_work(row_ok), which does
+ * the next piece of work there is (1) or none (0): a line's sprite list (in
+ * order, one drawer at a time) or a row (row_ok(row) says whether row `row`
+ * may be drawn yet; different rows may be drawn at the same time). Before
+ * anything that changes the picture (the video RAM, the palette, the video
+ * registers) and at the frame's end the core calls wait(), which returns
+ * once ng_video_pending() is 0: so each row is drawn from the state at its
+ * line start, as inline. The row hook is called by the drawers. NULL: drawn
+ * inline (the default); set between frames. */
+void ng_set_draw_async(void (*wait)(void));
+/* the host's tests: tick() is called after line starts are handed over
+ * (async), to draw some of them then, as the board's other core would */
+void ng_set_draw_tick(void (*tick)(void));
+int ng_video_pending(void);
+int ng_video_work(int (*row_ok)(int row));
+/* The sprites' rows a row draws, fetched ahead into SRAM (on the board by
+ * the XIP's stream and the DMA, past the cache) before the row is drawn;
+ * with it the sprites' video RAM writes logged instead of waited for (with
+ * drawing on other cores). mem: `bytes` of SRAM, ng_sprite_fetch_min_bytes()
+ * .. ng_sprite_fetch_bytes() (the rest of the log's room); NULL: the rows
+ * read where they are, the default. Set at a game's start, once its
+ * graphics are in (with ng_start()'s rom: the stream reads PSRAM as it is).
+ * 0: not set (no DMA channels free, too little memory). */
+uint32_t ng_sprite_fetch_bytes(void);
+uint32_t ng_sprite_fetch_min_bytes(void);
+int ng_set_sprite_fetch(void *mem, uint32_t bytes);
+
+typedef struct
+{
+    uint32_t frames;
+    uint32_t m68k_spins, z80_spins;
+    uint32_t vram_writes_mid; /* VRAM writes during the frame's lines 16-239 */
+    uint32_t pal_writes_mid;
+    uint32_t irq2;            /* raster interrupts taken */
+    uint32_t sound_reads;     /* reads of REG_SOUND */
+    uint32_t sound_cmds;
+    uint32_t ym_writes;
+    uint32_t ym_log_max;      /* most register writes in a frame */
+    uint32_t sprites_line_max; /* most sprites listed on a line */
+    uint32_t line_hist[97];    /* the lines listed with n sprites */
+    uint32_t palbank_changes, shadow_changes;
+    uint32_t vram_cold; /* port accesses to the cold video RAM (ng_set_vram_cold) */
+    uint32_t c_rows;    /* sprite rows drawn at full width, not transparent */
+    uint32_t listed;    /* the line lists' entries */
+    uint32_t fetch_waits; /* a row's drawing found its next sprite's row not fetched yet */
+    uint32_t list_restarts; /* line lists made afresh (all sprites tested) */
+    uint32_t vram_reads;    /* reads of REG_VRAMRW */
+    uint32_t vlog_full;     /* sprite VRAM writes that waited, the log full */
+    uint32_t vlog_max;      /* the most writes in the log */
+    uint32_t vram_addr_writes; /* writes of REG_VRAMADDR */
+} ng_stats_t;
+const ng_stats_t *ng_stats(void);
+/* For a diagnosis: the colours the drawing uses now (the bank shown, 0x1000
+ * RGB555 pens) and the output latch (NG_LATCH_* in ng_internal.h). */
+const uint16_t *ng_debug_pens(void);
+unsigned ng_debug_latch(void);
+
+/* The sprites' graphics as the drawing reads them: Darksoft's crom0 with
+ * each 128-byte tile converted in place to 16 rows of 8 bytes, a row's 16
+ * pixels left to right in 4-bit nibbles from bit 0 (a row is one aligned
+ * 8-byte read). ng_rom_t.c is in this form; size a multiple of 128. */
+void ng_c_pack(uint8_t *c, uint32_t size);
+
+/* The fix layer's tiles as the drawing reads them: srom with each 32-byte
+ * tile converted in place to 8 rows of 4 bytes, a row's 8 pixels left to
+ * right in nibbles from bit 0. ng_rom_t.s is in this form. */
+void ng_s_pack(uint8_t *s, uint32_t size);
+
+/* The video RAM the drawing never reads (sprites 381-447's maps and two
+ * unused areas): NG_VRAM_COLD words, which the front end provides (PSRAM on
+ * a board) before ng_start(). */
+#define NG_VRAM_COLD ((0x7000u - 0x5f40u) + (0x8000u - 0x7600u) + (0x8800u - 0x8700u))
+void ng_set_vram_cold(uint16_t *words);
+
+/* The palette RAM as the 68000 wrote it, both banks: NG_PALETTE_WORDS words,
+ * which the front end provides (PSRAM on a board) before ng_start(). The
+ * drawing reads only its own copy of the bank shown, in colours (16-bit
+ * words for both: 16 KB of SRAM saved). */
+#define NG_PALETTE_WORDS 0x2000u
+void ng_set_palette_ram(uint16_t *words);
+
+/* The video RAM in address order, for a checksum: the run of words from
+ * word address addr (< 0x8800) on that are stored together, and its
+ * length. */
+const uint16_t *ng_vram_run(unsigned addr, unsigned *n);
+
+/* A CRC32 of the machine's state - the 68000's RAM, the video RAM but for
+ * the line lists (which only drawn frames make), the palette and the Z80's
+ * RAM - for comparing a board's run with the host's whether or not frames
+ * were drawn. */
+uint32_t ng_state_crc(void);
+
+/* The Z80's hot pages: the 256-byte pages of its program it fetches most,
+ * kept in `slots` x 256 bytes of fast memory (at most 64). After
+ * ng_start(): ng_z80_hot_bytes(slots) is the memory it needs (0: none),
+ * ng_set_z80_hot(mem, slots) uses it (NULL: none) and returns the slots in
+ * use. The machine runs the same with or without them. */
+uint32_t ng_z80_hot_bytes(int slots);
+int ng_set_z80_hot(void *mem, int slots);
+
+/* The machine's work RAM (64 KB, SRAM) as scratch memory, for a board's
+ * copy of a game's data into flash: only while no game runs (before
+ * ng_start(), which clears it). */
+void *ng_scratch(uint32_t *size);
+
+/* the board's stats build (NG_PROFILE, ng_internal.h): cycles per part */
+extern uint32_t ng_prof[4];
+#define NG_PROF_DRAW 0 /* the rows */
+#define NG_PROF_LIST 1 /* the line lists */
+#define NG_PROF_Z80 2
+#define NG_PROF_FIX 3 /* the fix layer, within the rows */
+
+/* the 68000's and the Z80's program counters (the host's --trace) */
+uint32_t ng_m68k_pc(void);
+uint32_t ng_z80_pc(void);
+
+/* --- The YM2610's register log ----------------------------------------------
+ * A frame's writes: (sample << 18) | (register << 8) | data, where register
+ * is 0x000-0x1ff (0x100 and up: the second address port) or NG_YM_TIMER_A
+ * (timer A expired with CSM on: the FM channels' CSM key on) or NG_YM_RESET,
+ * and sample is
+ * the frame's FM sample the write comes before (0 .. samples-1). */
+#define NG_YM_LOG_MAX 512
+#define NG_YM_TIMER_A 0x200u
+#define NG_YM_RESET 0x201u /* the chip reset (the game's reset) */
+#define NG_YM_ENTRY(sample, reg, data) (((uint32_t)(sample) << 18) | ((uint32_t)(reg) << 8) | (uint32_t)(data))
+#define NG_YM_SAMPLE(e) ((e) >> 18)
+#define NG_YM_REG(e) (((e) >> 8) & 0x3ffu)
+#define NG_YM_DATA(e) ((e) & 0xffu)
+typedef struct
+{
+    const uint32_t *entry;
+    int n;
+    int samples; /* the frame's FM samples */
+} ng_ym_log_t;
+/* the log of the frame just run; valid until the next ng_run_frame() */
+ng_ym_log_t ng_ym_take_log(void);
+
+/* the visible tiles of each line (the paging study, --trace): the sprite
+ * tile codes drawn in the frame, 0xffffffff-ended; NULL unless enabled */
+void ng_trace_tiles(int on);
+const uint32_t *ng_frame_tiles(int *n);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

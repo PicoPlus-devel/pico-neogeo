@@ -1,0 +1,55 @@
+# Build trees (bld.sh recreates build/ on every run)
+**/build*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+
+# Release outputs (buildAll.sh, bld.sh -b)
+releases/
+releases_bl/
+*.uf2
+*.elf
+*.elf.map
+*.dis
+*.bin
+*.hex
+
+# Neo-Geo ROM data and BIOS images: copyrighted, they must never be
+# committed, in any form. Darksoft folders hold files without extension.
+/roms/
+*.zip
+*.rom
+*.bin
+*.NGO
+prom
+crom0
+srom
+m1rom
+vroma0
+vromb0
+fpga
+
+# Host harness (hosttest/) binaries and outputs
+hosttest/ng_host
+hosttest/ng_host_*
+hosttest/obj*/
+hosttest/out*/
+hosttest/**/*.ppm
+hosttest/**/*.png
+hosttest/**/*.wav
+hosttest/**/*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Recordings of the board dropped into the tree for analysis
+*.mp4
+
+# Editors and OS cruft
+.vscode/
+.idea/
+*~
+*.swp
+.DS_Store
+*Zone.Identifier

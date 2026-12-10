@@ -1,0 +1,3465 @@
+/*
+ * picoNeoGeo - Neo-Geo AES games for RP2350 boards with HSTX video output
+ * and PSRAM.
+ *
+ * Boots the pico_shared framework, finds the games on the SD card, and runs
+ * the machine (neogeo/) one frame per display frame. The core has no Pico
+ * dependencies and is shared with the host harness in hosttest/; this file
+ * wires it to the display, audio and controller drivers and to the settings
+ * menu.
+ *
+ * The games:
+ *   - each in a folder of /roms/neogeo named after its MAME set (Darksoft's
+ *     layout: prom, crom0, srom, m1rom, vroma0, and vromb0 for some), with
+ *     the UniBIOS (uni-bios.rom, or its zip as released) in /roms/neogeo;
+ *   - the machine's data goes into PSRAM, the hottest first (the program,
+ *     the Z80's, the fix layer, the sprites' graphics, the samples); what
+ *     does not fit is copied into flash once (a restart follows) and read
+ *     from there.
+ *
+ * The picture is 320x224, on pico_shared's 320x240 canvas between 8 black
+ * rows above and below. It is drawn as the machine runs, a row at a time
+ * (the Neo-Geo's raster effects and mid-frame writes need the rows drawn in
+ * their order with the 68000), one frame behind the display: a row is drawn
+ * once the display has sent that row of the last picture (rowHook), so the
+ * display shows each picture whole, a frame later. The machine's frame thus
+ * runs in step with the display's scan, with up to a frame of slack.
+ *
+ * The board runs at 384 MHz: the 68000, the Z80 and the drawing on core0;
+ * the YM2610's sound on core1 between the display's interrupts, a frame
+ * behind, from the register writes the Z80 made (ng_synth).
+ *
+ * Built from pico-cps1's main.cpp.
+ */
+
+#include <climits>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "pico/stdlib.h"
+#include <stdarg.h>
+#include "hardware/uart.h"
+#include "hardware/flash.h"
+#include "hardware/vreg.h"
+#include "hardware/watchdog.h"
+
+#include "ff.h"
+#include "tusb.h"
+
+#include "FrensHelpers.h"
+#include "FrensFonts.h"
+#include "gamepad.h"
+#include "menu.h"
+#include "menu_settings.h"
+#include "nespad.h"
+#include "settings.h"
+#include "vumeter.h"
+#include "wiipad.h"
+
+#include "PicoPlusPsram.h"
+#include "hardware/xip_cache.h"
+#include "miniz.h"
+
+#include <malloc.h>
+#include <unistd.h>
+
+#include "ng.h"
+#include "ng_games.h"
+#include "ng_synth.h"
+#include "ng_vcache.h"
+#include "sdstream.h"
+
+#if !HSTX
+#error "picoNeoGeo needs a board with HSTX video output"
+#endif
+
+// 384 MHz at 1.35 V on every board: 8 x 48 MHz, so USB runs from PLL_SYS and
+// PLL_USB is the 126 MHz HSTX clock (pico_shared's setClocksAndStartStdio).
+// Fixed: the Overclock entry of the settings menu is not offered.
+#define NG_CLOCKFREQ_KHZ 384000
+#define NG_VOLTAGE VREG_VOLTAGE_1_35
+
+// Must be a power of two (util::RingBuffer asserts it). It holds the audio
+// cushion (see pushAudio()) plus a whole frame of 735 samples. The I2S ring of
+// pico_shared is given the same size in CMakeLists.txt.
+#define AUDIOBUFFERSIZE 2048
+
+// The picture's place on the 320x240 canvas
+#define PIC_Y ((SCREENHEIGHT - NG_H) / 2)
+
+#define SAMPLERATE 44100
+#define SAMPLES_PER_FRAME (SAMPLERATE / 60) // 735
+
+#define ROMROOT "/roms/neogeo"
+// pico_shared's settings are shared by the arcade games, and with them
+// settings.currentDir, which they keep at /roms/arcade
+#define ARCADEROOT "/roms/arcade"
+#define SAVEDIR GAMESAVEDIR "/NEOGEO" // the game chosen last
+#define LASTSET_FILE SAVEDIR "/LASTSET.TXT"
+
+// The list of games starts the one selected after this long without input.
+#define CHOOSER_TIMEOUT_FRAMES (10 * 60)
+
+// 1: print the time spent per part of a frame over the serial console every
+// 5 seconds. For measuring a board.
+#ifndef NG_DIAG_BLACK
+#define NG_DIAG_BLACK 0
+#endif
+#ifndef NG_FRAME_STATS
+#define NG_FRAME_STATS 0
+#endif
+
+// Output gains in Q8 (256 = unity). The I2S DAC drives the amplifier or
+// headphones directly and gets a quarter, as in pico-galagino.
+#ifndef DVI_AUDIO_GAIN_Q8
+#define DVI_AUDIO_GAIN_Q8 256
+#endif
+#ifndef EXT_AUDIO_GAIN_Q8
+#define EXT_AUDIO_GAIN_Q8 64
+#endif
+
+static bool audioPending = false; // core0's sound (see makeSound()) is made, not pushed yet
+
+// The YM2610's sound on core1: core1 only feeds the display from DMA
+// interrupts and runs a background task in between (pico_shared's
+// video_output_set_background_task), so the synthesis runs there, a frame at
+// a time, from the register writes of the frame core0 ran.
+extern "C" void video_output_set_background_task(void (*task)(void));
+
+// What the board is showing.
+enum class State
+{
+    NoGames, // no SD card, no BIOS, no complete game, or no PSRAM: what is missing
+    Chooser, // the list of games
+    Game,    // a game is running
+    Failed,  // a game could not be started: the reason, until a button
+};
+static State state = State::NoGames;
+
+static bool sdOk = false;
+static bool biosOk = false;
+static int running = -1; // the game running: an index into games[]
+static bool showSettings = false;
+static uint32_t fps = 0;
+static uint64_t lastFrameUs = 0;
+
+// ---------------------------------------------------------------------------
+// Settings menu wiring.
+//
+// Positional, indexed by MenuSettingsIndex - append only, never reorder.
+// 1 = shown, 0 = hidden, -1 = never shown. 0 and -1 differ only for Exit, Save/
+// Restore state and Reset, which the in-game menu shows unless they are -1.
+// C++ designated initializers may not skip members, so every entry up to the
+// last one used is listed.
+//
+// Two tables: with more than one game on the card "Quit game" returns to the
+// list; with one there is nothing to quit to.
+// ---------------------------------------------------------------------------
+#define NG_VISIBILITY(canQuit)                                                            \
+    {                                                                                     \
+        [MOPT_EXIT_GAME] = (canQuit) ? 1 : -1, /* back to the list */                     \
+        [MOPT_RESET_GAME] = 1,                                                            \
+        [MOPT_REBOOT_TO_LOADER] = BOOTLOADER_BUILD, /* the bootloader's picker */         \
+        [MOPT_SAVE_RESTORE_STATE] = -1,             /* no save states */                  \
+        [MOPT_SCREENMODE] = 1,                                                            \
+        [MOPT_SCANLINES] = 0, /* covered by the screen modes */                           \
+        [MOPT_SCANLINE_TYPE] = 1,                                                         \
+        [MOPT_FPS_OVERLAY] = 1,                                                           \
+        [MOPT_AUDIO_ENABLE] = 1,                                                          \
+        [MOPT_FRAMESKIP] = 0,                                                             \
+        [MOPT_DISPLAY_MODE] = ENABLEDVI,                                                  \
+        [MOPT_EXTERNAL_AUDIO] = EXT_AUDIO_IS_ENABLED,                                     \
+        [MOPT_FONT_COLOR] = 0,                                                            \
+        [MOPT_FONT_BACK_COLOR] = 0,                                                       \
+        [MOPT_FRUITJAM_VUMETER] = ENABLE_VU_METER,                                        \
+        [MOPT_FRUITJAM_VOLUME_CONTROL] = (HW_CONFIG == 8 || HW_CONFIG == 19),             \
+        [MOPT_DMG_PALETTE] = 0,            /* Game Boy */                                 \
+        [MOPT_BORDER_MODE] = 0,            /* Game Boy */                                 \
+        [MOPT_RAPID_FIRE_ON_A] = 0,                                                       \
+        [MOPT_RAPID_FIRE_ON_B] = 0,                                                       \
+        [MOPT_AUTO_INSERT_FDS_DISK_A] = 0, /* Famicom Disk System */                      \
+        [MOPT_AUTO_SWAP_FDS_DISK] = 0,     /* Famicom Disk System */                      \
+        [MOPT_FDS_DISK_SWAP] = 0,          /* Famicom Disk System */                      \
+        [MOPT_OVERCLOCK] = 0,              /* the clock is fixed (see above) */           \
+        [MOPT_FM_AUDIO] = 0,               /* Master System YM2413 */                     \
+        [MOPT_ENTER_BOOTSEL_MODE] = 1,                                                    \
+        [MOPT_CONTROLLER_TEST] = 1,                                                       \
+        [MOPT_RECENT_GAMES] = 0,  /* ROM browser only */                                  \
+        [MOPT_USB_DRIVE_MODE] = 0, /* shown regardless: FRENS_FORCE_USB_MSC_IN_SETTINGS */ \
+        [MOPT_CASSETTE] = 0,      /* TI-99/4A */                                          \
+        [MOPT_DISK] = 0,          /* TI-99/4A */                                          \
+        [MOPT_SERIAL_KEYBOARD] = 0, /* TI-99/4A */                                        \
+        [MOPT_SPRITE_LIMIT] = 0,  /* NES */                                               \
+        [MOPT_MENU_OVERSCAN] = 0, /* shown regardless: listed below the menu colors */    \
+        [MOPT_GENESIS_PAD] = 0,   /* Genesis */                                           \
+        [MOPT_NES_PALETTE] = 0,   /* NES */                                               \
+        [MOPT_BUTTON_LAYOUT] = 0, /* NES */                                               \
+        [MOPT_TATE_MODE] = 0,     /* no vertical games */                                 \
+        [MOPT_DISABLE_PSRAM] = 0, /* the games need PSRAM */                              \
+    }
+
+int8_t g_settings_visibility_tm_quit[MOPT_COUNT] = NG_VISIBILITY(1);
+int8_t g_settings_visibility_tm[MOPT_COUNT] = NG_VISIBILITY(0);
+
+// The 8:7 modes stretch NES pixels; only the 1:1 modes are offered.
+const uint8_t g_available_screen_modes_ct[] = {
+    0, // SCANLINE_8_7
+    0, // NOSCANLINE_8_7
+    1, // SCANLINE_1_1
+    1, // NOSCANLINE_1_1
+};
+
+// ---------------------------------------------------------------------------
+// Framebuffer access: pico_shared's 320x240 RGB555 canvas, each row on two
+// of the display's lines.
+// ---------------------------------------------------------------------------
+static inline uint16_t *fbLine(int line)
+{
+    return hstx_getlineFromFramebuffer(line);
+}
+
+static inline uint16_t rgb(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+}
+
+// ---------------------------------------------------------------------------
+// Text on the framebuffer, for the list of games, the error screens and the
+// FPS overlay. pico_shared's putText() only works inside its own menus, but
+// the 8x8 font is exported.
+// ---------------------------------------------------------------------------
+static void screenClear(uint16_t bg)
+{
+    for (int y = 0; y < SCREENHEIGHT; y++)
+    {
+        uint16_t *dst = fbLine(y);
+        for (int x = 0; x < SCREENWIDTH; x++)
+            dst[x] = bg;
+    }
+}
+
+// col/row in 8x8 cells of the canvas (40x30); col < 0 centres the text.
+static void screenText(int col, int row, const char *s, uint16_t fg, uint16_t bg)
+{
+    const int cols = SCREENWIDTH / FONT_CHAR_WIDTH;
+    const int len = (int)strlen(s);
+    if (col < 0)
+        col = (len < cols) ? (cols - len) / 2 : 0;
+    for (int i = 0; i < len && col + i < cols; i++)
+    {
+        char c = s[i];
+        if (c < FONT_FIRST_ASCII || c >= FONT_FIRST_ASCII + FONT_N_CHARS)
+            c = ' ';
+        for (int line = 0; line < FONT_CHAR_HEIGHT; line++)
+        {
+            uint16_t *dst = fbLine(row * FONT_CHAR_HEIGHT + line) + (col + i) * FONT_CHAR_WIDTH;
+            // leftmost pixel in the low bit
+            char slice = getcharslicefrom8x8font(c, line);
+            for (int bit = 0; bit < FONT_CHAR_WIDTH; bit++, slice >>= 1)
+                *dst++ = (slice & 1) ? fg : bg;
+        }
+    }
+}
+
+#define SCR_BG rgb(0, 0, 0)
+#define SCR_FG rgb(200, 200, 200)
+#define SCR_HI rgb(255, 64, 64)
+#define SCR_FILE rgb(255, 255, 255)
+
+// ---------------------------------------------------------------------------
+// The games on the card: a folder of ROMROOT named after a MAME set of
+// ng_games.h, holding Darksoft's files.
+// ---------------------------------------------------------------------------
+enum Region
+{
+    R_P,  // the 68000's program
+    R_M1, // the Z80's
+    R_S,  // the fix layer's tiles
+    R_C,  // the sprites' graphics
+    R_VA, // ADPCM-A samples
+    R_VB, // ADPCM-B samples (most games: none, those of A)
+    R_COUNT
+};
+static const char *const regionFile[R_COUNT] = {"prom", "m1rom", "srom", "crom0", "vroma0", "vromb0"};
+static const char *const regionName[R_COUNT] = {"program", "Z80 program", "fix layer", "graphics", "samples",
+                                                "samples B"};
+
+#define MAX_GAMES 256
+struct Game
+{
+    int16_t id;              // ng_games[]
+    uint32_t size[R_COUNT];  // 0: no such file (R_VB only)
+    uint32_t stamp[R_COUNT]; // the files' FAT date and time
+};
+static Game *games = nullptr; // MAX_GAMES of them, in PSRAM
+static int ngames = 0;
+
+static const char *gameTitle(int g)
+{
+    return ng_games[games[g].id].title;
+}
+
+static const char *gameSet(int g)
+{
+    return ng_games[games[g].id].name;
+}
+
+static void gameDir(int g, char *buf, size_t n)
+{
+    snprintf(buf, n, ROMROOT "/%s", gameSet(g));
+}
+
+static uint32_t gameBytes(int g)
+{
+    uint32_t t = 0;
+    for (int r = 0; r < R_COUNT; r++)
+        t += games[g].size[r];
+    return t;
+}
+
+static int findSet(const char *name)
+{
+    for (int i = 0; i < NG_GAME_COUNT; i++)
+        if (strcasecmp(name, ng_games[i].name) == 0)
+            return i;
+    return -1;
+}
+
+// A folder's files: all there, the sizes as the machine takes them.
+static bool probeGame(const char *set, Game *g)
+{
+    char path[64];
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    bool ok = fno != nullptr;
+    for (int r = 0; r < R_COUNT && ok; r++)
+    {
+        snprintf(path, sizeof(path), ROMROOT "/%s/%s", set, regionFile[r]);
+        if (f_stat(path, fno) != FR_OK || fno->fsize == 0)
+        {
+            g->size[r] = g->stamp[r] = 0;
+            if (r != R_VB)
+                ok = false;
+            continue;
+        }
+        g->size[r] = (uint32_t)fno->fsize;
+        g->stamp[r] = ((uint32_t)fno->fdate << 16) | fno->ftime;
+    }
+    Frens::f_free(fno);
+    // what ng_start() takes: the program in 64 KB pieces, the Z80's a power
+    // of two
+    if (ok && (g->size[R_P] < 0x10000 || (g->size[R_P] & 0xffff) || g->size[R_M1] < 0x10000 ||
+               (g->size[R_M1] & (g->size[R_M1] - 1)) || g->size[R_C] < 0x80))
+        ok = false;
+    return ok;
+}
+
+static void scanGames()
+{
+    ngames = 0;
+    if (!games && !(games = (Game *)Frens::f_malloc(sizeof(Game) * MAX_GAMES)))
+        return;
+    DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    if (d && fno && f_opendir(d, ROMROOT) == FR_OK)
+    {
+        while (f_readdir(d, fno) == FR_OK && fno->fname[0] && ngames < MAX_GAMES)
+        {
+            if (!(fno->fattrib & AM_DIR))
+                continue;
+            const int id = findSet(fno->fname);
+            if (id < 0)
+                continue;
+            Game g = {};
+            g.id = (int16_t)id;
+            if (probeGame(ng_games[id].name, &g))
+                games[ngames++] = g;
+            else
+                printf("%s: not a complete Darksoft folder\n", fno->fname);
+        }
+        f_closedir(d);
+    }
+    Frens::f_free(fno);
+    Frens::f_free(d);
+    // by title, A to Z
+    for (int i = 1; i < ngames; i++)
+        for (int j = i; j > 0 && strcasecmp(gameTitle(j - 1), gameTitle(j)) > 0; j--)
+        {
+            const Game t = games[j];
+            games[j] = games[j - 1];
+            games[j - 1] = t;
+        }
+    for (int i = 0; i < ngames; i++)
+        printf("%-10s %-40s %lu KB\n", gameSet(i), gameTitle(i), (unsigned long)(gameBytes(i) / 1024));
+}
+
+// ---------------------------------------------------------------------------
+// Memory: SRAM's heap (what the drivers allocate: the I2S ring, USB) and
+// PSRAM, where Frens::f_malloc() allocates on these boards.
+// ---------------------------------------------------------------------------
+extern "C" char __StackLimit;
+
+// SRAM the heap can still give: above its top, and freed inside it
+static uint32_t sramHeapFree()
+{
+    const struct mallinfo mi = mallinfo();
+    return (uint32_t)(&__StackLimit - (char *)sbrk(0)) + (uint32_t)mi.fordblks;
+}
+
+// NULL when it does not fit (Frens::f_malloc() panics then): a game too
+// large for PSRAM has regions put into flash instead (startGame()).
+static void *psramAlloc(uint32_t size)
+{
+    if (!Frens::isPsramEnabled() || !size)
+        return nullptr;
+    return PicoPlusPsram::getInstance().Malloc(size);
+}
+
+static void psramFree(void *p)
+{
+    if (p)
+        Frens::f_free(p);
+}
+
+// The Z80's hot pages (ng_set_z80_hot()): from SRAM's heap, which nothing
+// else takes from once a game runs (FatFs's name buffer is static,
+// Frens::f_malloc() takes PSRAM, the USB's pools are static) but newlib's
+// small blocks; SRAM_HEAP_KEEP of it is left for those.
+#define Z80_HOT_SLOTS 32
+#define SRAM_HEAP_KEEP (4 * 1024)
+static void *z80HotMem = nullptr;
+
+// The sprites' rows fetched ahead (ng_set_sprite_fetch()): from the same
+// heap, before the Z80's hot pages (it saves more). After ng_start(): the
+// Z80's pages of the game before are not used any more.
+static void *spriteFetchMem = nullptr;
+
+// What malloc() can still give: the heap taken into newlib's free list
+// first (Frens::claimHeap()), as newlib grows it only in 4 KB steps (the
+// heap's top would count up to 4 KB it cannot give; and malloc() panics).
+static uint32_t sramHeapUsable()
+{
+    Frens::claimHeap();
+    // The whole pages left above the heap, which claimHeap() can leave (it
+    // claims more than one): newlib grows the heap only for a block larger
+    // than its top's free space, and then by the whole block, so the top is
+    // taken first and the block made the pages' size.
+    const size_t pages = (size_t)(&__StackLimit - (char *)sbrk(0)) & ~(size_t)4095;
+    if (pages >= 4096)
+    {
+        const size_t top = (size_t)mallinfo().keepcost;
+        void *volatile fill = top > 64 ? malloc(top - 32) : nullptr;
+        void *volatile block = malloc(pages - 256);
+        free(block);
+        free(fill);
+    }
+    return (uint32_t)mallinfo().fordblks;
+}
+
+static void startSpriteFetch()
+{
+    ng_set_sprite_fetch(nullptr, 0);
+    free(spriteFetchMem);
+    spriteFetchMem = nullptr;
+    free(z80HotMem);
+    z80HotMem = nullptr;
+    // as much of its log as there is room for
+    const uint32_t room = sramHeapUsable();
+#if NG_FRAME_STATS
+    {
+        const struct mallinfo mi = mallinfo();
+        printf("  heap: arena %lu, in use %lu, free %lu, top %lu, above it %lu\n", (unsigned long)mi.arena,
+               (unsigned long)mi.uordblks, (unsigned long)mi.fordblks, (unsigned long)mi.keepcost,
+               (unsigned long)(&__StackLimit - (char *)sbrk(0)));
+    }
+#endif
+    uint32_t n = ng_sprite_fetch_bytes();
+    if (n + SRAM_HEAP_KEEP > room)
+        n = room > SRAM_HEAP_KEEP ? (room - SRAM_HEAP_KEEP) & ~7u : 0;
+    if (n >= ng_sprite_fetch_min_bytes())
+        spriteFetchMem = malloc(n);
+    if (!ng_set_sprite_fetch(spriteFetchMem, n))
+    {
+        free(spriteFetchMem);
+        spriteFetchMem = nullptr;
+    }
+    printf("Sprite rows fetched ahead: %s (%lu bytes of SRAM, at most %lu; heap room %lu)\n",
+           spriteFetchMem ? "yes" : "no", (unsigned long)(spriteFetchMem ? n : 0),
+           (unsigned long)ng_sprite_fetch_bytes(), (unsigned long)room);
+}
+
+static void startZ80Hot()
+{
+    free(z80HotMem);
+    z80HotMem = nullptr;
+    int slots = Z80_HOT_SLOTS;
+    while (slots > 0 && ng_z80_hot_bytes(slots) + SRAM_HEAP_KEEP > sramHeapUsable())
+        slots -= 4;
+    if (slots > 0)
+        z80HotMem = malloc(ng_z80_hot_bytes(slots));
+    slots = ng_set_z80_hot(z80HotMem, z80HotMem ? slots : 0);
+    printf("Z80 hot pages: %d (%lu bytes of SRAM)\n", slots, (unsigned long)(slots ? ng_z80_hot_bytes(slots) : 0));
+}
+
+// ---------------------------------------------------------------------------
+// The BIOS: the UniBIOS, 128 KB, as uni-bios.rom or inside its zip (the
+// release's uni-bios-40.zip), in ROMROOT. Kept in PSRAM.
+// ---------------------------------------------------------------------------
+#define BIOS_SIZE 0x20000u
+static uint8_t *bios = nullptr;
+static char biosFrom[24];
+
+static bool readFileAt(FIL *f, uint32_t ofs, void *buf, uint32_t n)
+{
+    UINT br = 0;
+    return f_lseek(f, ofs) == FR_OK && f_read(f, buf, n, &br) == FR_OK && br == n;
+}
+
+static inline uint16_t le16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+static inline uint32_t le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// The 128 KB *.rom of a zip whose name holds "bios", stored or deflated.
+static bool biosFromZip(FIL *f, uint8_t *out)
+{
+    const uint32_t size = (uint32_t)f_size(f);
+    if (size < 22)
+        return false;
+    // the end of the central directory, without a comment
+    uint8_t eocd[22];
+    if (!readFileAt(f, size - 22, eocd, 22) || le32(eocd) != 0x06054b50)
+        return false;
+    const uint32_t cdSize = le32(eocd + 12), cdOfs = le32(eocd + 16);
+    if (cdSize > 65536 || cdOfs + cdSize > size)
+        return false;
+    uint8_t *cd = (uint8_t *)Frens::f_malloc(cdSize);
+    if (!cd || !readFileAt(f, cdOfs, cd, cdSize))
+    {
+        Frens::f_free(cd);
+        return false;
+    }
+    bool ok = false;
+    for (uint32_t p = 0; p + 46 <= cdSize && le32(cd + p) == 0x02014b50 && !ok;)
+    {
+        const uint8_t *e = cd + p;
+        const uint16_t method = le16(e + 10), nameLen = le16(e + 28);
+        const uint32_t crc = le32(e + 16), comp = le32(e + 20), plain = le32(e + 24), lho = le32(e + 42);
+        char name[64];
+        const int n = nameLen < sizeof(name) - 1 ? nameLen : sizeof(name) - 1;
+        memcpy(name, e + 46, (size_t)n);
+        name[n] = 0;
+        p += 46u + nameLen + le16(e + 30) + le16(e + 32);
+        const int len = (int)strlen(name);
+        if (plain != BIOS_SIZE || len < 4 || strcasecmp(name + len - 4, ".rom") != 0 || (method != 0 && method != 8))
+            continue;
+        uint8_t lh[30];
+        if (!readFileAt(f, lho, lh, 30) || le32(lh) != 0x04034b50)
+            continue;
+        const uint32_t data = lho + 30u + le16(lh + 26) + le16(lh + 28);
+        if (method == 0)
+            ok = comp == BIOS_SIZE && readFileAt(f, data, out, BIOS_SIZE);
+        else
+        {
+            uint8_t *in = (uint8_t *)Frens::f_malloc(comp);
+            // the inflate state (11 KB) is not for the 4 KB stack
+            tinfl_decompressor *inf = (tinfl_decompressor *)Frens::f_malloc(sizeof(tinfl_decompressor));
+            if (in && inf && readFileAt(f, data, in, comp))
+            {
+                tinfl_init(inf);
+                size_t inBytes = comp, outBytes = BIOS_SIZE;
+                const tinfl_status st = tinfl_decompress(inf, in, &inBytes, out, out, &outBytes,
+                                                         TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+                ok = st == TINFL_STATUS_DONE && outBytes == BIOS_SIZE;
+            }
+            Frens::f_free(inf);
+            Frens::f_free(in);
+        }
+        if (ok && (uint32_t)mz_crc32(MZ_CRC32_INIT, out, BIOS_SIZE) != crc)
+            ok = false;
+    }
+    Frens::f_free(cd);
+    return ok;
+}
+
+// "bios" in a name, in any case
+static bool hasBios(const char *name)
+{
+    for (const char *p = name; p[0] && p[1] && p[2] && p[3]; p++)
+        if (strncasecmp(p, "bios", 4) == 0)
+            return true;
+    return false;
+}
+
+static bool loadBios()
+{
+    if (!bios && !(bios = (uint8_t *)psramAlloc(BIOS_SIZE)))
+        return false;
+    FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
+    bool ok = false;
+    if (f && f_open(f, ROMROOT "/uni-bios.rom", FA_READ) == FR_OK)
+    {
+        ok = f_size(f) == BIOS_SIZE && readFileAt(f, 0, bios, BIOS_SIZE);
+        f_close(f);
+        if (ok)
+            strcpy(biosFrom, "uni-bios.rom");
+    }
+    // a zip of ROMROOT with "bios" in its name
+    DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    if (!ok && d && fno && f_opendir(d, ROMROOT) == FR_OK)
+    {
+        while (!ok && f_readdir(d, fno) == FR_OK && fno->fname[0])
+        {
+            const int len = (int)strlen(fno->fname);
+            if ((fno->fattrib & AM_DIR) || len < 4 || strcasecmp(fno->fname + len - 4, ".zip") != 0 ||
+                !hasBios(fno->fname))
+                continue;
+            char path[64];
+            snprintf(path, sizeof(path), ROMROOT "/%s", fno->fname);
+            if (f && f_open(f, path, FA_READ) == FR_OK)
+            {
+                ok = biosFromZip(f, bios);
+                f_close(f);
+                if (ok)
+                    snprintf(biosFrom, sizeof(biosFrom), "%s", fno->fname);
+            }
+        }
+        f_closedir(d);
+    }
+    Frens::f_free(fno);
+    Frens::f_free(d);
+    Frens::f_free(f);
+    if (ok)
+        printf("BIOS: %s\n", biosFrom);
+    else
+        printf("BIOS: no uni-bios.rom (or its zip) in " ROMROOT "\n");
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Screens
+// ---------------------------------------------------------------------------
+static void drawNoGamesScreen()
+{
+    int row = 1;
+    screenClear(SCR_BG);
+    screenText(-1, row++, "picoNeoGeo", SCR_HI, SCR_BG);
+    row++;
+    if (!Frens::isPsramEnabled())
+    {
+        screenText(1, row++, "This board has no PSRAM.", SCR_HI, SCR_BG);
+        row++;
+        screenText(1, row++, "The games need a board with", SCR_FG, SCR_BG);
+        screenText(1, row++, "PSRAM, such as the Adafruit Fruit", SCR_FG, SCR_BG);
+        screenText(1, row++, "Jam or the Pimoroni Pico Plus 2.", SCR_FG, SCR_BG);
+    }
+    else if (!sdOk)
+    {
+        screenText(1, row++, "No SD card found.", SCR_HI, SCR_BG);
+    }
+    else if (!biosOk)
+    {
+        screenText(1, row++, "No BIOS found.", SCR_HI, SCR_BG);
+        row++;
+        screenText(1, row++, "Copy the UniBIOS, uni-bios.rom or", SCR_FG, SCR_BG);
+        screenText(1, row++, "its zip as released, to", SCR_FG, SCR_BG);
+        screenText(3, row++, ROMROOT, SCR_FILE, SCR_BG);
+    }
+    else
+    {
+        screenText(1, row++, "No game found.", SCR_HI, SCR_BG);
+        row++;
+        screenText(1, row++, "Copy each game's Darksoft folder", SCR_FG, SCR_BG);
+        screenText(1, row++, "(prom, crom0, srom, m1rom, vroma0)", SCR_FG, SCR_BG);
+        screenText(1, row++, "to " ROMROOT ", named after its", SCR_FG, SCR_BG);
+        screenText(1, row++, "MAME set, such as", SCR_FG, SCR_BG);
+        screenText(3, row++, ROMROOT "/mslug", SCR_FILE, SCR_BG);
+    }
+    screenText(1, 26, "SELECT+START opens settings, which", SCR_HI, SCR_BG);
+    screenText(1, 27, "can enter USB drive mode.", SCR_HI, SCR_BG);
+}
+
+// A game whose files looked complete could not be started.
+static void drawFailedScreen(int g, const char *why)
+{
+    screenClear(SCR_BG);
+    screenText(1, 2, gameTitle(g), SCR_HI, SCR_BG);
+    screenText(1, 4, "could not be started:", SCR_FG, SCR_BG);
+    screenText(1, 6, why, SCR_FILE, SCR_BG);
+    screenText(1, 27, "Press START to continue.", SCR_HI, SCR_BG);
+}
+
+// The screen while a game loads from the SD card (a few seconds): its title
+// and a bar.
+#define LOAD_BAR_X0 60
+#define LOAD_BAR_X1 260
+#define LOAD_BAR_Y0 124
+#define LOAD_BAR_Y1 134
+
+static void drawLoadBar(uint32_t done, uint32_t total)
+{
+    const int inner = LOAD_BAR_X1 - LOAD_BAR_X0 - 4;
+    const int fill = LOAD_BAR_X0 + 2 + (total ? (int)((uint64_t)inner * (done < total ? done : total) / total) : 0);
+    for (int y = LOAD_BAR_Y0; y < LOAD_BAR_Y1; y++)
+    {
+        uint16_t *d = fbLine(y);
+        for (int x = LOAD_BAR_X0; x < LOAD_BAR_X1; x++)
+        {
+            const bool edge = y == LOAD_BAR_Y0 || y == LOAD_BAR_Y1 - 1 || x == LOAD_BAR_X0 || x == LOAD_BAR_X1 - 1;
+            const bool gap = y == LOAD_BAR_Y0 + 1 || y == LOAD_BAR_Y1 - 2 || x == LOAD_BAR_X0 + 1 || x == LOAD_BAR_X1 - 2;
+            d[x] = edge ? SCR_FG : (!gap && x < fill) ? SCR_HI : SCR_BG;
+        }
+    }
+}
+
+static void drawLoadingScreen(int g)
+{
+    screenClear(SCR_BG);
+    screenText(-1, 11, gameTitle(g), SCR_FILE, SCR_BG);
+    drawLoadBar(0, 1);
+    screenText(-1, 18, "Loading...", SCR_FG, SCR_BG);
+}
+
+// ---------------------------------------------------------------------------
+// The game chosen last: LASTSET.TXT holds its set's name.
+// ---------------------------------------------------------------------------
+static int readLastGame()
+{
+#ifdef NG_FORCE_SET
+    // a build for timing on the board (CMake NG_FORCE_SET): this game,
+    // whatever was played last
+    for (int g = 0; g < ngames; g++)
+        if (strcasecmp(NG_FORCE_SET, gameSet(g)) == 0)
+            return g;
+#endif
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    int game = 0;
+    char name[16] = {};
+    UINT br = 0;
+    if (fil && f_open(fil, LASTSET_FILE, FA_READ) == FR_OK)
+    {
+        if (f_read(fil, name, sizeof(name) - 1, &br) == FR_OK)
+        {
+            name[br] = 0;
+            for (int g = 0; g < ngames; g++)
+                if (strcasecmp(name, gameSet(g)) == 0)
+                    game = g;
+        }
+        f_close(fil);
+    }
+    Frens::f_free(fil);
+    return game;
+}
+
+static void writeLastGame(int g)
+{
+    if (!sdOk || readLastGame() == g)
+        return;
+    f_mkdir(GAMESAVEDIR);
+    f_mkdir(SAVEDIR);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    const char *name = gameSet(g);
+    UINT bw = 0;
+    if (fil && f_open(fil, LASTSET_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK)
+    {
+        f_write(fil, name, (UINT)strlen(name), &bw);
+        f_close(fil);
+    }
+    Frens::f_free(fil);
+}
+
+// ---------------------------------------------------------------------------
+// Before initAll(): no restart of picoNeoGeo is a ROM picked in the browser
+// (the SDK's watchdog_enable() mark, which initAll() takes for one).
+// ---------------------------------------------------------------------------
+static void clearRestartMark()
+{
+    watchdog_hw->scratch[4] = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Flash: a game that does not fit PSRAM has its regions that do not fit
+// (the largest, the graphics or the samples) copied into flash, where the
+// machine reads them through the XIP cache. A header in the slot's first
+// sector names the game and its files (sizes and dates): the copy is made
+// again only when another game is started, its files change, or something
+// else was written there (pico-bootLoader flashing a larger application).
+//
+// The slot is the flash after the program and its settings sector, as
+// pico_shared places a ROM in flash on a board without PSRAM, to the end of
+// the chip (up to the 16 MB XIP reaches). It is written while the machine is
+// stopped: core1 then runs only the display's interrupt, from SRAM.
+// ---------------------------------------------------------------------------
+#define FLASH_PART_MAGIC 0x4f45474eu // "NGEO"
+#define FLASH_PART_LAYOUT 3u         // the regions' format (3: sprites and fix packed); a change invalidates every copy
+#define FLASH_PART_HEADER 4096u      // a sector for the header, the data after it
+#define FLASH_PART_WINDOW 0x200000u  // the bytes read into PSRAM at a time
+
+struct FlashPartHeader
+{
+    uint32_t magic, layout;
+    char set[16];
+    uint32_t mask; // the regions in flash, in Region order
+    uint32_t size[R_COUNT], stamp[R_COUNT];
+    uint32_t crcData; // the data as written
+};
+
+static uintptr_t flashBase = 0; // the header's XIP address, or 0: no room
+static uint32_t flashRoom = 0;  // the bytes for data after the header
+
+static void openFlashPart()
+{
+    const uint32_t exp = Frens::storage_get_flash_jedec_id() & 0xff;
+    const uint32_t chip = exp >= 20 && exp < 32 ? (1u << exp) : 0;
+    const uintptr_t start = (FLASHPARAM_ADDRESS + FLASH_SECTOR_SIZE + 0xffff) & ~(uintptr_t)0xffff;
+    uintptr_t end = XIP_BASE + (chip > 16u * 1024 * 1024 ? 16u * 1024 * 1024 : chip);
+    if (end > XIP_BASE + FLASH_RESERVED_TOP)
+        end -= FLASH_RESERVED_TOP;
+    if (end <= start + FLASH_PART_HEADER)
+        return;
+    flashBase = start;
+    flashRoom = (uint32_t)(end - start - FLASH_PART_HEADER) & ~0xfffu;
+    printf("Flash for the games' data: %lu KB at 0x%08lx\n", (unsigned long)(flashRoom / 1024), (unsigned long)start);
+}
+
+// Where a game's regions go (planGame()): the first flash[r] bytes of region
+// r in flash, the next psram[r] in PSRAM. A region is whole when the two add
+// up to its size; only the graphics are split between the two, and only the
+// samples are cut short (the rest plays as silence: a game too large for the
+// board, for now).
+struct Plan
+{
+    uint32_t flash[R_COUNT], psram[R_COUNT];
+    uint32_t missing; // the bytes in neither
+    // The samples through a cache of this many bytes, read from the card while
+    // the game runs (ng_vcache.h): psram[R_VA] and psram[R_VB] are its first
+    // blocks. 0: the samples whole (or cut short: missing).
+    uint32_t vcache;
+};
+
+// A region's place in the slot's data: the regions in flash in Region order,
+// each from a 4 KB boundary.
+static uint32_t flashRegionOfs(const uint32_t *flen, int region)
+{
+    uint32_t ofs = 0;
+    for (int r = 0; r < region; r++)
+        ofs += (flen[r] + 0xfff) & ~0xfffu;
+    return ofs;
+}
+
+static uint32_t flashBytes(const uint32_t *flen)
+{
+    return flashRegionOfs(flen, R_COUNT);
+}
+
+static void flashPartHeaderFor(FlashPartHeader *h, int g, const uint32_t *flen)
+{
+    memset(h, 0, sizeof(*h));
+    h->magic = FLASH_PART_MAGIC;
+    h->layout = FLASH_PART_LAYOUT;
+    strncpy(h->set, gameSet(g), sizeof(h->set) - 1);
+    for (int r = 0; r < R_COUNT; r++)
+        if (flen[r])
+        {
+            h->mask |= 1u << r;
+            h->size[r] = flen[r];
+            h->stamp[r] = games[g].stamp[r];
+        }
+}
+
+// Whether flash holds the regions' parts, whole (their CRC: about a second
+// for 8 MB).
+static bool flashPartValid(int g, const uint32_t *flen)
+{
+    if (!flashBase)
+        return false;
+    FlashPartHeader want;
+    flashPartHeaderFor(&want, g, flen);
+    const FlashPartHeader *have = (const FlashPartHeader *)flashBase;
+    if (memcmp(have, &want, offsetof(FlashPartHeader, crcData)) != 0)
+        return false;
+    const uint8_t *data = (const uint8_t *)(flashBase + FLASH_PART_HEADER);
+    return (uint32_t)mz_crc32(MZ_CRC32_INIT, data, flashBytes(flen)) == have->crcData;
+}
+
+// After a copy into flash the board restarts and starts the game at once:
+// while flash is erased the interrupts are off (up to ~0.2 s a block), the
+// USB host sends no frames, and on the Fruit Jam the onboard hub, and the
+// controller behind it, then stay suspended (pico_shared's ROM writer does
+// the same restart). The game to start goes in watchdog scratch 0 and 1
+// (the SDK uses 4-7, pico_shared 6 and 7 for pico-bootLoader), which a power
+// cycle clears; by its set's id, which does not change when games are added.
+#define START_AFTER_RESTART 0x4f45474eu // "NGEO"
+
+static void __attribute__((noreturn)) restartToStart(int g)
+{
+    watchdog_hw->scratch[0] = START_AFTER_RESTART;
+    watchdog_hw->scratch[1] = (uint32_t)games[g].id;
+    printf("Restarting to start %s\n", gameTitle(g));
+    sleep_ms(20); // the message out
+    // watchdog_enable(): pico-bootLoader resumes the application after it
+    watchdog_enable(1, true);
+    while (true)
+        tight_loop_contents();
+}
+
+// The game the board restarted for, or -1.
+static int takeRestartStart()
+{
+    if (watchdog_hw->scratch[0] != START_AFTER_RESTART)
+        return -1;
+    watchdog_hw->scratch[0] = 0;
+    const uint32_t id = watchdog_hw->scratch[1];
+    for (int g = 0; g < ngames; g++)
+        if ((uint32_t)games[g].id == id)
+            return g;
+    return -1;
+}
+
+// While core0 erases or programs flash the QMI reads neither flash nor
+// PSRAM, and core1 goes on (the display): its loop (soundTask()) calls into
+// flash (hstx_getframecounter()), so it is held at its start meanwhile.
+static volatile bool core1Hold = false, core1Held = false;
+
+static void holdCore1(bool on)
+{
+    if (!on)
+    {
+        core1Hold = false;
+        return;
+    }
+    core1Held = false;
+    __dmb();
+    core1Hold = true;
+    const uint32_t t0 = time_us_32();
+    while (!core1Held && time_us_32() - t0 < 200000)
+        tight_loop_contents();
+}
+
+// Programmed through SRAM in 4 KB pieces: while flash is programmed the QMI
+// is out of XIP mode, and PSRAM, on the same QMI, cannot be read. The
+// machine's work RAM is idle then (ng_scratch).
+#define FLASH_PIECE 4096u
+
+// Reads the regions' parts for flash (their first flen[r] bytes) from their
+// files a window at a time into PSRAM and copies each into the slot, with
+// pico_shared's progress screen; the header last, so that an interrupted
+// copy is not taken for a whole one. 0 when done, else what went wrong (the
+// failure screen's line).
+static const char *writeFlashPart(int g, const uint32_t *flen)
+{
+    const uint32_t size = flashBytes(flen);
+    if (!flashBase || size > flashRoom)
+        return "It needs more flash than this board has.";
+    uint8_t *const buf = (uint8_t *)psramAlloc(FLASH_PART_WINDOW);
+    if (!buf)
+        return "It does not fit this board's PSRAM.";
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    FlashPartHeader h;
+    flashPartHeaderFor(&h, g, flen);
+    mz_ulong crc = MZ_CRC32_INIT;
+    const uint32_t ofs = (uint32_t)(flashBase - XIP_BASE);
+    const uint32_t span = (FLASH_PART_HEADER + size + 0xffff) & ~0xffffu;
+    printf("Copying %s into flash: %lu KB\n", gameTitle(g), (unsigned long)(size / 1024));
+    Frens::flashProgressBegin("Copying game data to flash memory", gameTitle(g));
+    holdCore1(true);
+    uint32_t scratchSize;
+    uint8_t *const flashBounce = (uint8_t *)ng_scratch(&scratchSize);
+    const uint32_t STEP = 0x10000, PIECE = FLASH_PIECE;
+    uint32_t erased = 0;
+    const char *failed = nullptr;
+    char path[64];
+    for (int r = 0; r < R_COUNT && !failed; r++)
+    {
+        if (!flen[r])
+            continue;
+        snprintf(path, sizeof(path), ROMROOT "/%s/%s", gameSet(g), regionFile[r]);
+        if (!fil || f_open(fil, path, FA_READ) != FR_OK)
+        {
+            failed = "Its files could not be read.";
+            break;
+        }
+        const uint32_t base = flashRegionOfs(flen, r), rsize = flen[r];
+        const uint32_t padded = (rsize + 0xfff) & ~0xfffu;
+        for (uint32_t w = 0; w < padded && !failed; w += FLASH_PART_WINDOW)
+        {
+            const uint32_t n = padded - w < FLASH_PART_WINDOW ? padded - w : FLASH_PART_WINDOW;
+            const uint32_t have = w >= rsize ? 0 : (rsize - w < n ? rsize - w : n);
+            UINT br = 0;
+            if (have && (f_read(fil, buf, have, &br) != FR_OK || br != have))
+            {
+                failed = "Its files could not be read.";
+                break;
+            }
+            if (r == R_C)
+                ng_c_pack(buf, have); // the drawing's form (see ng.h)
+            if (r == R_S)
+                ng_s_pack(buf, have);
+            memset(buf + have, 0xff, n - have);
+            crc = mz_crc32(crc, buf, n);
+            for (uint32_t k = 0; k < n; k += PIECE)
+            {
+                const uint32_t at = FLASH_PART_HEADER + base + w + k; // in the slot
+                while (erased < span && erased < at + PIECE)
+                {
+                    const uint32_t e = span - erased < STEP ? span - erased : STEP;
+                    Frens::flashEraseSafe(ofs + erased, e);
+                    tuh_task();
+                    erased += e;
+                }
+                memcpy(flashBounce, buf + k, PIECE);
+                Frens::flashProgramSafe(ofs + at, flashBounce, PIECE);
+                tuh_task();
+                if (((at + PIECE) & (STEP - 1)) == 0)
+                    Frens::flashProgressUpdate(at + PIECE, span);
+            }
+        }
+        f_close(fil);
+    }
+    Frens::f_free(fil);
+    psramFree(buf);
+    if (!failed)
+    {
+        h.crcData = (uint32_t)crc;
+        memset(flashBounce, 0xff, 256);
+        memcpy(flashBounce, &h, sizeof(h));
+        Frens::flashProgramSafe(ofs, flashBounce, 256);
+    }
+    xip_cache_invalidate_range(ofs, span);
+    holdCore1(false);
+    if (!failed && !flashPartValid(g, flen))
+        failed = "It could not be copied into flash.";
+    Frens::flashProgressEnd(!failed);
+    return failed;
+}
+
+// ---------------------------------------------------------------------------
+// Starting a game
+// ---------------------------------------------------------------------------
+static void waitSound();
+static void soundStart();
+// The samples streamed (Plan::vcache): core1 looks at each frame's log when it
+// is posted, and makes its sound once the next one is posted (a frame later),
+// so the blocks its key-ons start with have a frame to be read in.
+static volatile bool vstreamOn = false;
+static void paceFrame(bool init);
+
+// The regions of the game running in PSRAM: freed before another game is
+// loaded (the machine is not running then).
+static uint8_t *psramRegion[R_COUNT];
+static void *vcacheTables; // the samples' cache's (Plan::vcache)
+
+static void freePsramRegions()
+{
+    for (int r = 0; r < R_COUNT; r++)
+    {
+        psramFree(psramRegion[r]);
+        psramRegion[r] = nullptr;
+    }
+    psramFree(vcacheTables);
+    vcacheTables = nullptr;
+}
+
+// The order the regions are given PSRAM in, the most read first: what does
+// not fit goes into flash.
+static const int regionOrder[R_COUNT] = {R_P, R_M1, R_S, R_C, R_VA, R_VB};
+// PSRAM kept free for the loader's buffers
+#define PSRAM_SPARE (96 * 1024)
+
+// The largest block PSRAM can give now, in 4 KB.
+static uint32_t psramLargest()
+{
+    uint32_t lo = 0, hi = 8u * 1024 * 1024;
+    while (hi - lo > 4096)
+    {
+        const uint32_t mid = ((lo + hi) / 2) & ~0xfffu;
+        void *p = psramAlloc(mid);
+        if (p)
+            lo = mid;
+        else
+            hi = mid;
+        psramFree(p);
+    }
+    return lo;
+}
+
+// The regions that go into flash: those that do not fit PSRAM in
+// regionOrder, tried and given back.
+static uint32_t planFlash(int g)
+{
+    void *blk[R_COUNT] = {};
+    uint32_t mask = 0;
+    void *spare = psramAlloc(PSRAM_SPARE);
+    for (int k = 0; k < R_COUNT; k++)
+    {
+        const int r = regionOrder[k];
+        if (!games[g].size[r])
+            continue;
+        if (!(blk[r] = psramAlloc(games[g].size[r])))
+            mask |= 1u << r;
+    }
+    for (int r = 0; r < R_COUNT; r++)
+        psramFree(blk[r]);
+    psramFree(spare);
+    if (!spare)
+        mask = 0xffffffffu;
+    return mask;
+}
+
+// Where the regions go: whole, PSRAM in regionOrder and the rest in flash;
+// when that is more flash than there is, the program, the Z80's and the fix
+// layer in PSRAM, the graphics in flash as far as they go and the rest in
+// PSRAM, and the samples in what PSRAM is left (the rest silent). False when
+// even that does not fit.
+static bool planGame(int g, Plan *pl)
+{
+    memset(pl, 0, sizeof(*pl));
+    const uint32_t mask = planFlash(g);
+    if (mask == 0xffffffffu)
+        return false;
+    for (int r = 0; r < R_COUNT; r++)
+        (mask >> r & 1 ? pl->flash : pl->psram)[r] = games[g].size[r];
+    if (!mask || (flashBase && flashBytes(pl->flash) <= flashRoom))
+        return true;
+    if (!flashBase)
+        return false;
+    memset(pl, 0, sizeof(*pl));
+    const uint32_t *size = games[g].size;
+    pl->flash[R_C] = size[R_C] < flashRoom ? size[R_C] : flashRoom;
+    pl->psram[R_C] = size[R_C] - pl->flash[R_C];
+    pl->psram[R_P] = size[R_P];
+    pl->psram[R_M1] = size[R_M1];
+    pl->psram[R_S] = size[R_S];
+    void *blk[R_COUNT] = {};
+    void *spare = psramAlloc(PSRAM_SPARE);
+    bool ok = spare != nullptr;
+    for (int r = 0; r < R_COUNT && ok; r++)
+        if (pl->psram[r])
+            ok = (blk[r] = psramAlloc(pl->psram[r])) != nullptr;
+    // the samples: whole in what is left, or through a cache of it (read from
+    // the card as they are played), or cut short
+    const uint32_t room = ok ? psramLargest() : 0;
+    const uint32_t tb = ng_vcache_table_bytes(size[R_VA], size[R_VB], room / NG_VBLK) + 64;
+    if (ok && size[R_VA] + size[R_VB] > room && size[R_VA] % NG_VBLK == 0 && size[R_VB] % NG_VBLK == 0 &&
+        room > tb + 8192 + 256 * 1024)
+    {
+        const uint32_t cache = (room - tb - 8192) & ~(NG_VBLK - 1);
+        pl->vcache = cache;
+        pl->psram[R_VA] = size[R_VA] < cache ? size[R_VA] : cache;
+        pl->psram[R_VB] = pl->psram[R_VA] == size[R_VA] ? (size[R_VB] < cache - size[R_VA] ? size[R_VB] : cache - size[R_VA]) : 0;
+        ok = (blk[R_VA] = psramAlloc(cache)) != nullptr && (blk[R_VB] = psramAlloc(tb)) != nullptr;
+    }
+    else
+        for (int r = R_VA; r <= R_VB && ok; r++)
+        {
+            if (!size[r])
+                continue;
+            uint32_t n = psramLargest();
+            if (n > size[r])
+                n = size[r];
+            if (r == R_VA && n < 64 * 1024)
+                ok = false; // the game needs some
+            pl->psram[r] = n;
+            if (n)
+                blk[r] = psramAlloc(n);
+        }
+    for (int r = 0; r < R_COUNT; r++)
+        psramFree(blk[r]);
+    psramFree(spare);
+    if (!pl->vcache)
+        for (int r = 0; r < R_COUNT; r++)
+            pl->missing += size[r] - pl->flash[r] - pl->psram[r];
+    return ok;
+}
+
+// Bytes from .. from + len - 1 of region r into dst (the graphics and the fix
+// layer in the drawing's form), with the loading bar.
+static bool loadRegion(int g, int r, uint8_t *dst, uint32_t from, uint32_t len, uint32_t *done, uint32_t total)
+{
+    char path[64];
+    snprintf(path, sizeof(path), ROMROOT "/%s/%s", gameSet(g), regionFile[r]);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    bool ok = fil && f_open(fil, path, FA_READ) == FR_OK && (!from || f_lseek(fil, from) == FR_OK);
+    if (ok)
+    {
+        const uint32_t size = len, CHUNK = 64 * 1024;
+        for (uint32_t at = 0; at < size && ok; at += CHUNK)
+        {
+            const uint32_t n = size - at < CHUNK ? size - at : CHUNK;
+            UINT br = 0;
+            ok = f_read(fil, dst + at, n, &br) == FR_OK && br == n;
+            if (ok && r == R_C)
+                ng_c_pack(dst + at, n); // the drawing's form (see ng.h)
+            if (ok && r == R_S)
+                ng_s_pack(dst + at, n);
+            *done += n;
+            drawLoadBar(*done, total);
+            tuh_task();
+        }
+        f_close(fil);
+    }
+    Frens::f_free(fil);
+    return ok;
+}
+
+static void startGame(int g)
+{
+    const uint64_t t0 = Frens::time_us();
+    waitSound(); // core1 is not making sound while the machine is set up
+    drawLoadingScreen(g);
+    freePsramRegions();
+
+    Plan pl;
+    if (!planGame(g, &pl))
+    {
+        printf("%s: does not fit (%lu KB of flash for the games' data)\n", gameTitle(g),
+               (unsigned long)(flashRoom / 1024));
+        drawFailedScreen(g, flashBase ? "It is too large for this board yet." : "It does not fit this board's PSRAM.");
+        state = State::Failed;
+        return;
+    }
+    if (pl.missing)
+        printf("%s: %lu KB of its samples do not fit this board (they play as silence)\n", gameTitle(g),
+               (unsigned long)(pl.missing / 1024));
+    sdstream_run(0);
+    ng_vcache_init(0, 0, nullptr, 0, 0, nullptr); // off until the samples' cache is set below
+    vstreamOn = false;
+    if (flashBytes(pl.flash))
+    {
+        if (!flashBase || flashBytes(pl.flash) > flashRoom)
+        {
+            printf("%s: %lu KB to go into flash, %lu KB there\n", gameTitle(g),
+                   (unsigned long)(flashBytes(pl.flash) / 1024), (unsigned long)(flashRoom / 1024));
+            drawFailedScreen(g, "It is too large for this board yet.");
+            state = State::Failed;
+            return;
+        }
+        if (!flashPartValid(g, pl.flash))
+        {
+            if (const char *why = writeFlashPart(g, pl.flash))
+            {
+                drawFailedScreen(g, why);
+                state = State::Failed;
+                return;
+            }
+            restartToStart(g); // see restartToStart()
+        }
+    }
+
+    // the regions in PSRAM, read from the card
+    const uint8_t *data[R_COUNT] = {}, *dataHi[R_COUNT] = {};
+    uint32_t total = 0, done = 0;
+    for (int r = 0; r < R_COUNT; r++)
+        total += pl.psram[r];
+    for (int k = 0; k < R_COUNT; k++)
+    {
+        const int r = regionOrder[k];
+        if (!games[g].size[r])
+            continue;
+        if (pl.flash[r])
+        {
+            data[r] = (const uint8_t *)(flashBase + FLASH_PART_HEADER + flashRegionOfs(pl.flash, r));
+            printf("  %s: %lu KB from flash\n", regionName[r], (unsigned long)(pl.flash[r] / 1024));
+        }
+        if (pl.vcache && (r == R_VA || r == R_VB))
+        {
+            if (r == R_VB)
+                continue; // in A's cache
+            // the samples' cache, its first blocks A's, then B's
+            psramRegion[R_VA] = (uint8_t *)psramAlloc(pl.vcache);
+            uint8_t *mem = psramRegion[R_VA];
+            if (!mem || !loadRegion(g, R_VA, mem, 0, pl.psram[R_VA], &done, total) ||
+                (pl.psram[R_VB] && !loadRegion(g, R_VB, mem + pl.psram[R_VA], 0, pl.psram[R_VB], &done, total)))
+            {
+                freePsramRegions();
+                drawFailedScreen(g, mem ? "Its files could not be read." : "It does not fit this board's PSRAM.");
+                state = State::Failed;
+                return;
+            }
+            data[R_VA] = mem;
+            data[R_VB] = pl.psram[R_VB] ? mem + pl.psram[R_VA] : nullptr;
+            printf("  samples: %lu KB of %lu KB in a cache of %lu KB\n",
+                   (unsigned long)((pl.psram[R_VA] + pl.psram[R_VB]) / 1024),
+                   (unsigned long)((games[g].size[R_VA] + games[g].size[R_VB]) / 1024), (unsigned long)(pl.vcache / 1024));
+            continue;
+        }
+        if (!pl.psram[r])
+            continue;
+        psramRegion[r] = (uint8_t *)psramAlloc(pl.psram[r]);
+        if (!psramRegion[r] || !loadRegion(g, r, psramRegion[r], pl.flash[r], pl.psram[r], &done, total))
+        {
+            freePsramRegions();
+            drawFailedScreen(g, psramRegion[r] ? "Its files could not be read." : "It does not fit this board's PSRAM.");
+            state = State::Failed;
+            return;
+        }
+        (pl.flash[r] ? dataHi : data)[r] = psramRegion[r];
+        printf("  %s: %lu KB in PSRAM%s\n", regionName[r], (unsigned long)(pl.psram[r] / 1024),
+               pl.flash[r] + pl.psram[r] < games[g].size[r] ? " (the rest does not fit)" : "");
+    }
+
+    ng_rom_t rom = {};
+    rom.bios = (const uint16_t *)bios;
+    rom.p = (const uint16_t *)data[R_P];
+    rom.p_size = games[g].size[R_P];
+    rom.m1 = data[R_M1];
+    rom.m1_size = games[g].size[R_M1];
+    rom.s = data[R_S];
+    rom.s_size = games[g].size[R_S];
+    rom.c = data[R_C];
+    rom.c_size = games[g].size[R_C];
+    rom.c_hi = dataHi[R_C];
+    rom.c_split = pl.flash[R_C];
+    rom.va = data[R_VA];
+    rom.va_size = pl.flash[R_VA] + pl.psram[R_VA];
+    rom.vb = data[R_VB];
+    rom.vb_size = pl.flash[R_VB] + pl.psram[R_VB];
+    bool streamed = false;
+    if (pl.vcache)
+    {
+        // the rest read from the card while the game plays, when the card is on
+        // the SPI block (not PIO's) and the files' clusters are 4 KB or more
+        const uint32_t va = games[g].size[R_VA], vb = games[g].size[R_VB];
+        char pa[64], pb[64];
+        snprintf(pa, sizeof(pa), ROMROOT "/%s/%s", gameSet(g), regionFile[R_VA]);
+        snprintf(pb, sizeof(pb), ROMROOT "/%s/%s", gameSet(g), regionFile[R_VB]);
+        vcacheTables = psramAlloc(ng_vcache_table_bytes(va, vb, pl.vcache / NG_VBLK));
+        streamed = vcacheTables && gpio_get_function(SDCARD_PIN_SCK) == GPIO_FUNC_SPI &&
+                   sdstream_open(SDCARD_SPI, SDCARD_PIN_CS, pa, va, pb, vb);
+        if (streamed)
+        {
+            ng_vcache_init(va, vb, psramRegion[R_VA], pl.vcache / NG_VBLK,
+                           (pl.psram[R_VA] + pl.psram[R_VB]) / NG_VBLK, vcacheTables);
+            xip_cache_clean_all(); // the cache's blocks are written past the XIP cache from now on
+            rom.va_size = va;
+            rom.vb_size = vb;
+            printf("  samples: the rest read from the card as they are played (%lu runs on the card from sector "
+                   "%lu, %s addressed)\n",
+                   (unsigned long)sdstream_stats()->runs, (unsigned long)sdstream_stats()->first_sector,
+                   sdstream_stats()->ccs ? "sector" : "byte");
+        }
+        else
+            printf("  samples: they cannot be read while it plays; the rest plays as silence\n");
+    }
+    if (!ng_start(&rom))
+    {
+        freePsramRegions();
+        drawFailedScreen(g, "Its files do not make a cartridge.");
+        state = State::Failed;
+        return;
+    }
+    startSpriteFetch();
+    startZ80Hot();
+    if (streamed)
+        ng_synth_start(nullptr, rom.va_size, nullptr, games[g].size[R_VB], SAMPLERATE);
+    else
+        ng_synth_start(rom.va, rom.va_size, rom.vb, rom.vb_size, SAMPLERATE);
+    soundStart();
+    vstreamOn = streamed; // core1 idle (soundStart()): it looks at the logs from the next frame on
+    sdstream_run(streamed);
+    running = g;
+    writeLastGame(g);
+    printf("Started %s (%s) in %lu ms; SRAM heap free %lu KB\n", gameTitle(g), gameSet(g),
+           (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)(sramHeapFree() / 1024));
+    screenClear(SCR_BG); // the borders above and below the picture
+    state = State::Game;
+    paceFrame(true);
+}
+
+// ---------------------------------------------------------------------------
+// The list of games
+// ---------------------------------------------------------------------------
+#define LIST_ROWS 20
+static int chooserSel = 0, chooserTop = 0, chooserIdle = 0;
+static uint32_t chooserPrev = 0;
+static int chooserRepeat = 0;
+
+static void drawChooser()
+{
+    screenClear(SCR_BG);
+    screenText(-1, 1, "picoNeoGeo", SCR_HI, SCR_BG);
+    if (chooserSel < chooserTop)
+        chooserTop = chooserSel;
+    if (chooserSel >= chooserTop + LIST_ROWS)
+        chooserTop = chooserSel - LIST_ROWS + 1;
+    for (int i = 0; i < LIST_ROWS && chooserTop + i < ngames; i++)
+    {
+        const int g = chooserTop + i;
+        char line[41];
+        snprintf(line, sizeof(line), "%c %.36s", g == chooserSel ? '>' : ' ', gameTitle(g));
+        screenText(1, 4 + i, line, g == chooserSel ? SCR_FILE : SCR_FG, SCR_BG);
+    }
+    screenText(1, 27, "A or START plays the game.", SCR_FG, SCR_BG);
+    screenText(1, 28, "SELECT+START opens settings.", SCR_FG, SCR_BG);
+}
+
+static void enterChooser()
+{
+    running = -1;
+    chooserSel = readLastGame();
+    chooserIdle = 0;
+    chooserPrev = ~0u; // buttons held from the game do nothing
+    drawChooser();
+    state = State::Chooser;
+}
+
+// Where the board goes after booting, when a game is quit, or after a
+// failure.
+static void enterGames()
+{
+    if (ngames == 0 || !biosOk)
+    {
+        state = State::NoGames;
+        drawNoGamesScreen();
+    }
+    else if (ngames == 1)
+        startGame(0);
+    else
+    {
+#ifdef NG_FORCE_SET
+        startGame(readLastGame());
+        return;
+#endif
+        enterChooser();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Audio: the frames' stereo samples to whichever sink is active.
+//
+// I2S, see pico-galagino's main.cpp (from pico-mooncresta): the ring keeps a
+// cushion of AUDIO_CUSHION samples in front of each frame's burst, refilled
+// with silence when the sink has drained, and a frame pushes one sample less
+// or more when the level drifts. A frame's sound is pushed in parts while the
+// next picture is drawn. HDMI: the data-island queue is clocked with the
+// display and topped up by time (pushHdmiDue()). Runs from SRAM.
+// ---------------------------------------------------------------------------
+#define AUDIO_CUSHION 512   // ~12 ms
+#define AUDIO_TRIM_BAND 192 // drift tolerated before a frame is trimmed
+
+static inline int16_t applyGain(int x, int gainQ8)
+{
+    int32_t v = (x * gainQ8) >> 8;
+    if (v > 32767)
+        v = 32767;
+    else if (v < -32768)
+        v = -32768;
+    return (int16_t)v;
+}
+
+static inline int ringQueued()
+{
+#if EXT_AUDIO_IS_ENABLED
+    return I2S_AUDIO_RING_SIZE - 1 - EXT_AUDIO_GET_FREE();
+#else
+    return 0;
+#endif
+}
+
+static inline void ringPut(int16_t l, int16_t r)
+{
+#if EXT_AUDIO_IS_ENABLED
+    EXT_AUDIO_ENQUEUE_SAMPLE(l, r);
+#else
+    (void)l;
+    (void)r;
+#endif
+}
+
+#if NG_FRAME_STATS
+static uint64_t audioSq; // the pushed samples' energy, for the loudness in the stats
+static uint32_t audioN;
+static uint32_t diLevelMin = UINT32_MAX, diLevelMax; // the HDMI audio queue at a push
+#endif
+
+// A frame's sound goes out in parts (see rowHook()): `first` and `last` mark
+// a frame's first and last part. The I2S ring's drift trim is decided at the
+// first and applied at the last.
+static int pushTrim = 0; // -1: one sample less this frame, +1: one more
+
+static void __noinline __not_in_flash_func(pushAudio)(const int16_t *buf, int n, bool first, bool last)
+{
+    const bool mute = !settings.flags.audioEnabled;
+#if NG_FRAME_STATS
+    for (int i = 0; i < 2 * n; i++)
+        audioSq += (uint32_t)(buf[i] * buf[i]);
+    audioN += (uint32_t)(2 * n);
+#endif
+    if (first)
+    {
+        const int queued = ringQueued();
+        pushTrim = 0;
+        if (queued < AUDIO_CUSHION / 4)
+        {
+            for (int i = queued; i < AUDIO_CUSHION; i++)
+                ringPut(0, 0);
+        }
+        else if (queued > AUDIO_CUSHION + AUDIO_TRIM_BAND)
+            pushTrim = -1;
+        else if (queued < AUDIO_CUSHION - AUDIO_TRIM_BAND)
+            pushTrim = 1;
+    }
+    const int repeat = last && pushTrim > 0;
+    if (last && pushTrim < 0)
+        n--;
+
+    int16_t l = 0, r = 0;
+    for (int i = 0; i < n; i++)
+    {
+        l = mute ? 0 : buf[2 * i];
+        r = mute ? 0 : buf[2 * i + 1];
+#if ENABLE_VU_METER
+        if (settings.flags.enableVUMeter)
+            addSampleToVUMeter((int16_t)((l + r) / 2));
+#endif
+        ringPut(applyGain(l, EXT_AUDIO_GAIN_Q8), applyGain(r, EXT_AUDIO_GAIN_Q8));
+    }
+    if (repeat)
+        ringPut(applyGain(l, EXT_AUDIO_GAIN_Q8), applyGain(r, EXT_AUDIO_GAIN_Q8));
+}
+
+// The sound goes to the I2S ring (pushAudio(), a frame at a time) or to HDMI.
+static inline bool extAudio()
+{
+#if EXT_AUDIO_IS_ENABLED
+    return settings.flags.useExtAudio || Frens::isHeadPhoneJackConnected();
+#else
+    return false;
+#endif
+}
+
+// HDMI: the data-island queue (256 packets of 4 samples, 23 ms) is drained
+// with the display, and has no cushion to speak of. It is topped up by time
+// instead, to HDMI_TARGET samples, often (while a row waits for the display,
+// after the game's frame). Each frame's sound is taken as soon as it is made.
+// pico_shared drops packets above HSTX_AUDIO_DI_HIGH_WATERMARK (200).
+#define HDMI_TARGET 768 // 192 packets, 17.4 ms
+// The sound and the display run at nearly the same rate, but the queue gives
+// out slightly more than SAMPLES_PER_FRAME a display frame (measured: about
+// 30-140 samples a second more), so what is buffered (the queue and the
+// frames made, not pushed yet) would run dry every few seconds. A frame's
+// sound is therefore made a few samples longer or shorter (hdmiFrameLength(),
+// at most HDMI_ADJUST_MAX: 0.5%, inaudible) to keep HDMI_FILL samples
+// buffered when the next frame's sound is made: the margin for its being
+// made later or sooner. When the queue does run dry (at the start, or a
+// stall) it is given HDMI_DRY_CUSHION samples of silence.
+#define HDMI_DRY_CUSHION 352 // 8 ms
+#define HDMI_FILL 640        // 14.5 ms
+#define HDMI_ADJUST_MAX 4
+#define SAMPLES_MAX (SAMPLES_PER_FRAME + HDMI_ADJUST_MAX)
+static const int16_t *hdmiSrc = nullptr; // the frame's sound being pushed, from hdmiPos on
+static int hdmiPos = 0, hdmiLen = SAMPLES_PER_FRAME; // hdmiSrc's length
+
+static void __not_in_flash_func(pushHdmi)(const int16_t *buf, int n)
+{
+    const bool mute = !settings.flags.audioEnabled;
+#if NG_FRAME_STATS
+    for (int i = 0; i < 2 * n; i++)
+        audioSq += (uint32_t)(buf[i] * buf[i]);
+    audioN += (uint32_t)(2 * n);
+#endif
+    for (int i = 0; i < n; i++)
+    {
+        const int16_t l = mute ? 0 : buf[2 * i], r = mute ? 0 : buf[2 * i + 1];
+#if ENABLE_VU_METER
+        if (settings.flags.enableVUMeter)
+            addSampleToVUMeter((int16_t)((l + r) / 2));
+#endif
+        hstx_push_audio_sample(applyGain(l, DVI_AUDIO_GAIN_Q8), applyGain(r, DVI_AUDIO_GAIN_Q8));
+    }
+}
+
+static const int16_t *hdmiNextFrame();
+static int hdmiNextLength();
+static void hdmiFrameDone();
+
+// With the sound made on core1, core1 also pushes it to HDMI (soundTask()),
+// so that the queue is topped up however long core0's frame takes; core0
+// decides (hdmiToCore1(), each frame) and pushes only when core1 does not.
+static volatile bool hdmiByCore1 = false; // core0 writes it
+static volatile bool core1InHdmi = false; // core1: in its push, with hdmiByCore1 seen
+static void hdmiTopUp();
+
+static void __not_in_flash_func(pushHdmiDue)()
+{
+    if (hdmiByCore1 || extAudio())
+        return;
+    hdmiTopUp();
+}
+
+#if NG_FRAME_STATS
+// Why the HDMI queue ran dry (core1's, read and cleared by the report): the
+// time since the top-up before, the frames posted and not made yet, made and
+// not pushed, and the time since core0's last post.
+struct DryEv
+{
+    uint32_t gap, backlog, ready, sincePost;
+};
+static DryEv dryEv[6];
+static volatile uint32_t nDry = 0, dryDrops = 0, topUpGapMax = 0;
+static volatile uint32_t lastPostUs = 0;
+static uint32_t lastTopUpUs = 0;
+static volatile uint32_t soundPostedDiag = 0, soundDoneDiag = 0, soundPushedDiag = 0;
+// samples pushed (made, and silence when dry), and the sound buffered (queue
+// + made, not pushed) when core1 starts making a frame: min, max, sum, count
+static volatile uint32_t pushedSamples = 0, cushionSamples = 0;
+static volatile uint32_t bufMin = UINT32_MAX, bufMax = 0, bufSum = 0, bufN = 0, lenSum = 0;
+#endif
+
+static void __not_in_flash_func(hdmiTopUp)()
+{
+#if NG_FRAME_STATS
+    {
+        const uint32_t now = time_us_32(), gap = now - lastTopUpUs;
+        lastTopUpUs = now;
+        if (gap > topUpGapMax && gap < 1000000)
+            topUpGapMax = gap;
+        if (hstx_di_queue_get_level() == 0 && nDry < 6)
+            dryEv[nDry] = {gap, soundPostedDiag - soundDoneDiag, soundDoneDiag - soundPushedDiag, now - lastPostUs};
+        if (hstx_di_queue_get_level() == 0)
+            nDry = nDry + 1;
+    }
+    const uint32_t lvl = hstx_di_queue_get_level();
+    if (lvl < diLevelMin)
+        diLevelMin = lvl;
+    if (lvl > diLevelMax)
+        diLevelMax = lvl;
+#endif
+    if (hstx_di_queue_get_level() == 0)
+    {
+        for (int i = 0; i < HDMI_DRY_CUSHION; i++)
+            hstx_push_audio_sample(0, 0);
+#if NG_FRAME_STATS
+        cushionSamples = cushionSamples + HDMI_DRY_CUSHION;
+#endif
+    }
+    for (;;)
+    {
+        const int level = (int)hstx_di_queue_get_level() * 4;
+        if (level >= HDMI_TARGET)
+            return;
+        if (!hdmiSrc)
+        {
+            hdmiSrc = hdmiNextFrame();
+            hdmiPos = 0;
+            hdmiLen = hdmiNextLength();
+            if (!hdmiSrc)
+                return;
+        }
+        int n = HDMI_TARGET - level;
+        if (n > hdmiLen - hdmiPos)
+            n = hdmiLen - hdmiPos;
+        pushHdmi(hdmiSrc + 2 * hdmiPos, n);
+#if NG_FRAME_STATS
+        pushedSamples = pushedSamples + (uint32_t)n;
+#endif
+        hdmiPos += n;
+        if (hdmiPos >= hdmiLen)
+        {
+            hdmiSrc = nullptr;
+            hdmiFrameDone();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The YM2610's sound on core1.
+//
+// Frames are handed over through SOUND_SLOTS slots, frame i in slot i mod
+// SOUND_SLOTS, with three counters: core0 copies a frame's register log into
+// its slot and raises `posted`; core1 makes the sound of each frame posted
+// and raises `done`; core0 pushes the sound of the frames done and raises
+// `pushed`. A slot is only written by core1 between its post and its sound
+// being done, and by core0 otherwise.
+// ---------------------------------------------------------------------------
+#define SOUND_SLOTS 4 // with the samples streamed a frame is held back (vstreamOn)
+// The sound made: from a frame's being made (done) to its being pushed, in
+// slot i mod AUDIO_SLOTS (a frame posted and not made yet needs none).
+#define AUDIO_SLOTS 3
+#define SLOT_LOG_MAX 256 // register writes a frame (a game makes up to about 150)
+static bool soundOnCore1 = false;
+static uint32_t (*core1Log)[SLOT_LOG_MAX]; // in PSRAM (main()): read once a frame
+static volatile uint32_t postUs = 0;       // when core0 posted the last frame
+static uint32_t soundScanned = 0;          // core1's: the frames whose log it looked at
+static ng_ym_log_t core1Logs[SOUND_SLOTS];
+static int16_t core1Audio[AUDIO_SLOTS][2 * SAMPLES_MAX];
+static volatile int core1Len[AUDIO_SLOTS]; // the samples made in each slot
+// core0 makes the sound itself only after core1 stopped answering
+// (waitSoundDone()), when the slots are no longer used: into the first.
+#define audioBuf (core1Audio[0])
+static volatile uint32_t soundPosted = 0, soundDone = 0;
+static volatile uint32_t soundPushed = 0; // core0's, or core1's while it pushes to HDMI
+static uint32_t logDropped = 0;  // register writes past SLOT_LOG_MAX
+
+#if NG_FRAME_STATS
+static void statsStartCounter();
+static volatile uint32_t synthUsSum = 0, synthUsMax = 0, synthFrames = 0; // core1's
+#endif
+
+// core1, with HDMI pushed by core1: the samples buffered (the queue, the rest
+// of the frame being pushed, the frames made and not pushed yet)
+static uint32_t __not_in_flash_func(hdmiBuffered)()
+{
+    const uint32_t made = soundDone - soundPushed;
+    uint32_t b = hstx_di_queue_get_level() * 4;
+    if (hdmiSrc)
+        return b + (uint32_t)(hdmiLen - hdmiPos) + (made ? made - 1 : 0) * SAMPLES_PER_FRAME;
+    return b + made * SAMPLES_PER_FRAME;
+}
+
+// The length of the next frame's sound: see HDMI_FILL. The buffered amount
+// is smoothed (it moves with when the frames are posted); the length follows
+// its distance from HDMI_FILL and the sum of that distance (so it settles at
+// HDMI_FILL whatever the rates' difference), in 1/256 samples carried over.
+static int __not_in_flash_func(hdmiFrameLength)(uint32_t buffered)
+{
+    static int32_t avg = HDMI_FILL * 16, sum = 0, frac = 0;
+    avg += (int32_t)buffered - avg / 16;
+    const int32_t err = HDMI_FILL - avg / 16;
+    const int32_t sumMax = HDMI_ADJUST_MAX * 256 * 32;
+    sum += err;
+    if (sum > sumMax)
+        sum = sumMax;
+    if (sum < -sumMax)
+        sum = -sumMax;
+    int32_t t = frac + err * 256 / 96 + sum / 32;
+    int32_t whole = t >= 0 ? t >> 8 : -((-t + 255) >> 8);
+    frac = t - whole * 256;
+    if (whole > HDMI_ADJUST_MAX || whole < -HDMI_ADJUST_MAX)
+    {
+        whole = whole > 0 ? HDMI_ADJUST_MAX : -HDMI_ADJUST_MAX;
+        frac = 0;
+    }
+    return SAMPLES_PER_FRAME + (int)whole;
+}
+
+// ---------------------------------------------------------------------------
+// The picture on core1 (ng_set_draw_async): core0 runs the machine and hands
+// each row over as the 68000 passes its line; core1 draws it once the
+// display has sent that row of the last picture, and makes the sound in
+// between. Before anything that changes the picture core0 waits until the
+// rows handed over are drawn (drawWait()), so each is what it would be drawn
+// inline. core1's drawing is checked first in soundTask().
+// ---------------------------------------------------------------------------
+static volatile bool drawOnCore1 = false;
+static bool __not_in_flash_func(rowDue)(int row);
+static void drawInline();
+
+// The display frame's start as core1 sees it (it looks often): an advance
+// of the counter seen right after the last look, under a sequence count
+// (odd while it is written) for core0 (takeCore1Sync()).
+static volatile uint32_t c1Seq = 0, c1SyncCount = 0, c1SyncUs = 0;
+
+static void __not_in_flash_func(core1WatchDisplay)()
+{
+    static uint32_t lastCount = 0, lastLookUs = 0;
+    const uint32_t now = time_us_32(), c = hstx_getframecounter();
+    if (c != lastCount)
+    {
+        if (now - lastLookUs < 8)
+        {
+            c1Seq = c1Seq + 1;
+            __dmb();
+            c1SyncCount = c;
+            c1SyncUs = now;
+            __dmb();
+            c1Seq = c1Seq + 1;
+        }
+        lastCount = c;
+    }
+    lastLookUs = now;
+}
+
+// The rows handed over are drawn by whichever core is free: core1 between
+// its sound, core0 while it waits for them (drawWait()); both at once when
+// both are free (ng_video_work() keeps the sprite lists in order).
+static int __not_in_flash_func(rowOk)(int row)
+{
+    return rowDue(row) ? 1 : 0;
+}
+
+static void __not_in_flash_func(core1Draw)()
+{
+    while (drawOnCore1 && ng_video_work(rowOk))
+        sdstream_poll(); // the samples' reads, between rows
+}
+
+static void __not_in_flash_func(soundTask)()
+{
+    if (core1Hold)
+    {
+        core1Held = true; // see holdCore1()
+        return;
+    }
+#if NG_FRAME_STATS
+    static bool counting = false; // the cycle counter is per core
+    if (!counting)
+    {
+        statsStartCounter();
+        counting = true;
+    }
+#endif
+    core1WatchDisplay();
+    core1Draw();
+    sdstream_poll();
+    const uint32_t done = soundDone, posted = soundPosted;
+    bool make = done != posted && done - soundPushed < AUDIO_SLOTS;
+    if (vstreamOn)
+    {
+        // each log looked at when it is posted; a frame's sound made once the
+        // next one is posted (or when none comes: core0 waits for it)
+        while (soundScanned != posted)
+        {
+            __dmb();
+            ng_vcache_scan(&core1Logs[soundScanned % SOUND_SLOTS]);
+            soundScanned++;
+        }
+        make = make && (posted - done >= 2 || time_us_32() - postUs > 20000);
+    }
+    else
+        soundScanned = posted;
+    if (make)
+    {
+        __dmb();
+        const int slot = done % SOUND_SLOTS, aslot = done % AUDIO_SLOTS;
+        int n = SAMPLES_PER_FRAME;
+        if (hdmiByCore1)
+        {
+            const uint32_t b = hdmiBuffered();
+            n = hdmiFrameLength(b);
+#if NG_FRAME_STATS
+            if (b < bufMin)
+                bufMin = b;
+            if (b > bufMax)
+                bufMax = b;
+            bufSum = bufSum + b;
+            bufN = bufN + 1;
+            lenSum = lenSum + (uint32_t)n;
+#endif
+        }
+#if NG_FRAME_STATS
+        const uint32_t t0 = time_us_32();
+#endif
+        ng_synth_frame_n(&core1Logs[slot], core1Audio[aslot], n);
+        core1Len[aslot] = n;
+#if NG_FRAME_STATS
+        const uint32_t t = time_us_32() - t0;
+        synthUsSum = synthUsSum + t;
+        if (t > synthUsMax)
+            synthUsMax = t;
+        synthFrames = synthFrames + 1;
+#endif
+        __dmb();
+        soundDone = done + 1;
+    }
+    // HDMI (see hdmiToCore1())
+    core1InHdmi = true;
+    __dmb();
+    if (hdmiByCore1)
+    {
+        if (soundPosted - soundPushed >= SOUND_SLOTS && soundDone != soundPushed)
+        {
+            // core0 waits for a slot (postSound()): the oldest frame's sound
+            // is dropped, or what is left of it
+            hdmiSrc = nullptr;
+            __dmb();
+            soundPushed = soundPushed + 1;
+#if NG_FRAME_STATS
+            dryDrops = dryDrops + 1;
+#endif
+        }
+#if NG_FRAME_STATS
+        soundPostedDiag = soundPosted;
+        soundDoneDiag = soundDone;
+        soundPushedDiag = soundPushed;
+#endif
+        hdmiTopUp();
+    }
+    __dmb();
+    core1InHdmi = false;
+}
+
+// core0: whether core1 pushes the sound to HDMI. When it stops, core0 waits
+// until core1 is out of its push, and owns hdmiSrc and soundPushed again.
+static void __not_in_flash_func(hdmiToCore1)(bool on)
+{
+    if (on == hdmiByCore1)
+        return;
+    __dmb();
+    hdmiByCore1 = on;
+    __dmb();
+    if (!on)
+    {
+        while (core1InHdmi)
+            tight_loop_contents();
+        __dmb();
+    }
+}
+
+// Waits until core1 has made the sound of frames up to `frames`. A core1 that
+// does not answer (it should within a frame) makes the sound go back to core0.
+static void __not_in_flash_func(waitSoundDone)(uint32_t frames)
+{
+    const uint64_t t0 = Frens::time_us();
+    while ((int32_t)(soundDone - frames) < 0)
+    {
+        if (Frens::time_us() - t0 > 100000)
+        {
+            printf("Sound on core1 does not answer: on core0 from now on\n");
+            video_output_set_background_task(nullptr);
+            hdmiByCore1 = false;
+            soundOnCore1 = false;
+            drawInline();
+            soundDone = soundPosted;
+            break;
+        }
+        tight_loop_contents();
+    }
+    __dmb();
+}
+
+// core1 idle, nothing pending: before the machine is reset or set up, and
+// around the settings menu. The sound not pushed yet is dropped.
+static void waitSound()
+{
+    sdstream_run(0); // the card FatFs's again (the menu, a game started)
+    hdmiToCore1(false);
+    hdmiSrc = nullptr;
+    audioPending = false;
+    if (!soundOnCore1)
+        return;
+    waitSoundDone(soundPosted);
+    soundPushed = soundPosted;
+}
+
+// A game started: the sound from its start.
+static void soundStart()
+{
+    waitSound();
+}
+
+static void __not_in_flash_func(postSound)(const ng_ym_log_t *log)
+{
+    if (hdmiByCore1 && soundPosted - soundPushed >= SOUND_SLOTS)
+    {
+        // the slot is still taken: core1 drops that frame's sound
+        const uint32_t t0 = time_us_32();
+        while (soundPosted - soundPushed >= SOUND_SLOTS && time_us_32() - t0 < 100000)
+            tight_loop_contents();
+        if (soundPosted - soundPushed >= SOUND_SLOTS)
+            hdmiToCore1(false); // and dropped below
+        __dmb();
+    }
+    if (soundPosted - soundPushed >= SOUND_SLOTS)
+    {
+        // the slot is still taken (not pushed yet): drop that frame's sound
+        waitSoundDone(soundPushed + 1);
+        if (hdmiSrc == core1Audio[soundPushed % AUDIO_SLOTS])
+            hdmiSrc = nullptr; // HDMI was pushing it
+        soundPushed++;
+    }
+    const int slot = soundPosted % SOUND_SLOTS;
+    int n = log->n;
+    if (n > SLOT_LOG_MAX)
+    {
+        logDropped += (uint32_t)(n - SLOT_LOG_MAX);
+        n = SLOT_LOG_MAX;
+    }
+    memcpy(core1Log[slot], log->entry, sizeof(uint32_t) * (size_t)n);
+    core1Logs[slot].entry = core1Log[slot];
+    core1Logs[slot].n = n;
+    core1Logs[slot].samples = log->samples;
+    postUs = time_us_32();
+    __dmb();
+    soundPosted = soundPosted + 1;
+#if NG_FRAME_STATS
+    lastPostUs = time_us_32();
+#endif
+}
+
+// The sound to push (I2S): the oldest frame made, or nothing when there is
+// none yet.
+static const int16_t *__not_in_flash_func(core1SoundToPush)()
+{
+    if (soundPosted - soundPushed < SOUND_SLOTS - 1)
+        return nullptr;
+    waitSoundDone(soundPushed + 1);
+    if (!soundOnCore1)
+        return nullptr;
+    const int16_t *audio = core1Audio[soundPushed % AUDIO_SLOTS];
+    soundPushed++;
+    return audio;
+}
+
+// The sound of the frame just run: made here, or handed to core1.
+static void __not_in_flash_func(makeSound)()
+{
+    const ng_ym_log_t log = ng_ym_take_log();
+    if (soundOnCore1)
+    {
+        postSound(&log);
+        return;
+    }
+    ng_synth_frame_n(&log, audioBuf, SAMPLES_PER_FRAME);
+    audioPending = true;
+}
+
+// HDMI's next frame of sound: the oldest one made and not pushed yet, or
+// none. Its slot stays taken (`pushed` is raised by hdmiFrameDone()) while it
+// is pushed.
+static const int16_t *__not_in_flash_func(hdmiNextFrame)()
+{
+    if (soundOnCore1)
+    {
+        if (soundDone == soundPushed)
+            return nullptr;
+        __dmb();
+        return core1Audio[soundPushed % AUDIO_SLOTS];
+    }
+    return audioPending ? audioBuf : nullptr;
+}
+
+static int __not_in_flash_func(hdmiNextLength)()
+{
+    if (soundOnCore1)
+        return core1Len[soundPushed % AUDIO_SLOTS];
+    return SAMPLES_PER_FRAME;
+}
+
+static void __not_in_flash_func(hdmiFrameDone)()
+{
+    if (soundOnCore1)
+        soundPushed++;
+    else
+        audioPending = false;
+}
+
+// The sound switched from HDMI to I2S (the headphone jack): the frame HDMI
+// was pushing is dropped.
+static void __not_in_flash_func(hdmiRelease)()
+{
+    hdmiToCore1(false);
+    if (hdmiSrc)
+    {
+        hdmiSrc = nullptr;
+        hdmiFrameDone();
+    }
+}
+
+// I2S: the sound to push in this frame, an earlier frame's, or none yet.
+static const int16_t *__not_in_flash_func(frameSoundToPush)()
+{
+    if (soundOnCore1)
+        return core1SoundToPush();
+    if (!audioPending)
+        return nullptr;
+    audioPending = false;
+    return audioBuf;
+}
+
+// I2S: part `part` of PUSH_PARTS of a frame's sound. In parts between rows,
+// so that the push does not hold up one row (see rowHook()).
+#define PUSH_PARTS 4
+static void __not_in_flash_func(pushSoundPart)(const int16_t *audio, int part)
+{
+    const int a = SAMPLES_PER_FRAME * part / PUSH_PARTS, b = SAMPLES_PER_FRAME * (part + 1) / PUSH_PARTS;
+    pushAudio(audio + 2 * a, b - a, part == 0, part == PUSH_PARTS - 1);
+}
+
+// ---------------------------------------------------------------------------
+// Frame pacing and the rows, in step with the display.
+//
+// The display's frame counter advances at the start of its vertical sync
+// (480p: line 10 of 525); the canvas's row y is sent 2 + 33 + 2 * y lines
+// later, on two lines. A game frame belongs to a display frame: its rows are
+// drawn after the display has sent them in that frame (rowHook waits for
+// it), and must be drawn before the display comes back to them a frame
+// later, so the display shows the picture whole in the next frame. The
+// game's frame starts as soon as the one before it is done: its vertical
+// blank (the 68000's work before the first row) overlaps the end of the
+// display's frame. A frame too late for its display frame is not drawn: the
+// display shows the last picture again while the machine catches up.
+//
+// The display frame's start is known from the moments the counter is seen to
+// advance while core0 waits (a wait spans the start of most frames); between
+// them it is counted on, DISPLAY_FRAME_US apart (59.94 Hz, as measured on the
+// Fruit Jam).
+// ---------------------------------------------------------------------------
+#define DISPLAY_FRAME_US 16683u
+#define DISPLAY_LINE_NS ((DISPLAY_FRAME_US * 1000u) / 525u)
+static inline uint32_t rowSentUs(int y) // canvas row y starts being sent, after the frame's start
+{
+    return ((uint32_t)(2 + 33 + 2 * y) * DISPLAY_LINE_NS) / 1000u;
+}
+// a row is drawn this long after the display started sending the row below it
+#define BEAM_MARGIN_US 30u
+// and must be done this long before the display sends it again
+#define ROW_DEADLINE_US 100u
+// The latest a frame may start after its display frame began and still be
+// drawn: its rows must keep ahead of the display's next pass. With the
+// drawing on core1 (and core0 when it waits) a frame that ends late (a busy
+// picture's lower part takes longer to draw than the display takes to send
+// it) is caught up in the next one's upper rows, which are drawn at once.
+#define DRAW_START_LIMIT_US 9000u
+
+static inline uint32_t displayFrameCounter()
+{
+    return hstx_getframecounter();
+}
+
+static uint32_t syncCount = 0, syncUs = 0; // a display frame start seen as it happened
+static bool synced = false;
+static uint32_t seenCount = 0, seenUs = 0; // the counter at the last look, and when
+static uint32_t target = 0;               // the display frame of the game frame running
+static volatile uint32_t frameStartUs = 0; // its start (core1 draws by it)
+static bool drawing = false;              // this frame is drawn
+static uint32_t rowWaitUs = 0;            // this frame's waits for the display
+
+// A look at the display's frame counter: an advance seen right after the
+// last look (a wait loop's) is its moment.
+static inline void __not_in_flash_func(watchDisplay)()
+{
+    const uint32_t now = time_us_32(), c = displayFrameCounter();
+    if (c != seenCount)
+    {
+        if (now - seenUs < 8)
+        {
+            syncCount = c;
+            syncUs = now;
+            synced = true;
+        }
+        seenCount = c;
+    }
+    seenUs = now;
+}
+
+// core1's latest exact display frame start (see core1WatchDisplay()), when
+// there is a new one
+static void takeCore1Sync()
+{
+    static uint32_t seen = 0;
+    uint32_t q, cnt, us;
+    do
+    {
+        q = c1Seq;
+        __dmb();
+        cnt = c1SyncCount;
+        us = c1SyncUs;
+        __dmb();
+    } while ((q & 1) || q != c1Seq);
+    if (q == seen || q == 0)
+        return;
+    seen = q;
+    syncCount = cnt;
+    syncUs = us;
+    synced = true;
+}
+
+static inline uint32_t displayStartUs(uint32_t frame)
+{
+    return syncUs + (frame - syncCount) * DISPLAY_FRAME_US;
+}
+
+#if NG_FRAME_STATS
+struct Stats
+{
+    uint32_t frames, drawn, late, dropped, torn_rows, torn_frames;
+    uint32_t work_sum, work_max, wait_sum, idle_sum;
+    uint32_t hist[64]; // the frames' work, in 0.5 ms steps
+    int32_t slack_min; // the least time a row was drawn before its deadline, us
+    uint32_t prof0[4];
+    uint64_t t0;
+    uint32_t disp0, underruns0, underruns60;
+    // per kind of frame, drawn [1] or not [0]: frames, work, the 68000 and
+    // the rest (work less the rows, the line lists and the Z80), the fix
+    // layer, cache accesses and misses (XIP: flash and PSRAM), sprite rows
+    uint32_t k_n[2], k_work[2], k_rest[2], k_fix[2], k_acc[2], k_miss[2], k_rows[2], k_listed[2];
+    uint32_t prof_frame[4], rows_frame, listed_frame;
+    uint32_t m68k_spins, z80_spins, fetch_waits, vlog_full;
+    // the late frames: when their pace was decided (after their display
+    // frame began), and the frame before them: its run's end (after its
+    // display frame began), its sound's push, and the time to the pace
+    struct
+    {
+        uint32_t since, prevEnd, prevSound, between;
+    } lateEv[6];
+    uint32_t nLate;
+};
+static Stats stats;
+static uint32_t lastEndRel, lastSoundUs, lastEndUs; // the frame before
+static bool rowTorn = false;
+#endif
+
+// Called by the core just before it draws row `row` of the picture: waits
+// until the display has sent that row (of the last picture). The sound is
+// topped up while it waits; for I2S a frame's sound goes out in parts.
+static int16_t const *i2sPushing = nullptr;
+static int i2sParts = 0;
+
+#if NG_FRAME_STATS
+static void statsDrain();
+#endif
+
+// the display has sent row `row` (and the one below) of the last picture
+static bool __not_in_flash_func(rowDue)(int row)
+{
+    const uint32_t due = frameStartUs + rowSentUs(PIC_Y + row + 1) + BEAM_MARGIN_US;
+    return (int32_t)(time_us_32() - due) >= 0;
+}
+
+// The row hook on core1 (rowDue() was waited for): the stats and the frame
+// rate's overlay.
+static void __not_in_flash_func(rowHookCore1)(int row)
+{
+#if NG_FRAME_STATS
+    {
+        const int32_t slack = (int32_t)(frameStartUs + DISPLAY_FRAME_US + rowSentUs(PIC_Y + row) - ROW_DEADLINE_US -
+                                        time_us_32());
+        if (slack < 0)
+        {
+            stats.torn_rows++;
+            rowTorn = true;
+        }
+        if (slack < stats.slack_min)
+            stats.slack_min = slack;
+    }
+#endif
+}
+
+static void rowHook(int row);
+
+// core0: until core1 has drawn the rows handed over (counted as a wait, not
+// work). A core1 that does not draw makes the drawing come back here.
+#if NG_FRAME_STATS
+static uint32_t waitIdleUs = 0; // this frame's waits with nothing to draw (rows not due yet)
+#endif
+static void __not_in_flash_func(drawWait)()
+{
+    const uint32_t t0 = time_us_32();
+    while (ng_video_pending() > 0)
+    {
+#if NG_FRAME_STATS
+        const uint32_t a = time_us_32();
+        if (!ng_video_work(rowOk))
+            waitIdleUs += time_us_32() - a;
+#else
+        ng_video_work(rowOk);
+#endif
+        if (time_us_32() - t0 > 200000)
+        {
+            printf("Drawing on core1 does not answer: on core0 from now on\n");
+            drawInline();
+            break;
+        }
+        tight_loop_contents();
+    }
+    __dmb();
+    rowWaitUs += time_us_32() - t0;
+}
+
+// The drawing on core1 (from the start) or inline (when core1 stops
+// answering): the rows still handed over are drawn here.
+static void drawOnCore1Start()
+{
+    ng_set_row_hook(rowHookCore1);
+    ng_set_draw_async(drawWait);
+    __dmb();
+    drawOnCore1 = true;
+}
+
+static void drawInline()
+{
+    drawOnCore1 = false;
+    __dmb();
+    ng_set_draw_async(nullptr);
+    ng_set_row_hook(rowHook);
+    while (ng_video_pending() > 0)
+        ng_video_work(nullptr);
+}
+
+static void __not_in_flash_func(rowHook)(int row)
+{
+    const uint32_t due = frameStartUs + rowSentUs(PIC_Y + row + 1) + BEAM_MARGIN_US;
+    uint32_t now = time_us_32();
+    if ((int32_t)(now - due) < 0)
+    {
+        const bool ext = extAudio();
+        const uint32_t w0 = now;
+        seenUs = now;
+        while ((int32_t)((now = time_us_32()) - due) < 0)
+        {
+            watchDisplay();
+            if (!ext)
+                pushHdmiDue();
+#if NG_FRAME_STATS
+            statsDrain();
+#endif
+        }
+        rowWaitUs += now - w0;
+    }
+#if NG_FRAME_STATS
+    {
+        const int32_t slack = (int32_t)(frameStartUs + DISPLAY_FRAME_US + rowSentUs(PIC_Y + row) - ROW_DEADLINE_US -
+                                        now);
+        if (slack < 0)
+        {
+            stats.torn_rows++;
+            rowTorn = true;
+        }
+        if (slack < stats.slack_min)
+            stats.slack_min = slack;
+    }
+#endif
+    if (row == 8 && settings.flags.displayFrameRate)
+    {
+        // the frame rate over the picture's top left, rows 0-7 drawn
+        char s[3] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10), 0};
+        screenText(0, PIC_Y / 8, s, rgb(255, 255, 255), rgb(0, 0, 0));
+    }
+    if ((row & 63) == 0)
+    {
+        if (!extAudio())
+            pushHdmiDue();
+        else
+        {
+            const int part = row >> 6;
+            if (part == 0)
+            {
+                hdmiRelease();
+                i2sPushing = frameSoundToPush();
+                i2sParts = 0;
+            }
+            if (i2sPushing && i2sParts == part && part < PUSH_PARTS)
+            {
+                pushSoundPart(i2sPushing, part);
+                i2sParts++;
+            }
+        }
+    }
+}
+
+// The sound, in a frame that did not draw (or the parts a drawn one left):
+// HDMI topped up, or for I2S the rest of a frame's sound.
+static void __not_in_flash_func(pushFrameSound)()
+{
+    if (!extAudio())
+    {
+        pushHdmiDue();
+        return;
+    }
+    if (!drawing || drawOnCore1)
+    {
+        hdmiRelease();
+        i2sPushing = frameSoundToPush();
+        i2sParts = 0;
+    }
+    for (; i2sPushing && i2sParts < PUSH_PARTS; i2sParts++)
+        pushSoundPart(i2sPushing, i2sParts);
+    i2sPushing = nullptr;
+}
+
+// At the start of a game frame: its display frame, and whether it is drawn.
+static void paceFrame(bool init)
+{
+    if (init)
+    {
+        // a display frame's start seen exactly: the game's frame begins with it
+        const uint32_t c = displayFrameCounter();
+        while (displayFrameCounter() == c)
+            tight_loop_contents();
+        syncUs = seenUs = time_us_32();
+        syncCount = seenCount = displayFrameCounter();
+        synced = true;
+        target = syncCount - 1; // the next frame (paceFrame(false)) takes this display frame
+        frameStartUs = syncUs;
+        drawing = true;
+        ng_set_draw(1);
+        return;
+    }
+    target++;
+    watchDisplay();
+    takeCore1Sync();
+    const int32_t lag = (int32_t)(displayFrameCounter() - target);
+    if (lag > 0)
+    {
+        // more than a frame behind: on with the display's frame, not drawn
+        target = displayFrameCounter();
+        drawing = false;
+#if NG_FRAME_STATS
+        stats.late++;
+        stats.dropped += (uint32_t)lag;
+#endif
+    }
+    else if (lag == 0)
+    {
+        // the display frame has begun: drawn only when early in it (its
+        // start as estimated may still be a few us ahead)
+        const int32_t since = (int32_t)(time_us_32() - displayStartUs(target));
+        drawing = synced && since < (int32_t)DRAW_START_LIMIT_US;
+#if NG_FRAME_STATS
+        if (!drawing)
+        {
+            stats.late++;
+            if (stats.nLate < 6)
+                stats.lateEv[stats.nLate++] = {(uint32_t)since, lastEndRel, lastSoundUs, time_us_32() - lastEndUs};
+        }
+#endif
+    }
+    else
+    {
+        // early: the frame's vertical blank runs before the display frame
+        // begins (rowHook waits for its rows); more than a frame early
+        // (cannot be, but) waits
+        while ((int32_t)(displayFrameCounter() - target) < -1)
+            watchDisplay();
+        drawing = synced;
+    }
+    frameStartUs = displayStartUs(target);
+    ng_set_draw(drawing);
+}
+
+// ---------------------------------------------------------------------------
+// Stats (NG_FRAME_STATS): per window of 300 frames over the serial console.
+// ---------------------------------------------------------------------------
+#if NG_FRAME_STATS
+#include "hardware/structs/m33.h"
+#include "hardware/structs/xip_ctrl.h"
+#include "hardware/clocks.h"
+
+extern "C" uint32_t __not_in_flash_func(ng_cycles)(void)
+{
+    return m33_hw->dwt_cyccnt;
+}
+
+static void statsStartCounter()
+{
+    m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;
+    m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
+}
+
+static void statsWindowStart()
+{
+    memset(&stats, 0, sizeof(stats));
+    stats.t0 = Frens::time_us();
+    stats.disp0 = displayFrameCounter();
+    stats.underruns0 = hstx_di_queue_get_underrun_count();
+    stats.slack_min = INT32_MAX;
+    memcpy(stats.prof0, ng_prof, sizeof(stats.prof0));
+    memcpy(stats.prof_frame, ng_prof, sizeof(stats.prof_frame));
+    const ng_stats_t *s = ng_stats();
+    stats.rows_frame = s->c_rows;
+    stats.listed_frame = s->listed;
+    stats.m68k_spins = s->m68k_spins;
+    stats.fetch_waits = s->fetch_waits;
+    stats.vlog_full = s->vlog_full;
+    stats.z80_spins = s->z80_spins;
+    synthUsSum = synthUsMax = synthFrames = 0;
+}
+
+// ---------------------------------------------------------------------------
+// PC sampling (CMake NG_PC_PROFILE, with NG_FRAME_STATS): a timer interrupt
+// on core0 every PCP_PERIOD_US notes where core0 was, in 32-byte buckets of
+// SRAM and flash (counts in PSRAM), from frame PCP_FROM to PCP_TO; then the
+// buckets with at least 0.05% of the samples are printed as "pcp <address>
+// <count>" (hosttest/pcprof.py maps them to functions).
+// ---------------------------------------------------------------------------
+#if NG_PC_PROFILE
+#include "hardware/irq.h"
+#include "hardware/timer.h"
+#define PCP_PERIOD_US 50
+#define PCP_FROM 2400
+#define PCP_TO 6000
+#define PCP_SRAM_SIZE 0x82000u
+#define PCP_FLASH_SIZE 0x100000u
+#define PCP_BUCKETS ((PCP_SRAM_SIZE + PCP_FLASH_SIZE) >> 5)
+static uint32_t *pcpCounts;
+static volatile uint32_t pcpTotal, pcpOther;
+static volatile bool pcpOn;
+static int pcpAlarm = -1;
+
+extern "C" void __not_in_flash_func(pcpSample)(const uint32_t *frame)
+{
+    timer_hw->intr = 1u << pcpAlarm;
+    timer_hw->alarm[pcpAlarm] = timer_hw->timerawl + PCP_PERIOD_US;
+    if (!pcpOn)
+        return;
+    const uint32_t pc = frame[6]; // the exception frame: r0-r3, r12, lr, pc, xpsr
+    pcpTotal = pcpTotal + 1;
+    if (pc - 0x20000000u < PCP_SRAM_SIZE)
+        pcpCounts[(pc - 0x20000000u) >> 5]++;
+    else if (pc - 0x10000000u < PCP_FLASH_SIZE)
+        pcpCounts[(PCP_SRAM_SIZE + (pc - 0x10000000u)) >> 5]++;
+    else
+        pcpOther = pcpOther + 1;
+}
+
+extern "C" void __attribute__((naked)) __not_in_flash_func(pcpIsr)(void)
+{
+    __asm volatile("tst lr, #4\n"
+                   "ite eq\n"
+                   "mrseq r0, msp\n"
+                   "mrsne r0, psp\n"
+                   "b pcpSample\n");
+}
+
+static void pcpStart()
+{
+    pcpCounts = (uint32_t *)psramAlloc(PCP_BUCKETS * sizeof(uint32_t));
+    if (!pcpCounts)
+        return;
+    memset(pcpCounts, 0, PCP_BUCKETS * sizeof(uint32_t));
+    pcpAlarm = hardware_alarm_claim_unused(true);
+    const uint irq = timer_hardware_alarm_get_irq_num(timer_hw, pcpAlarm);
+    irq_set_exclusive_handler(irq, pcpIsr);
+    hw_set_bits(&timer_hw->inte, 1u << pcpAlarm);
+    irq_set_enabled(irq, true);
+    timer_hw->alarm[pcpAlarm] = timer_hw->timerawl + PCP_PERIOD_US;
+    printf("PC sampling every %d us on alarm %d, frames %d-%d\n", PCP_PERIOD_US, pcpAlarm, PCP_FROM, PCP_TO);
+}
+
+static void pcpFrame(uint32_t frame)
+{
+    if (!pcpCounts)
+        return;
+    if (frame == PCP_FROM)
+        pcpOn = true;
+    if (frame != PCP_TO)
+        return;
+    pcpOn = false;
+    const uint32_t total = pcpTotal, min = total / 2000 + 1;
+    printf("pcp total %lu other %lu\n", (unsigned long)total, (unsigned long)pcpOther);
+    for (uint32_t i = 0; i < PCP_BUCKETS; i++)
+    {
+        if (pcpCounts[i] < min)
+            continue;
+        const uint32_t at = i << 5;
+        const uint32_t addr = at < PCP_SRAM_SIZE ? 0x20000000u + at : 0x10000000u + (at - PCP_SRAM_SIZE);
+        printf("pcp %08lx %lu\n", (unsigned long)addr, (unsigned long)pcpCounts[i]);
+    }
+    printf("pcp end\n");
+}
+#endif
+#endif // NG_FRAME_STATS
+
+#if NG_FRAME_STATS || NG_DIAG_BLACK
+// The stats go out through a ring (in PSRAM) that is drained to the UART a
+// few characters at a time (statsDrain(), while rows wait and after each
+// frame): printf blocks until the text is sent, about 100 ms for a report at
+// 115200 baud, which the sound would not survive.
+#define OUT_RING 8192
+static char *outRing;
+static uint32_t outHead, outTail; // written at outHead, sent from outTail
+
+static void sout(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void sout(const char *fmt, ...)
+{
+    if (!outRing)
+        outRing = (char *)Frens::f_malloc(OUT_RING);
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (n > (int)sizeof(line) - 1)
+        n = (int)sizeof(line) - 1;
+    for (int i = 0; i < n && outRing; i++)
+    {
+        if (outHead - outTail >= OUT_RING)
+            break; // full: the rest is lost
+        outRing[outHead++ % OUT_RING] = line[i];
+    }
+}
+
+static void __not_in_flash_func(statsDrain)()
+{
+#if defined(PICO_DEFAULT_UART)
+    uart_inst_t *const u = uart_get_instance(PICO_DEFAULT_UART);
+    while (outTail != outHead && uart_is_writable(u))
+    {
+        const char c = outRing[outTail % OUT_RING];
+        if (c == '\n')
+        {
+            // as stdio sends it
+            static bool cr = false;
+            if (!cr)
+            {
+                uart_get_hw(u)->dr = '\r';
+                cr = true;
+                continue;
+            }
+            cr = false;
+        }
+        uart_get_hw(u)->dr = (uint8_t)c;
+        outTail++;
+    }
+#else
+    while (outTail != outHead)
+        putchar(outRing[outTail++ % OUT_RING]);
+#endif
+}
+#endif // NG_FRAME_STATS || NG_DIAG_BLACK
+
+#if NG_DIAG_BLACK
+// Diagnosis of a black picture in play (CMake NG_DIAG_BLACK): every frame
+// the picture is sampled (every 8th row, every 2nd pixel); a run of frames
+// that are nearly all dark is logged at its start, with the colours in use,
+// the palette RAM of the bank shown, the drawing's counters and the samples'
+// reading, and at its end; once a second, the sample blocks read.
+static uint16_t *diagPal; // the palette RAM (main())
+
+static uint32_t diagNonzero(const uint16_t *w, int n, uint16_t mask)
+{
+    uint32_t k = 0;
+    for (int i = 0; i < n; i++)
+        k += (w[i] & mask) != 0;
+    return k;
+}
+
+static void diagFrame()
+{
+    static uint32_t frame = 0, runStart = 0, lastSecond = 0, darkRun = 0, litRun = 0;
+    static uint32_t rowsLast = 0, listedLast = 0;
+    static ng_vcache_stats_t vcLast;
+    static uint32_t errLast = 0;
+    frame++;
+    const ng_stats_t *s = ng_stats();
+    const uint32_t rows = s->c_rows - rowsLast, listed = s->listed - listedLast;
+    rowsLast = s->c_rows;
+    listedLast = s->listed;
+    uint32_t total = 0, dark = 0;
+    for (int y = 4; y < NG_H; y += 8)
+    {
+        const uint16_t *r = fbLine(PIC_Y + y);
+        for (int x = 8; x < NG_W - 8; x += 2)
+        {
+            total++;
+            dark += (r[x] & 0x7bde) == 0; // each of r, g, b at most 1 of 31
+        }
+    }
+    const bool black = dark * 100 >= total * 97;
+    const ng_vcache_stats_t *vc = ng_vcache_stats();
+    const uint32_t errs = sdstream_stats()->errors;
+    if (black)
+    {
+        litRun = 0;
+        if (++darkRun == 1)
+        {
+            runStart = frame;
+            const unsigned latch = ng_debug_latch();
+            const uint16_t *pens = ng_debug_pens();
+            const uint16_t *pal = diagPal ? diagPal + ((latch & 0x80) ? 0x1000 : 0) : nullptr;
+            sout("black from frame %lu (%lu.%02lu s): dark %lu%%, rows %lu listed %lu, latch %02x, pens lit %lu/4096 "
+                 "backdrop %04x, palette RAM nonzero %lu/4096, 68000 pc %06lx; samples read %lu missed %lu errors %lu\n",
+                 (unsigned long)frame, (unsigned long)(time_us_32() / 1000000), (unsigned long)(time_us_32() / 10000 % 100),
+                 (unsigned long)(dark * 100 / total), (unsigned long)rows, (unsigned long)listed, latch,
+                 (unsigned long)diagNonzero(pens, 0x1000, 0x7bde), (unsigned)pens[0xfff],
+                 (unsigned long)(pal ? diagNonzero(pal, 0x1000, 0xffff) : 0), (unsigned long)ng_m68k_pc(),
+                 (unsigned long)vc->read, (unsigned long)vc->misses, (unsigned long)errs);
+        }
+    }
+    else if (darkRun && ++litRun == 1)
+    {
+        sout("black ended at frame %lu after %lu frames; rows %lu, pens lit %lu/4096\n", (unsigned long)frame,
+             (unsigned long)(frame - runStart), (unsigned long)rows,
+             (unsigned long)diagNonzero(ng_debug_pens(), 0x1000, 0x7bde));
+        darkRun = 0;
+    }
+    if (frame - lastSecond >= 60)
+    {
+        lastSecond = frame;
+        if (vc->read != vcLast.read || vc->misses != vcLast.misses || errs != errLast)
+            sout("frame %lu: samples read +%lu, missed +%lu blocks, failed +%lu, card errors +%lu\n",
+                 (unsigned long)frame, (unsigned long)(vc->read - vcLast.read),
+                 (unsigned long)(vc->miss_runs - vcLast.miss_runs), (unsigned long)(vc->failed - vcLast.failed),
+                 (unsigned long)(errs - errLast));
+        vcLast = *vc;
+        errLast = errs;
+    }
+}
+#endif
+#if NG_FRAME_STATS
+
+// x frames in us microseconds, as frames a second with two decimals
+static void printRate(const char *what, uint32_t x, uint64_t us)
+{
+    const uint32_t r = us ? (uint32_t)(((uint64_t)x * 100000000ull + us / 2) / us) : 0;
+    sout("%s %lu.%02lu", what, (unsigned long)(r / 100), (unsigned long)(r % 100));
+}
+
+// The board's run against the host harness's (ng_host --state-hash): the
+// machine's state every 60th frame from power on (ng_state_crc()), without
+// input.
+static uint32_t frameCount = 0;
+
+// the last window's figures, while its report is printed (reportStep())
+static struct
+{
+    Stats st;
+    uint64_t us;
+    uint32_t underrunsEnd, disp, mhz, prof[4], m68kSpins, z80Spins, pc68k, pcZ80;
+    uint32_t synthAvg, synthMax, synthN, nDry, dryDrops, topUpGapMax, fetchWaits, vlogFull, vlogMax;
+    DryEv dry[6];
+    uint32_t pushed, cushion, bufMin, bufMax, bufAvg, lenAvg100, diMin, diMax, rms, logDropped;
+    ng_vcache_stats_t vc;  // the samples streamed: the window's
+    sdstream_stats_t sd;
+    int step; // the next line, 0: none
+} rep;
+static ng_vcache_stats_t vcLast;
+static sdstream_stats_t sdLast;
+static void reportStep();
+
+static void statsFrame(uint32_t work)
+{
+    if (stats.t0 == 0)
+        statsWindowStart();
+    {
+        // this frame's parts
+        const uint32_t mhz = clock_get_hz(clk_sys) / 1000000;
+        uint32_t d[4];
+        for (int i = 0; i < 4; i++)
+        {
+            d[i] = (ng_prof[i] - stats.prof_frame[i]) / mhz;
+            stats.prof_frame[i] = ng_prof[i];
+        }
+        const uint32_t rows = ng_stats()->c_rows;
+        const int kd = drawing ? 1 : 0;
+        const uint32_t parts = drawOnCore1 ? d[NG_PROF_Z80] : d[NG_PROF_DRAW] + d[NG_PROF_LIST] + d[NG_PROF_Z80];
+        stats.k_n[kd]++;
+        stats.k_work[kd] += work;
+        stats.k_rest[kd] += work > parts ? work - parts : 0;
+        stats.k_fix[kd] += d[NG_PROF_FIX];
+        const uint32_t acc = xip_ctrl_hw->ctr_acc, hit = xip_ctrl_hw->ctr_hit;
+        stats.k_acc[kd] += acc;
+        stats.k_miss[kd] += acc - hit;
+        stats.k_rows[kd] += rows - stats.rows_frame;
+        stats.rows_frame = rows;
+        const uint32_t listed = ng_stats()->listed;
+        stats.k_listed[kd] += listed - stats.listed_frame;
+        stats.listed_frame = listed;
+    }
+    stats.frames++;
+    stats.work_sum += work;
+    if (work > stats.work_max)
+        stats.work_max = work;
+    stats.hist[work / 500 < 63 ? work / 500 : 63]++;
+    stats.wait_sum += rowWaitUs;
+    stats.idle_sum += waitIdleUs;
+    waitIdleUs = 0;
+    if (drawing)
+        stats.drawn++;
+    if (rowTorn)
+        stats.torn_frames++;
+    rowTorn = false;
+    if (stats.frames == 60)
+        stats.underruns60 = hstx_di_queue_get_underrun_count();
+
+    // ng_host --state-hash prints frame frameCount - 1's
+    frameCount++;
+#if NG_PC_PROFILE
+    pcpFrame(frameCount);
+#endif
+    if (frameCount % 60 == 0 && frameCount <= 3600)
+        sout("frame %lu state crc %08lx\n", (unsigned long)(frameCount - 1), (unsigned long)ng_state_crc());
+
+    if (rep.step)
+        reportStep(); // a line of the last window's report a frame
+    if (stats.frames < 300)
+        return;
+    // the window's figures, kept for the report, which is printed a line a
+    // frame (formatting it at once took ~14 ms of core0: a frame's sound late)
+    rep.st = stats;
+    rep.us = Frens::time_us() - stats.t0;
+    rep.underrunsEnd = hstx_di_queue_get_underrun_count();
+    rep.disp = displayFrameCounter() - stats.disp0;
+    rep.mhz = clock_get_hz(clk_sys) / 1000000;
+    for (int i = 0; i < 4; i++)
+        rep.prof[i] = ng_prof[i] - stats.prof0[i];
+    {
+        const ng_stats_t *s = ng_stats();
+        rep.m68kSpins = s->m68k_spins - stats.m68k_spins;
+        rep.fetchWaits = s->fetch_waits - stats.fetch_waits;
+        rep.vlogFull = s->vlog_full - stats.vlog_full;
+        rep.vlogMax = s->vlog_max;
+        rep.z80Spins = s->z80_spins - stats.z80_spins;
+    }
+    rep.pc68k = ng_m68k_pc();
+    rep.pcZ80 = ng_z80_pc();
+    {
+        // core1's counters, read as they are (a window's figures, roughly)
+        const ng_vcache_stats_t v = *ng_vcache_stats();
+        const sdstream_stats_t d = *sdstream_stats();
+        rep.vc.misses = v.misses - vcLast.misses;
+        rep.vc.miss_runs = v.miss_runs - vcLast.miss_runs;
+        rep.vc.asked = v.asked - vcLast.asked;
+        rep.vc.read = v.read - vcLast.read;
+        rep.vc.failed = v.failed - vcLast.failed;
+        rep.vc.dropped = v.dropped - vcLast.dropped;
+        rep.vc.queue_max = v.queue_max;
+        rep.sd.blocks = d.blocks - sdLast.blocks;
+        rep.sd.commands = d.commands - sdLast.commands;
+        rep.sd.continued = d.continued - sdLast.continued;
+        rep.sd.errors = d.errors - sdLast.errors;
+        rep.sd.poll_us = d.poll_us - sdLast.poll_us;
+        rep.sd.poll_us_max = d.poll_us_max;
+        vcLast = v;
+        sdLast = d;
+    }
+    rep.synthAvg = synthFrames ? synthUsSum / synthFrames : 0;
+    rep.synthMax = synthUsMax;
+    rep.synthN = synthFrames;
+    rep.nDry = nDry;
+    for (int i = 0; i < 6; i++)
+        rep.dry[i] = dryEv[i];
+    rep.dryDrops = dryDrops;
+    rep.topUpGapMax = topUpGapMax;
+    rep.pushed = pushedSamples;
+    rep.cushion = cushionSamples;
+    rep.bufMin = bufMin == UINT32_MAX ? 0 : bufMin;
+    rep.bufMax = bufMax;
+    rep.bufAvg = bufN ? bufSum / bufN : 0;
+    rep.lenAvg100 = bufN ? (uint32_t)((uint64_t)lenSum * 100 / bufN) : 0;
+    rep.diMin = diLevelMin;
+    rep.diMax = diLevelMax;
+    rep.rms = audioN ? (uint32_t)__builtin_sqrt((double)audioSq / audioN) : 0;
+    rep.logDropped = logDropped;
+    nDry = 0;
+    dryDrops = 0;
+    topUpGapMax = 0;
+    pushedSamples = 0;
+    cushionSamples = 0;
+    bufMin = UINT32_MAX;
+    bufMax = 0;
+    bufSum = 0;
+    bufN = 0;
+    lenSum = 0;
+    diLevelMin = UINT32_MAX;
+    diLevelMax = 0;
+    audioSq = 0;
+    audioN = 0;
+    rep.step = 1;
+    statsWindowStart();
+}
+
+static void reportStep()
+{
+    const Stats &st = rep.st;
+    const uint32_t f = st.frames, mhz = rep.mhz;
+    const uint64_t us = rep.us;
+    switch (rep.step++)
+    {
+    case 1:
+        printRate("frame rate: game", f, us);
+        printRate(", drawn", st.drawn, us);
+        printRate(", display", rep.disp, us);
+        sout(" fps; late %lu, display frames dropped %lu, torn rows %lu in %lu frames, least slack %ld us\n",
+             (unsigned long)st.late, (unsigned long)st.dropped, (unsigned long)st.torn_rows,
+             (unsigned long)st.torn_frames, (long)st.slack_min);
+        break;
+    case 2:
+    {
+        // the work's 99th percentile
+        uint32_t acc = 0, p50 = 0, p99 = 0;
+        for (int i = 0; i < 64; i++)
+        {
+            acc += st.hist[i];
+            if (!p50 && acc * 2 >= f)
+                p50 = (uint32_t)(i + 1) * 500;
+            if (!p99 && acc * 100 >= f * 99)
+                p99 = (uint32_t)(i + 1) * 500;
+        }
+        sout("  core0 work us a frame: avg %lu, p50 < %lu, p99 < %lu, max %lu; waits for the display avg %lu (%lu of it with no row due)\n",
+             (unsigned long)(st.work_sum / f), (unsigned long)p50, (unsigned long)p99, (unsigned long)st.work_max,
+             (unsigned long)(st.wait_sum / f), (unsigned long)(st.idle_sum / f));
+        break;
+    }
+    case 3:
+    {
+        const uint32_t pd = rep.prof[NG_PROF_DRAW] / mhz, pl = rep.prof[NG_PROF_LIST] / mhz,
+                       pz = rep.prof[NG_PROF_Z80] / mhz;
+        const uint32_t wavg = st.work_sum / f;
+        const uint32_t core0parts = drawOnCore1 ? pz / f : (pd + pl + pz) / f;
+        sout("  parts us a frame: rows %lu, sprite lists %lu%s, Z80 %lu, 68000 and the rest %lu\n",
+             (unsigned long)(pd / f), (unsigned long)(pl / f), drawOnCore1 ? " (on the cores)" : "",
+             (unsigned long)(pz / f), (unsigned long)(wavg > core0parts ? wavg - core0parts : 0));
+        break;
+    }
+    case 4:
+    case 5:
+    {
+        const int kd = rep.step == 5 ? 1 : 0; // drawn first (step was 4)
+        const uint32_t n = st.k_n[kd] ? st.k_n[kd] : 1;
+        sout("  %s frames %lu: work avg %lu us, 68000 and the rest %lu, fix layer %lu; cache %lu accesses %lu misses, "
+             "sprite rows %lu of %lu listed a frame\n",
+             kd ? "drawn" : "not drawn", (unsigned long)st.k_n[kd], (unsigned long)(st.k_work[kd] / n),
+             (unsigned long)(st.k_rest[kd] / n), (unsigned long)(st.k_fix[kd] / n),
+             (unsigned long)(st.k_acc[kd] / n), (unsigned long)(st.k_miss[kd] / n),
+             (unsigned long)(st.k_rows[kd] / n), (unsigned long)(st.k_listed[kd] / n));
+        break;
+    }
+    case 6:
+        sout("  core1 synthesis us a frame: avg %lu, max %lu (%lu frames); spins 68000 %lu Z80 %lu; pc %06lx/%04lx; "
+             "fetch waits %lu; vram log max %lu, full %lu\n",
+             (unsigned long)rep.synthAvg, (unsigned long)rep.synthMax, (unsigned long)rep.synthN,
+             (unsigned long)rep.m68kSpins, (unsigned long)rep.z80Spins, (unsigned long)rep.pc68k,
+             (unsigned long)rep.pcZ80, (unsigned long)rep.fetchWaits, (unsigned long)rep.vlogMax,
+             (unsigned long)rep.vlogFull);
+        break;
+    case 7:
+        for (uint32_t i = 0; i < st.nLate; i++)
+            sout("  late: %lu us into its display frame; the frame before ran to %lu us into its own, sound %lu us, "
+                 "then %lu us\n",
+                 (unsigned long)st.lateEv[i].since, (unsigned long)st.lateEv[i].prevEnd,
+                 (unsigned long)st.lateEv[i].prevSound, (unsigned long)st.lateEv[i].between);
+        break;
+    case 8:
+        sout("  hdmi dry: %lu times, core1 dropped %lu frames, longest between top-ups %lu us\n",
+             (unsigned long)rep.nDry, (unsigned long)rep.dryDrops, (unsigned long)rep.topUpGapMax);
+        break;
+    case 9:
+        for (uint32_t i = 0; i < rep.nDry && i < 6; i++)
+            sout("    dry: %lu us after the top-up before; %lu frames to make, %lu made; %lu us after core0's post\n",
+                 (unsigned long)rep.dry[i].gap, (unsigned long)rep.dry[i].backlog, (unsigned long)rep.dry[i].ready,
+                 (unsigned long)rep.dry[i].sincePost);
+        break;
+    case 11:
+        if (vstreamOn)
+            sout("  samples streamed: %lu blocks asked, %lu read (%lu commands, %lu read on), %lu failed, %lu dropped, "
+                 "queue max %lu; missed %lu blocks (%lu bytes silent); reader %lu us (max %lu in a call); "
+                 "last failure: state %lu, %03lx at sector %lu\n",
+                 (unsigned long)rep.vc.asked, (unsigned long)rep.vc.read, (unsigned long)rep.sd.commands,
+                 (unsigned long)rep.sd.continued, (unsigned long)rep.vc.failed, (unsigned long)rep.vc.dropped,
+                 (unsigned long)rep.vc.queue_max, (unsigned long)rep.vc.miss_runs, (unsigned long)rep.vc.misses,
+                 (unsigned long)rep.sd.poll_us, (unsigned long)rep.sd.poll_us_max,
+                 (unsigned long)sdstream_stats()->fail_state, (unsigned long)sdstream_stats()->fail_byte,
+                 (unsigned long)sdstream_stats()->fail_sector);
+        {
+            // the first blocks read, to compare with the file (once)
+            static uint32_t shown = 0;
+            const sdstream_stats_t *s = sdstream_stats();
+            if (vstreamOn && s->nchk > shown && s->nchk == SDSTREAM_CHECKS)
+            {
+                shown = s->nchk;
+                sout("  samples check:");
+                for (uint32_t i = 0; i < s->nchk; i++)
+                    sout(" %lu:%08lx", (unsigned long)s->chk[i][0], (unsigned long)s->chk[i][1]);
+                sout("\n");
+            }
+        }
+        break;
+    case 10:
+        sout("  hdmi pushed %lu samples + %lu silence (display frames x 735 = %lu); buffered at a frame's start: "
+             "min %lu max %lu avg %lu samples; frame length avg %lu.%02lu\n",
+             (unsigned long)rep.pushed, (unsigned long)rep.cushion, (unsigned long)(rep.disp * SAMPLES_PER_FRAME),
+             (unsigned long)rep.bufMin, (unsigned long)rep.bufMax, (unsigned long)rep.bufAvg,
+             (unsigned long)(rep.lenAvg100 / 100), (unsigned long)(rep.lenAvg100 % 100));
+        break;
+    default:
+        sout("  hdmi audio: %lu underruns (%lu after the first second), queue at a push min %lu max %lu; "
+             "audio rms %lu; log writes dropped %lu\n",
+             (unsigned long)(rep.underrunsEnd - st.underruns0), (unsigned long)(rep.underrunsEnd - st.underruns60),
+             (unsigned long)rep.diMin, (unsigned long)rep.diMax, (unsigned long)rep.rms,
+             (unsigned long)rep.logDropped);
+        rep.step = 0;
+        break;
+    }
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+// One GPIO port's pad in io::GamePadState button bits; see pico-outrun's
+// nespadGameBits() for why the pad type is read as "SNES or not".
+static uint32_t nespadGameBits(uint16_t n, uint8_t type)
+{
+    typedef io::GamePadState::Button B;
+    uint32_t b = 0;
+    if (n & (1u << 2)) b |= B::SELECT;
+    if (n & (1u << 3)) b |= B::START;
+    if (n & (1u << 4)) b |= B::UP;
+    if (n & (1u << 5)) b |= B::DOWN;
+    if (n & (1u << 6)) b |= B::LEFT;
+    if (n & (1u << 7)) b |= B::RIGHT;
+    if (type != NESPAD_TYPE_SNES)
+    {
+        if (n & (1u << 0)) b |= B::A;
+        if (n & (1u << 1)) b |= B::B;
+    }
+    else
+    {
+        if (n & (1u << 0)) b |= B::B;
+        if (n & (1u << 1)) b |= B::Y;
+        if (n & (1u << 8)) b |= B::A;
+        if (n & (1u << 9)) b |= B::X;
+        if (n & (1u << 10)) b |= B::L;
+        if (n & (1u << 11)) b |= B::R;
+    }
+    return b;
+}
+
+// The two players' controllers, as io::GamePadState buttons. Player 1: the
+// first USB pad, the first GPIO pad and the Wii pad; player 2: the second
+// USB pad and the second GPIO pad.
+static void readPads(uint16_t wii, uint32_t *p1, uint32_t *p2)
+{
+    typedef io::GamePadState::Button B;
+    uint32_t a = 0, b = 0;
+    auto &gp = io::getCurrentGamePadState(0);
+    if (gp.connected)
+        a |= gp.buttons;
+    auto &gp2 = io::getCurrentGamePadState(1);
+    if (gp2.connected)
+        b |= gp2.buttons;
+#if NES_PIN_CLK != -1
+    a |= nespadGameBits(nespad_states_ext[0], nespad_padtype[0]);
+#endif
+#if NES_PIN_CLK_1 != -1
+    b |= nespadGameBits(nespad_states_ext[1], nespad_padtype[1]);
+#endif
+    if (wii & (1u << 0)) a |= B::A;
+    if (wii & (1u << 1)) a |= B::B;
+    if (wii & (1u << 2)) a |= B::SELECT;
+    if (wii & (1u << 3)) a |= B::START;
+    if (wii & (1u << 4)) a |= B::UP;
+    if (wii & (1u << 5)) a |= B::DOWN;
+    if (wii & (1u << 6)) a |= B::LEFT;
+    if (wii & (1u << 7)) a |= B::RIGHT;
+    if (wii & (1u << 8)) a |= B::X;
+    if (wii & (1u << 9)) a |= B::Y;
+    if (wii & (1u << 10)) a |= B::L;
+    if (wii & (1u << 11)) a |= B::R;
+    *p1 = a;
+    *p2 = b;
+}
+
+// A controller's buttons as the Neo-Geo's: A, B, C and D in a row, on a
+// pad's bottom, right, left and top face buttons (B, A, Y, X).
+static uint32_t ngPlayer(uint32_t b)
+{
+    typedef io::GamePadState::Button B;
+    uint32_t p = 0;
+    if (b & B::UP) p |= NG_IN_UP;
+    if (b & B::DOWN) p |= NG_IN_DOWN;
+    if (b & B::LEFT) p |= NG_IN_LEFT;
+    if (b & B::RIGHT) p |= NG_IN_RIGHT;
+    if (b & B::B) p |= NG_IN_A;
+    if (b & B::A) p |= NG_IN_B;
+    if (b & B::Y) p |= NG_IN_C;
+    if (b & B::X) p |= NG_IN_D;
+    return p;
+}
+
+// The pads as the machine's inputs. SELECT is the AES's select button when
+// pressed and let go alone (a short press is passed on); with another
+// button it is a modifier: SELECT+START opens the settings menu, SELECT+A
+// toggles the frame rate. Neither reaches the game.
+#define SELECT_FRAMES 6
+static uint32_t padsPrev = 0, padsPrev2 = 0;
+static bool selectUsed = false, selectUsed2 = false;
+static int selectHold = 0, selectHold2 = 0;
+static bool padsWaitRelease = false;
+
+#if NG_FRAME_STATS && NG_AUTOPLAY
+// The buttons hosttest/ng_host --start 1800 --play 1900 presses in frame f
+// (its state CRCs are then the board's).
+static uint32_t autoplayKeys(uint32_t f)
+{
+    uint32_t in = 0;
+    if (f >= 1800 && f < 1806)
+        in |= NG_IN_START1;
+    if (f >= 1900)
+    {
+        const uint32_t p = f - 1900;
+        in |= ((p / 90) & 1) ? NG_IN_RIGHT : NG_IN_LEFT;
+        if ((p % 240) < 30)
+            in |= NG_IN_UP;
+        if ((p % 12) < 3)
+            in |= NG_IN_A;
+        if ((p % 50) < 4)
+            in |= NG_IN_B;
+        if ((p % 400) < 4)
+            in |= NG_IN_C;
+    }
+    return in;
+}
+#endif
+
+static uint32_t mapPads(uint32_t a, uint32_t b, int *settingsCombo, int *fpsToggle)
+{
+    typedef io::GamePadState::Button B;
+    const uint32_t combo = B::SELECT | B::START;
+    *settingsCombo = (a & combo) == combo && (padsPrev & combo) != combo;
+    *fpsToggle = (a & B::SELECT) && (a & B::A) && !(padsPrev & B::A);
+    if (a & B::SELECT)
+    {
+        if (a & ~(uint32_t)B::SELECT)
+            selectUsed = true;
+    }
+    else if (padsPrev & B::SELECT)
+    {
+        if (!selectUsed)
+            selectHold = SELECT_FRAMES;
+        selectUsed = false;
+    }
+    if (b & B::SELECT)
+    {
+        if (b & ~(uint32_t)B::SELECT)
+            selectUsed2 = true;
+    }
+    else if (padsPrev2 & B::SELECT)
+    {
+        if (!selectUsed2)
+            selectHold2 = SELECT_FRAMES;
+        selectUsed2 = false;
+    }
+    padsPrev = a;
+    padsPrev2 = b;
+    if (padsWaitRelease)
+    {
+        padsWaitRelease = (a | b) != 0;
+        selectHold = selectHold2 = 0;
+        return 0;
+    }
+    uint32_t in = 0;
+    if (selectHold > 0)
+    {
+        selectHold--;
+        in |= NG_IN_SELECT1;
+    }
+    if (selectHold2 > 0)
+    {
+        selectHold2--;
+        in |= NG_IN_SELECT2;
+    }
+    if (a & B::SELECT)
+        return in; // a modifier combination, not game input
+    if (b & B::SELECT)
+        b = 0;
+    if (a & B::START)
+        in |= NG_IN_START1;
+    if (b & B::START)
+        in |= NG_IN_START2;
+    return in | ngPlayer(a) | NG_IN_P2(ngPlayer(b));
+}
+
+// ---------------------------------------------------------------------------
+// Wii Classic controller (I2C): started here before the game and retried
+// about once a second while no pad answers. From pico-mooncresta.
+// ---------------------------------------------------------------------------
+#if WII_PIN_SDA >= 0 and WII_PIN_SCL >= 0
+static void wiipadPoll()
+{
+    static int frames = 0;
+    if (wiipad_is_connected() || ++frames < 60)
+        return;
+    frames = 0;
+    wiipad_begin();
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// Once per frame
+// ---------------------------------------------------------------------------
+
+static void chooserFrame(uint32_t a)
+{
+    typedef io::GamePadState::Button B;
+    const uint32_t pushed = a & ~chooserPrev;
+    chooserPrev = a;
+    // up and down repeat while held
+    int move = 0;
+    if (pushed & (B::UP | B::DOWN))
+    {
+        move = (pushed & B::UP) ? -1 : 1;
+        chooserRepeat = 20;
+    }
+    else if ((a & (B::UP | B::DOWN)) && --chooserRepeat <= 0)
+    {
+        move = (a & B::UP) ? -1 : 1;
+        chooserRepeat = 5;
+    }
+    if (a)
+        chooserIdle = 0;
+    if (move)
+    {
+        chooserSel = (chooserSel + move + ngames) % ngames;
+        drawChooser();
+    }
+    if ((pushed & (B::A | B::START)) && !(a & B::SELECT))
+    {
+        startGame(chooserSel);
+        return;
+    }
+    if (++chooserIdle >= CHOOSER_TIMEOUT_FRAMES)
+        startGame(chooserSel);
+}
+
+static void processPerFrame()
+{
+    if (state == State::Game)
+        paceFrame(false);
+    else
+    {
+        // the screens: a frame each, on the display's counter
+        const uint32_t c = displayFrameCounter();
+        while (displayFrameCounter() == c)
+            pushHdmiDue();
+    }
+
+    // The frame rate: the game's frames counted over a second.
+    if (settings.flags.displayFrameRate)
+    {
+        static uint64_t fpsStart = 0;
+        static uint32_t fpsFrames = 0;
+        uint64_t now = Frens::time_us();
+        lastFrameUs = now;
+        if (fpsStart == 0 || now - fpsStart > 3000000)
+        {
+            fpsStart = now; /* first pass, or back from a menu */
+            fpsFrames = 0;
+        }
+        else if (++fpsFrames, now - fpsStart >= 1000000)
+        {
+            fps = (uint32_t)(((uint64_t)fpsFrames * 1000000 + (now - fpsStart) / 2) / (now - fpsStart));
+            fpsStart = now;
+            fpsFrames = 0;
+        }
+    }
+
+    Frens::pollHeadPhoneJack();
+
+#if ENABLE_VU_METER
+    // Fruit Jam Button 2 toggles the VU meter, as in the sibling emulators.
+    if (isVUMeterToggleButtonPressed())
+    {
+        settings.flags.enableVUMeter = !settings.flags.enableVUMeter;
+        FrensSettings::savesettings();
+        turnOffAllLeds();
+    }
+#endif
+
+    nespad_read_start();
+    Frens::blinkLed((displayFrameCounter() >> 5) & 1);
+    nespad_read_finish();
+
+    tuh_task();
+    uint16_t wii = 0;
+#if WII_PIN_SDA >= 0 and WII_PIN_SCL >= 0
+    wiipadPoll();
+    wii = wiipad_read(); // boards without the Wii port do not link wiipad at all
+#endif
+
+    uint32_t a = 0, b = 0;
+    readPads(wii, &a, &b);
+    int settingsCombo = 0, fpsToggle = 0;
+    uint32_t in = mapPads(a, b, &settingsCombo, &fpsToggle);
+#if NG_FRAME_STATS && NG_AUTOPLAY
+    in |= autoplayKeys(frameCount);
+#endif
+    if (fpsToggle)
+        settings.flags.displayFrameRate = !settings.flags.displayFrameRate;
+    if (settingsCombo)
+        showSettings = true;
+
+    if (showSettings)
+    {
+        showSettings = false;
+        waitSound(); // core1 idle: Reset Game resets the machine from here
+        g_settings_visibility = (state == State::Game && ngames > 1) ? g_settings_visibility_tm_quit
+                                                                      : g_settings_visibility_tm;
+        int rval = showSettingsMenu(true);
+
+        // menu.cpp saves only down the SAVE path; `settings` only ever holds
+        // committed values, so writing again can never persist a cancelled edit.
+        FrensSettings::savesettings();
+        Frens::applyScreenMode(settings.screenMode);
+        EXT_AUDIO_SETVOLUME(settings.fruitjamVolumeLevel);
+
+        // Without a game there is nothing to return to. Reboot, so a game
+        // just copied onto the card in USB drive mode is picked up.
+        if (state == State::NoGames)
+        {
+            printf("Rebooting to look for the games again...\n");
+            watchdog_reboot(0, 0, 0);
+            while (true)
+                tight_loop_contents();
+        }
+        if (state == State::Game)
+        {
+            if (rval == 3 && ngames > 1) // Quit game: back to the list
+                enterChooser();
+            else
+            {
+                if (rval == 5) // Reset Game
+                    ng_reset();
+                screenClear(SCR_BG); // the menu drew over the whole screen
+                paceFrame(true);
+            }
+        }
+        else if (state == State::Chooser)
+            drawChooser();
+        else if (state == State::Failed)
+            enterGames();
+        padsWaitRelease = true;
+        lastFrameUs = Frens::time_us();
+        return;
+    }
+
+    switch (state)
+    {
+    case State::Game:
+    {
+        const uint32_t t0 = time_us_32();
+        rowWaitUs = 0;
+#if NG_FRAME_STATS
+        xip_ctrl_hw->ctr_acc = 0;
+        xip_ctrl_hw->ctr_hit = 0;
+#endif
+        hdmiToCore1(soundOnCore1 && !extAudio());
+        if (vstreamOn && !sdstream_active())
+            sdstream_run(1); // after the menu
+        ng_run_frame(in);
+        if (drawOnCore1 && drawing && settings.flags.displayFrameRate)
+        {
+            // over the picture's top left, shown in the next display frame
+            // (the next picture's rows are drawn after the display sent them)
+            char s[3] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10), 0};
+            screenText(0, PIC_Y / 8, s, rgb(255, 255, 255), rgb(0, 0, 0));
+        }
+#if NG_FRAME_STATS
+        const uint32_t tRun = time_us_32();
+#endif
+        makeSound();
+        pushFrameSound();
+#if NG_FRAME_STATS
+        lastEndRel = tRun - frameStartUs;
+        lastSoundUs = time_us_32() - tRun;
+        statsFrame(time_us_32() - t0 - rowWaitUs);
+        statsDrain();
+        lastEndUs = time_us_32();
+#else
+        (void)t0;
+#endif
+#if NG_DIAG_BLACK
+        diagFrame();
+        statsDrain();
+#endif
+        break;
+    }
+    case State::Chooser:
+        chooserFrame(a);
+        break;
+    case State::Failed:
+        if (a & io::GamePadState::Button::START)
+            enterGames();
+        break;
+    case State::NoGames:
+        break;
+    }
+}
+
+int main()
+{
+    // The clock is fixed (see NG_CLOCKFREQ_KHZ): with the two limits equal
+    // there is nothing to choose; initAll() reconciles the setting with
+    // FlashParams.
+    Frens::setOverclockLimits(NG_CLOCKFREQ_KHZ, NG_CLOCKFREQ_KHZ, NG_VOLTAGE, NG_VOLTAGE);
+    Frens::setClocksAndStartStdio(NG_CLOCKFREQ_KHZ, NG_VOLTAGE);
+
+    printf("==========================================================================================\n");
+    printf("picoNeoGeo %s\n", SWVERSION);
+    printf("Build date: %s %s\n", __DATE__, __TIME__);
+    printf("HW_CONFIG=%d  HSTX=%d  CPU freq: %lu kHz\n", HW_CONFIG, HSTX, (unsigned long)(clock_get_hz(clk_sys) / 1000));
+    printf("==========================================================================================\n");
+
+#if NG_FRAME_STATS
+    statsStartCounter();
+#endif
+    FrensSettings::initSettings(FrensSettings::ARCADE);
+    ng_init();
+
+    // No ROM is ever selected through the browser; the games are found below.
+    char dummyRom[FF_MAX_LFN];
+    dummyRom[0] = 0;
+    clearRestartMark();
+    sdOk = Frens::initAll(dummyRom, NG_CLOCKFREQ_KHZ, 0, 0, AUDIOBUFFERSIZE, false, true);
+
+    if (sdOk)
+    {
+        // loadsettings() inside initAll resets every setting when
+        // settings.currentDir does not exist. There is no ROM browser to
+        // create it, so make it (FR_EXIST later on is fine) and load again.
+        f_mkdir("/roms");
+        f_mkdir(ARCADEROOT);
+        f_mkdir(ROMROOT);
+        FrensSettings::loadsettings();
+    }
+    // All arcade games share /settings_ARC.dat and with it currentDir. Keep it
+    // at /roms/arcade, which every arcade game creates.
+    strcpy(settings.currentDir, ARCADEROOT);
+    g_settings_visibility = g_settings_visibility_tm;
+    g_available_screen_modes = g_available_screen_modes_ct;
+    if (!g_available_screen_modes[static_cast<int>(settings.screenMode)])
+        settings.screenMode = ScreenMode::NOSCANLINE_1_1;
+    Frens::applyScreenMode(settings.screenMode);
+    // Apply the saved DAC volume now; otherwise it only takes effect after the
+    // settings menu has been opened and closed. No-op without a TLV320.
+    EXT_AUDIO_SETVOLUME(settings.fruitjamVolumeLevel);
+
+#if WII_PIN_SDA >= 0 and WII_PIN_SCL >= 0
+    // after initAll(), so after the DAC: see wiipadPoll()
+    if (!wiipad_is_connected())
+        wiipad_begin();
+#endif
+
+    video_output_set_background_task(soundTask);
+    soundOnCore1 = true;
+    printf("Sound on core1\n");
+
+    ng_set_framebuffer(fbLine(PIC_Y), SCREENWIDTH);
+    ng_set_row_hook(rowHook);
+    drawOnCore1Start();
+    printf("Drawing on core1\n");
+    // the video RAM the drawing never reads, in PSRAM (without PSRAM no game
+    // starts, see drawNoGamesScreen())
+    ng_set_vram_cold((uint16_t *)psramAlloc(NG_VRAM_COLD * sizeof(uint16_t)));
+    {
+        uint16_t *const pal = (uint16_t *)psramAlloc(NG_PALETTE_WORDS * sizeof(uint16_t));
+        ng_set_palette_ram(pal);
+#if NG_DIAG_BLACK
+        diagPal = pal;
+        outRing = (char *)psramAlloc(OUT_RING); // now: a game may take the rest of PSRAM
+#endif
+    }
+    core1Log = (uint32_t(*)[SLOT_LOG_MAX])psramAlloc(sizeof(uint32_t) * SOUND_SLOTS * SLOT_LOG_MAX);
+#if NG_PC_PROFILE
+    pcpStart();
+#endif
+
+    printf("PSRAM: %s; SRAM heap free %lu KB\n", Frens::isPsramEnabled() ? "yes" : "no: the games cannot run",
+           (unsigned long)(sramHeapFree() / 1024));
+    if (sdOk && Frens::isPsramEnabled())
+    {
+        biosOk = loadBios();
+        scanGames();
+    }
+    openFlashPart();
+    // started again after copying a game's data into flash: that game at once
+    const int restartGame = takeRestartStart();
+    if (restartGame >= 0 && biosOk)
+        startGame(restartGame);
+    else
+        enterGames();
+
+    lastFrameUs = Frens::time_us();
+    while (true)
+        processPerFrame();
+}

@@ -1,0 +1,900 @@
+/*
+ * Host harness for the Neo-Geo core: loads a Darksoft folder, runs it,
+ * dumps frames as PPM and the sound as WAV, and reports what the machine
+ * did.
+ *
+ *   ./hosttest/ng_host <set-dir> <frames> [options]
+ *
+ * <set-dir> is a Darksoft folder (prom, crom0, srom, m1rom, vroma0,
+ * vromb0 if the set has it). The BIOS is UniBIOS: --bios FILE (the .rom, or
+ * a .zip holding uni-bios.rom), by default uni-bios-40.zip or uni-bios.rom
+ * beside the folder.
+ *
+ * Options:
+ *   --out DIR      where frames go (default hosttest/out)
+ *   --dump N       every Nth frame as DIR/frame_NNNNN.ppm (320x224)
+ *   --wav FILE     the sound, stereo 16-bit at the output rate
+ *   --synth fm|ymfm  the synthesis: ng_synth.c (MAME 0.229's fm.cpp, the
+ *                  board's; default) or ymfm (today's MAME, the reference,
+ *                  at the FM rate 55,556 Hz)
+ *   --rate R       ng_synth.c's output rate (default 44100)
+ *   --ymlog F G    print the YM2610 register writes of frames F..G
+ *   --mask M       the parts that sound (hex: 1 FM, 2 SSG, 4 ADPCM-A,
+ *                  8 ADPCM-B; default f)
+ *   --hash FILE    per frame, a CRC32 of the 68000's RAM, the video RAM, the
+ *                  palette, the Z80's RAM and the picture (comparing two
+ *                  builds of the core)
+ *   --start F      press start (player 1) at frame F, for 6 frames
+ *   --keys F:MASK  hold inputs MASK (NG_IN_*, hex) from frame F for 6 frames
+ *   --hold MASK F G  hold inputs MASK (hex) from frame F to frame G (up to 8)
+ *   --play F       from frame F: moves and buttons in a fixed pattern
+ *   --reset F      press the reset button at frame F
+ *   --stats        a line per second with what the machine did
+ *   --trace FILE   per frame, the sprite tiles drawn (binary: frame, count,
+ *                  tiles, all uint32), for the paging study
+ *   --profile FILE the 68000's instructions per 4 KB page and per handler
+ *   --pcs F        print the CPUs' PCs at the end of frames F..F+59
+ *   --no-sound     no synthesis (the core still runs the Z80 and the flags)
+ *   --video FILE   every frame as raw RGB24 (320x224), for
+ *                  ffmpeg -f rawvideo -pix_fmt rgb24 -s 320x224 -r 59.185 -i FILE
+ *   --dumpram F    write the 68000's RAM (big-endian, as the 68000 sees it)
+ *                  at the end of frame F as DIR/ram_F.bin
+ *
+ * The summary at the end gives the host time per frame of the core and of
+ * the synthesis (build with OPT=-O2 for timings).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include "miniz.h"
+#include "ng.h"
+#include "ng_internal.h" /* --hash */
+#include "ng_synth.h"
+#include "ng_vcache.h"
+#include "ng_ymfm.h"
+
+#include "ng_m68k_dispatch.h"
+#include "ng_m68k_names.h"
+
+#define MAX_HOLDS 8
+
+/* --- Files -------------------------------------------------------------------- */
+
+static uint8_t *read_file(const char *path, uint32_t *size)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *buf = (uint8_t *)malloc(n > 0 ? (size_t)n : 1);
+    if (n > 0 && fread(buf, 1, (size_t)n, f) != (size_t)n)
+    {
+        fclose(f);
+        free(buf);
+        return NULL;
+    }
+    fclose(f);
+    *size = (uint32_t)n;
+    return buf;
+}
+
+static uint8_t *read_in(const char *dir, const char *name, uint32_t *size)
+{
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    return read_file(path, size);
+}
+
+static uint8_t *read_bios(const char *path)
+{
+    uint32_t size = 0;
+    uint8_t *data = NULL;
+    const size_t len = strlen(path);
+    if (len > 4 && strcmp(path + len - 4, ".zip") == 0)
+    {
+        mz_zip_archive zip;
+        memset(&zip, 0, sizeof(zip));
+        if (!mz_zip_reader_init_file(&zip, path, 0))
+            return NULL;
+        size_t n = 0;
+        data = (uint8_t *)mz_zip_reader_extract_file_to_heap(&zip, "uni-bios.rom", &n, 0);
+        mz_zip_reader_end(&zip);
+        size = (uint32_t)n;
+    }
+    else
+        data = read_file(path, &size);
+    if (!data || size != 0x20000)
+        return NULL;
+    /* the file is in little-endian words already, as MAME's BIOS files are */
+    return data;
+}
+
+/* --- Output ---------------------------------------------------------------------- */
+
+static uint16_t fb[NG_W * NG_H];
+
+static void dump_ppm(const char *dir, int frame)
+{
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/frame_%05d.ppm", dir, frame);
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return;
+    fprintf(f, "P6\n%d %d\n255\n", NG_W, NG_H);
+    for (int i = 0; i < NG_W * NG_H; i++)
+    {
+        const uint16_t p = fb[i];
+        const uint8_t rgb[3] = {(uint8_t)(((p >> 10) & 31) * 255 / 31), (uint8_t)(((p >> 5) & 31) * 255 / 31),
+                                (uint8_t)((p & 31) * 255 / 31)};
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
+
+static void put16(FILE *f, uint16_t v)
+{
+    fputc(v & 0xff, f);
+    fputc(v >> 8, f);
+}
+
+static void put32(FILE *f, uint32_t v)
+{
+    put16(f, (uint16_t)(v & 0xffff));
+    put16(f, (uint16_t)(v >> 16));
+}
+
+static void wav_header(FILE *f, uint32_t samples, uint32_t rate)
+{
+    fwrite("RIFF", 1, 4, f);
+    put32(f, 36 + samples * 4);
+    fwrite("WAVEfmt ", 1, 8, f);
+    put32(f, 16);
+    put16(f, 1);
+    put16(f, 2);
+    put32(f, rate);
+    put32(f, rate * 4);
+    put16(f, 4);
+    put16(f, 16);
+    fwrite("data", 1, 4, f);
+    put32(f, samples * 4);
+}
+
+/* --- Profile --------------------------------------------------------------------------- */
+
+static int profiling;
+static uint32_t page_count[4096]; /* 4 KB pages of the 16 MB space */
+static uint32_t handler_count[NG_M68K_NHANDLERS];
+static uint32_t pc_count[0x400000 / 2]; /* 0x000000-0x2fffff and the BIOS (folded to 0x300000) */
+
+void ng_m68k_profile_hook(unsigned int pc)
+{
+    if (!profiling)
+        return;
+    page_count[(pc >> 12) & 0xfff]++;
+    const unsigned a = pc & 0xffffff;
+    if (a < 0x300000)
+        pc_count[a >> 1]++;
+    else if (a >= 0xc00000 && a < 0xc20000)
+        pc_count[(0x300000 + (a & 0x1ffff)) >> 1]++;
+    handler_count[ng_m68k_index[ng_m68k_fetch16(pc)]]++;
+}
+
+static const uint32_t *sort_counts;
+static int cmp_desc(const void *a, const void *b)
+{
+    const uint32_t x = sort_counts[*(const int *)a], y = sort_counts[*(const int *)b];
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+static void write_profile(const char *base)
+{
+    char path[4096];
+    static int idx[NG_M68K_NHANDLERS > 4096 ? NG_M68K_NHANDLERS : 4096];
+    uint64_t total = 0;
+    for (int i = 0; i < 4096; i++)
+        total += page_count[i];
+    snprintf(path, sizeof(path), "%s.pages", base);
+    FILE *f = fopen(path, "w");
+    if (f)
+    {
+        for (int i = 0; i < 4096; i++)
+            idx[i] = i;
+        sort_counts = page_count;
+        qsort(idx, 4096, sizeof(int), cmp_desc);
+        for (int i = 0; i < 4096 && page_count[idx[i]]; i++)
+            fprintf(f, "%06x %10u %6.2f%%\n", idx[i] << 12, page_count[idx[i]], 100.0 * page_count[idx[i]] / (double)total);
+        fclose(f);
+    }
+    snprintf(path, sizeof(path), "%s.pcs", base);
+    f = fopen(path, "w");
+    if (f)
+    {
+        static int pidx[0x400000 / 2];
+        int n = 0;
+        for (int i = 0; i < 0x400000 / 2; i++)
+            if (pc_count[i])
+                pidx[n++] = i;
+        sort_counts = pc_count;
+        qsort(pidx, (size_t)n, sizeof(int), cmp_desc);
+        for (int i = 0; i < n && i < 400; i++)
+        {
+            const unsigned a = (unsigned)pidx[i] << 1;
+            fprintf(f, "%06x %10u\n", a >= 0x300000 ? 0xc00000 + (a - 0x300000) : a, pc_count[pidx[i]]);
+        }
+        fclose(f);
+    }
+    snprintf(path, sizeof(path), "%s.handlers", base);
+    f = fopen(path, "w");
+    if (f)
+    {
+        for (int i = 0; i < NG_M68K_NHANDLERS; i++)
+            idx[i] = i;
+        sort_counts = handler_count;
+        qsort(idx, NG_M68K_NHANDLERS, sizeof(int), cmp_desc);
+        for (int i = 0; i < NG_M68K_NHANDLERS && handler_count[idx[i]]; i++)
+            fprintf(f, "%s %u\n", ng_m68k_names[idx[i]], handler_count[idx[i]]);
+        fclose(f);
+    }
+}
+
+/* --- Main --------------------------------------------------------------------------------- */
+
+static double now_s(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+static uint32_t frame_hash(void)
+{
+    mz_ulong c = mz_crc32(MZ_CRC32_INIT, (const unsigned char *)ng.ram, sizeof(ng.ram));
+    for (unsigned a = 0, n; a < 0x8800; a += n)
+    {
+        const uint16_t *w = ng_vram_run(a, &n);
+        c = mz_crc32(c, (const unsigned char *)w, n * 2);
+    }
+    c = mz_crc32(c, (const unsigned char *)ng.pal, NG_PALETTE_WORDS * sizeof(uint16_t));
+    c = mz_crc32(c, ng.z80_ram, sizeof(ng.z80_ram));
+    c = mz_crc32(c, (const unsigned char *)fb, sizeof(fb));
+    return (uint32_t)c;
+}
+
+/* --paced: the board's drawing in step with the display, without waiting;
+ * checks that each frame calls the hook for rows 0..NG_H-1 in order */
+static int paced_next = 0, paced_bad = 0;
+static void paced_hook(int row)
+{
+    if (row != paced_next)
+        paced_bad++;
+    paced_next = row + 1 == NG_H ? 0 : row + 1;
+}
+
+/* --async-draw: the rows handed over as to the board's core1, and drawn
+ * only when the core waits for them (before a change, at the frame's end):
+ * the pictures must be the same as drawn inline */
+static int async_waits = 0, async_hist[17];
+static void async_wait(void)
+{
+    async_waits++;
+    {
+        /* where: the line (vpos) handed over last */
+        const int k = ng_video_next_k() - 1; /* the last handed over */
+        const int v = ng_vpos_of(k % NG_LINES);
+        async_hist[v / 16 < 17 ? v / 16 : 16]++;
+    }
+    while (ng_video_pending() > 0)
+        ng_video_work(NULL);
+}
+
+/* --tick N: as the board's other core, some of the work handed over done
+ * as it is handed over (0 .. N-1 pieces, pseudo-random) */
+static int tick_max = 0;
+static uint32_t tick_seed = 1;
+static void tick_draw(void)
+{
+    tick_seed = tick_seed * 1103515245u + 12345u;
+    for (int i = (int)((tick_seed >> 16) % (uint32_t)tick_max); i > 0; i--)
+        ng_video_work(NULL);
+}
+
+static void usage(void)
+{
+    fprintf(stderr, "usage: ng_host <set-dir> <frames> [--out DIR] [--dump N] [--wav FILE] [--hash FILE]\n"
+                    "       [--start F] [--keys F:MASK] [--hold MASK F G] [--play F] [--reset F] [--stats]\n"
+                    "       [--trace FILE] [--profile FILE] [--pcs F] [--no-sound] [--dumpram F] [--video FILE] [--bios FILE]\n"
+                    "       [--synth fm|ymfm] [--rate R] [--mask M] [--paced] [--async-draw] [--fetch] [--board-audio]\n"
+                    "       [--vstream CACHE_KB,KB_A_FRAME]\n");
+    exit(2);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 3)
+        usage();
+    const char *dir = argv[1];
+    const int frames = atoi(argv[2]);
+    const char *outdir = "hosttest/out", *wav_path = NULL, *hash_path = NULL, *trace_path = NULL;
+    const char *state_hash_path = NULL;
+    const char *profile_path = NULL, *bios_path = NULL;
+    int async_draw = 0, fetch = 0;
+    uint32_t vs_cache_kb = 0, vs_kb_frame = 0; /* the samples streamed (--vstream) */
+    uint32_t c_split = 0, va_limit = 0; /* as a board that cannot hold them all */
+    int z80_hot = 32; /* the Z80's hot pages, as the board */
+    int dumpram_at = -1, use_ymfm = 0, ymlog_from = -1, ymlog_to = -1, paced = 0, board_audio = 0, draw_every = 0;
+    uint32_t rate = 44100;
+    unsigned mask = NG_SYNTH_ALL;
+    const char *video_path = NULL;
+    int dump_every = 0, start_at = -1, play_from = -1, reset_at = -1, stats = 0, pcs_from = -1, sound = 1;
+    int nkeys = 0, key_frame[64];
+    uint32_t key_mask[64];
+    int nholds = 0, hold_from[MAX_HOLDS], hold_to[MAX_HOLDS];
+    uint32_t hold_mask[MAX_HOLDS];
+    for (int i = 3; i < argc; i++)
+    {
+        const char *a = argv[i];
+        const int more = i + 1 < argc;
+        if (!strcmp(a, "--out") && more)
+            outdir = argv[++i];
+        else if (!strcmp(a, "--dump") && more)
+            dump_every = atoi(argv[++i]);
+        else if (!strcmp(a, "--wav") && more)
+            wav_path = argv[++i];
+        else if (!strcmp(a, "--hash") && more)
+            hash_path = argv[++i];
+        else if (!strcmp(a, "--state-hash") && more)
+            state_hash_path = argv[++i]; /* ng_state_crc() per frame, as a board prints it */
+        else if (!strcmp(a, "--start") && more)
+            start_at = atoi(argv[++i]);
+        else if (!strcmp(a, "--keys") && more && nkeys < 64)
+        {
+            const char *s = argv[++i];
+            key_frame[nkeys] = atoi(s);
+            const char *c = strchr(s, ':');
+            key_mask[nkeys++] = c ? (uint32_t)strtoul(c + 1, NULL, 16) : 0;
+        }
+        else if (!strcmp(a, "--hold") && i + 3 < argc && nholds < MAX_HOLDS)
+        {
+            hold_mask[nholds] = (uint32_t)strtoul(argv[++i], NULL, 16);
+            hold_from[nholds] = atoi(argv[++i]);
+            hold_to[nholds++] = atoi(argv[++i]);
+        }
+        else if (!strcmp(a, "--play") && more)
+            play_from = atoi(argv[++i]);
+        else if (!strcmp(a, "--reset") && more)
+            reset_at = atoi(argv[++i]);
+        else if (!strcmp(a, "--stats"))
+            stats = 1;
+        else if (!strcmp(a, "--trace") && more)
+            trace_path = argv[++i];
+        else if (!strcmp(a, "--profile") && more)
+            profile_path = argv[++i];
+        else if (!strcmp(a, "--pcs") && more)
+            pcs_from = atoi(argv[++i]);
+        else if (!strcmp(a, "--ymlog") && i + 2 < argc)
+        {
+            ymlog_from = atoi(argv[++i]);
+            ymlog_to = atoi(argv[++i]);
+        }
+        else if (!strcmp(a, "--synth") && more)
+            use_ymfm = !strcmp(argv[++i], "ymfm");
+        else if (!strcmp(a, "--rate") && more)
+            rate = (uint32_t)atoi(argv[++i]);
+        else if (!strcmp(a, "--mask") && more)
+            mask = (unsigned)strtoul(argv[++i], NULL, 16);
+        else if (!strcmp(a, "--video") && more)
+            video_path = argv[++i];
+        else if (!strcmp(a, "--dumpram") && more)
+            dumpram_at = atoi(argv[++i]);
+        else if (!strcmp(a, "--no-sound"))
+            sound = 0;
+        else if (!strcmp(a, "--paced"))
+            paced = 1;
+        else if (!strcmp(a, "--async-draw"))
+            async_draw = 1;
+        else if (!strcmp(a, "--tick") && more)
+            tick_max = atoi(argv[++i]); /* with --async-draw */
+        else if (!strcmp(a, "--fetch"))
+            fetch = 1; /* the sprites' rows fetched ahead, as the board */
+        else if (!strcmp(a, "--c-split") && more)
+            c_split = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (!strcmp(a, "--z80-hot") && more)
+            z80_hot = atoi(argv[++i]); /* the Z80's hot pages (slots), as the board: 0 none */
+        else if (!strcmp(a, "--vstream") && more)
+        {
+            /* the samples through a cache of CACHE_KB, KB_A_FRAME read into
+             * it a frame, the sound made a frame after the machine (as the
+             * board when they do not fit) */
+            if (sscanf(argv[++i], "%u,%u", &vs_cache_kb, &vs_kb_frame) != 2)
+                usage();
+        }
+        else if (!strcmp(a, "--va-limit") && more)
+            va_limit = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (!strcmp(a, "--draw-every") && more)
+            draw_every = atoi(argv[++i]); /* as a board behind: only every Nth frame drawn */
+        else if (!strcmp(a, "--board-audio"))
+            board_audio = 1; /* the board's: 735 samples a frame at 44.1 kHz */
+        else if (!strcmp(a, "--bios") && more)
+            bios_path = argv[++i];
+        else
+            usage();
+    }
+
+    /* the data */
+    ng_rom_t rom;
+    memset(&rom, 0, sizeof(rom));
+    char path[4096];
+    uint8_t *bios = NULL;
+    if (bios_path)
+        bios = read_bios(bios_path);
+    else
+    {
+        snprintf(path, sizeof(path), "%s/../uni-bios-40.zip", dir);
+        bios = read_bios(path);
+        if (!bios)
+        {
+            snprintf(path, sizeof(path), "%s/../uni-bios.rom", dir);
+            bios = read_bios(path);
+        }
+    }
+    if (!bios)
+    {
+        fprintf(stderr, "no UniBIOS (uni-bios.rom, 128 KB) found\n");
+        return 1;
+    }
+    rom.bios = (const uint16_t *)bios;
+    rom.p = (const uint16_t *)read_in(dir, "prom", &rom.p_size);
+    rom.c = read_in(dir, "crom0", &rom.c_size);
+    if (rom.c)
+        ng_c_pack((uint8_t *)rom.c, rom.c_size);
+    rom.s = read_in(dir, "srom", &rom.s_size);
+    if (rom.s)
+        ng_s_pack((uint8_t *)rom.s, rom.s_size);
+    rom.m1 = read_in(dir, "m1rom", &rom.m1_size);
+    rom.va = read_in(dir, "vroma0", &rom.va_size);
+    rom.vb = read_in(dir, "vromb0", &rom.vb_size);
+    if (!rom.p || !rom.c || !rom.s || !rom.m1 || !rom.va)
+    {
+        fprintf(stderr, "%s: not a Darksoft folder (prom, crom0, srom, m1rom, vroma0)\n", dir);
+        return 1;
+    }
+    if (c_split && c_split < rom.c_size)
+    {
+        /* the graphics in two parts, the second elsewhere */
+        uint8_t *hi = (uint8_t *)malloc(rom.c_size - c_split);
+        memcpy(hi, rom.c + c_split, rom.c_size - c_split);
+        memset((uint8_t *)rom.c + c_split, 0xa5, rom.c_size - c_split); /* not read */
+        rom.c_hi = hi;
+        rom.c_split = c_split;
+        printf("graphics: %u KB, then %u KB elsewhere\n", c_split >> 10, (rom.c_size - c_split) >> 10);
+    }
+    if (va_limit && va_limit < rom.va_size)
+    {
+        printf("samples A: %u KB of %u KB\n", va_limit >> 10, rom.va_size >> 10);
+        rom.va_size = va_limit;
+    }
+    printf("%s: P %u KB, C %u KB, S %u KB, M1 %u KB, V-A %u KB, V-B %u KB\n", dir, rom.p_size >> 10, rom.c_size >> 10,
+           rom.s_size >> 10, rom.m1_size >> 10, rom.va_size >> 10, rom.vb ? rom.vb_size >> 10 : 0);
+
+    ng_init();
+    ng_set_framebuffer(fb, NG_W);
+    if (paced)
+        ng_set_row_hook(paced_hook);
+    if (async_draw)
+        ng_set_draw_async(async_wait);
+    if (async_draw && tick_max > 0)
+        ng_set_draw_tick(tick_draw);
+    static uint16_t vram_cold[NG_VRAM_COLD];
+    ng_set_vram_cold(vram_cold);
+    static uint16_t palette_ram[NG_PALETTE_WORDS];
+    ng_set_palette_ram(palette_ram);
+    if (!ng_start(&rom))
+    {
+        fprintf(stderr, "the data does not make a cartridge\n");
+        return 1;
+    }
+    if (fetch && !ng_set_sprite_fetch(malloc(ng_sprite_fetch_bytes()), ng_sprite_fetch_bytes()))
+    {
+        fprintf(stderr, "the sprite fetch could not be set\n");
+        return 1;
+    }
+    if (z80_hot > 0)
+        ng_set_z80_hot(malloc(ng_z80_hot_bytes(z80_hot)), z80_hot);
+    if (use_ymfm)
+        vs_cache_kb = 0;
+    if (use_ymfm)
+    {
+        ng_ymfm_start(rom.va, rom.va_size, rom.vb, rom.vb_size, mask);
+        rate = NG_FM_RATE;
+    }
+    else if (vs_cache_kb)
+    {
+        /* the cache, its first blocks (A's, then B's) loaded */
+        const uint32_t vb_own = rom.vb && rom.vb != rom.va ? rom.vb_size : 0;
+        const uint32_t va_bl = rom.va_size >> NG_VBLK_SHIFT, blocks = va_bl + (vb_own >> NG_VBLK_SHIFT);
+        const uint32_t slots = vs_cache_kb * 1024 / NG_VBLK;
+        uint8_t *mem = (uint8_t *)malloc((size_t)slots * NG_VBLK);
+        uint32_t pre = 0;
+        for (; pre < slots && pre < blocks; pre++)
+            memcpy(mem + (size_t)pre * NG_VBLK,
+                   pre < va_bl ? rom.va + (size_t)pre * NG_VBLK : rom.vb + (size_t)(pre - va_bl) * NG_VBLK, NG_VBLK);
+        ng_vcache_init(rom.va_size, vb_own, mem, slots, pre,
+                       malloc(ng_vcache_table_bytes(rom.va_size, vb_own, slots)));
+        ng_synth_start(NULL, rom.va_size, NULL, vb_own, rate);
+        ng_synth_mask(mask);
+        printf("samples streamed: %u KB cache over %u KB, %u KB a frame\n", vs_cache_kb, blocks * 4, vs_kb_frame);
+    }
+    else
+    {
+        ng_synth_start(rom.va, rom.va_size, rom.vb, rom.vb_size, rate);
+        ng_synth_mask(mask);
+    }
+    /* --vstream: the last frame's log, played a frame late */
+    static uint32_t vs_entries[2][4096];
+    ng_ym_log_t vs_prev = {NULL, 0, 0};
+    int vs_cur = 0;
+    if (trace_path)
+        ng_trace_tiles(1);
+    FILE *trace = trace_path ? fopen(trace_path, "wb") : NULL;
+    FILE *hash = hash_path ? fopen(hash_path, "w") : NULL;
+    FILE *state_hash = state_hash_path ? fopen(state_hash_path, "w") : NULL;
+    FILE *wav = wav_path ? fopen(wav_path, "wb") : NULL;
+    FILE *video = video_path ? fopen(video_path, "wb") : NULL;
+    if (wav)
+        wav_header(wav, 0, rate);
+    if (dump_every)
+        mkdir(outdir, 0755);
+    profiling = profile_path != NULL;
+
+    static int16_t audio[2 * 2048];
+    uint32_t wav_samples = 0;
+    uint64_t tiles_sum = 0, pages4_sum = 0, pages32_sum = 0;
+    uint32_t tiles_max = 0, pages4_max = 0, pages32_max = 0;
+    uint32_t mid_last_v = 0, mid_last_p = 0, mid_max = 0, mid_max_play = 0, mid_hist[65] = {0};
+    double t_core = 0, t_synth = 0;
+    uint64_t synth_samples = 0;
+    ng_stats_t last = *ng_stats();
+    for (int f = 0; f < frames; f++)
+    {
+        uint32_t in = 0;
+        if (start_at >= 0 && f >= start_at && f < start_at + 6)
+            in |= NG_IN_START1;
+        for (int k = 0; k < nkeys; k++)
+            if (f >= key_frame[k] && f < key_frame[k] + 6)
+                in |= key_mask[k];
+        for (int k = 0; k < nholds; k++)
+            if (f >= hold_from[k] && f <= hold_to[k])
+                in |= hold_mask[k];
+        if (play_from >= 0 && f >= play_from)
+        {
+            const int p = f - play_from;
+            in |= ((p / 90) & 1) ? NG_IN_RIGHT : NG_IN_LEFT;
+            if ((p % 240) < 30)
+                in |= NG_IN_UP;
+            if ((p % 12) < 3)
+                in |= NG_IN_A;
+            if ((p % 50) < 4)
+                in |= NG_IN_B;
+            if ((p % 400) < 4)
+                in |= NG_IN_C;
+        }
+        if (f == reset_at)
+            ng_reset();
+        if (draw_every > 1)
+            ng_set_draw(f % draw_every == 0);
+        const double t0 = now_s();
+        ng_run_frame(in);
+#ifdef NG_DRAWSTATS
+        {
+            extern uint64_t ng_ds[8];
+            static uint64_t last[8];
+            if (f % 60 == 59)
+            {
+                printf("ds %5d", f);
+                for (int i = 0; i < 8; i++)
+                {
+                    printf(" %7.0f", (double)(ng_ds[i] - last[i]) / 60.0);
+                    last[i] = ng_ds[i];
+                }
+                printf("\n");
+            }
+        }
+#endif
+        const double t1 = now_s();
+        t_core += t1 - t0;
+        ng_ym_log_t log = ng_ym_take_log();
+        if (f >= ymlog_from && f <= ymlog_to)
+            for (int k = 0; k < log.n; k++)
+                printf("ym %d.%03u %03x %02x\n", f, NG_YM_SAMPLE(log.entry[k]), NG_YM_REG(log.entry[k]),
+                       NG_YM_DATA(log.entry[k]));
+        if (sound)
+        {
+            const ng_ym_log_t *play = &log;
+            if (vs_cache_kb)
+            {
+                /* this frame's log looked at; the last one played */
+                ng_vcache_scan(&log);
+                const int cnt = log.n < 4096 ? log.n : 4096;
+                memcpy(vs_entries[vs_cur], log.entry, sizeof(uint32_t) * (size_t)cnt);
+                const ng_ym_log_t now = {vs_entries[vs_cur], cnt, log.samples};
+                vs_cur ^= 1;
+                static ng_ym_log_t held;
+                held = vs_prev;
+                play = held.entry ? &held : NULL;
+                vs_prev = now;
+            }
+            if (play)
+            {
+                const int n = use_ymfm ? ng_ymfm_frame(play, audio)
+                              : board_audio ? (ng_synth_frame_n(play, audio, 735), 735)
+                                            : ng_synth_frame(play, audio);
+                t_synth += now_s() - t1;
+                synth_samples += (uint64_t)n;
+                if (wav)
+                {
+                    fwrite(audio, 4, (size_t)n, wav);
+                    wav_samples += (uint32_t)n;
+                }
+            }
+            if (vs_cache_kb)
+            {
+                /* what the card gives in a frame */
+                const uint32_t va_bl = ng_vcache_va_blocks();
+                for (uint32_t k = 0; k < vs_kb_frame / 4; k++)
+                {
+                    uint32_t g;
+                    uint8_t *dst;
+                    if (!ng_vcache_take(&g, &dst))
+                        break;
+                    int region;
+                    uint32_t b;
+                    ng_vcache_where(g, va_bl, &region, &b);
+                    memcpy(dst, (region ? rom.vb : rom.va) + (size_t)b * NG_VBLK, NG_VBLK);
+                    ng_vcache_filled(g);
+                }
+            }
+        }
+        if (dump_every && f % dump_every == 0)
+            dump_ppm(outdir, f);
+        if (video)
+        {
+            static uint8_t rgb[NG_W * NG_H * 3];
+            for (int i = 0; i < NG_W * NG_H; i++)
+            {
+                const uint16_t p = fb[i];
+                rgb[3 * i] = (uint8_t)(((p >> 10) & 31) * 255 / 31);
+                rgb[3 * i + 1] = (uint8_t)(((p >> 5) & 31) * 255 / 31);
+                rgb[3 * i + 2] = (uint8_t)((p & 31) * 255 / 31);
+            }
+            fwrite(rgb, 1, sizeof(rgb), video);
+        }
+        if (hash)
+            fprintf(hash, "%d %08x\n", f, frame_hash());
+        if (state_hash)
+            fprintf(state_hash, "%d %08x\n", f, ng_state_crc());
+        if (f == dumpram_at)
+        {
+            snprintf(path, sizeof(path), "%s/ram_%d.bin", outdir, f);
+            mkdir(outdir, 0755);
+            FILE *r = fopen(path, "wb");
+            if (r)
+            {
+                for (int k = 0; k < 0x8000; k++)
+                {
+                    fputc(ng.ram[k] >> 8, r);
+                    fputc(ng.ram[k] & 0xff, r);
+                }
+                fclose(r);
+            }
+            /* and the video RAM in address order, little-endian words */
+            snprintf(path, sizeof(path), "%s/vram_%d.bin", outdir, f);
+            if ((r = fopen(path, "wb")))
+            {
+                for (unsigned a = 0, n; a < 0x8800; a += n)
+                {
+                    const uint16_t *w = ng_vram_run(a, &n);
+                    fwrite(w, 2, n, r);
+                }
+                fclose(r);
+            }
+        }
+        if (trace)
+        {
+            int n;
+            const uint32_t *tiles = ng_frame_tiles(&n);
+            const uint32_t hdr[2] = {(uint32_t)f, (uint32_t)n};
+            tiles_sum += (uint32_t)n;
+            if ((uint32_t)n > tiles_max)
+                tiles_max = (uint32_t)n;
+            /* distinct pages of the graphics (128 bytes a tile): 4 KB and 32 KB */
+            static uint32_t seen4[1 << 15], seen32[1 << 12], stamp;
+            stamp++;
+            uint32_t p4 = 0, p32 = 0;
+            for (int k = 0; k < n; k++)
+            {
+                const uint32_t t = tiles[k];
+                if (seen4[(t >> 5) & ((1 << 15) - 1)] != stamp)
+                {
+                    seen4[(t >> 5) & ((1 << 15) - 1)] = stamp;
+                    p4++;
+                }
+                if (seen32[(t >> 8) & ((1 << 12) - 1)] != stamp)
+                {
+                    seen32[(t >> 8) & ((1 << 12) - 1)] = stamp;
+                    p32++;
+                }
+            }
+            pages4_sum += p4;
+            pages32_sum += p32;
+            if (p4 > pages4_max)
+                pages4_max = p4;
+            if (p32 > pages32_max)
+                pages32_max = p32;
+            fwrite(hdr, 4, 2, trace);
+            fwrite(tiles, 4, (size_t)n, trace);
+        }
+        {
+            /* the most mid-frame VRAM and palette writes in a frame */
+            const ng_stats_t *s = ng_stats();
+            const uint32_t dv = s->vram_writes_mid - mid_last_v, dp = s->pal_writes_mid - mid_last_p;
+            mid_last_v = s->vram_writes_mid;
+            mid_last_p = s->pal_writes_mid;
+            if (dv + dp > mid_max)
+                mid_max = dv + dp;
+            if (f >= 600 && dv + dp > mid_max_play)
+                mid_max_play = dv + dp;
+            if (f >= 600)
+                mid_hist[dv + dp < 4096 ? (dv + dp) >> 6 : 64]++;
+        }
+        if (pcs_from >= 0 && f >= pcs_from && f < pcs_from + 60)
+            printf("frame %d: 68000 %06x Z80 %04x\n", f, ng_m68k_pc(), ng_z80_pc());
+        if (stats && (f + 1) % 60 == 0)
+        {
+            const ng_stats_t *s = ng_stats();
+            printf("%5d: spins 68k %u z80 %u, irq2 %u, snd cmds %u reads %u, ym writes %u (max/frame %u), "
+                   "mid-frame vram %u pal %u, sprites/line max %u, list restarts %u, vram reads %u addr writes %u, "
+                   "vlog max %u full %u\n",
+                   f + 1, s->m68k_spins - last.m68k_spins, s->z80_spins - last.z80_spins, s->irq2 - last.irq2,
+                   s->sound_cmds - last.sound_cmds, s->sound_reads - last.sound_reads, s->ym_writes - last.ym_writes,
+                   s->ym_log_max, s->vram_writes_mid - last.vram_writes_mid, s->pal_writes_mid - last.pal_writes_mid,
+                   s->sprites_line_max, s->list_restarts - last.list_restarts, s->vram_reads - last.vram_reads,
+                   s->vram_addr_writes - last.vram_addr_writes, s->vlog_max, s->vlog_full - last.vlog_full);
+            last = *s;
+        }
+    }
+    if (sound && vs_cache_kb && vs_prev.entry)
+    {
+        /* the last frame's sound */
+        const int n = board_audio ? (ng_synth_frame_n(&vs_prev, audio, 735), 735) : ng_synth_frame(&vs_prev, audio);
+        if (wav)
+        {
+            fwrite(audio, 4, (size_t)n, wav);
+            wav_samples += (uint32_t)n;
+        }
+    }
+    if (vs_cache_kb)
+    {
+        const ng_vcache_stats_t *v = ng_vcache_stats();
+        printf("vstream: %u blocks asked, %u read, %u dropped, queue max %u; missed %u blocks (%u bytes)\n", v->asked,
+               v->read, v->dropped, v->queue_max, v->miss_runs, v->misses);
+    }
+    if (wav)
+    {
+        fseek(wav, 0, SEEK_SET);
+        wav_header(wav, wav_samples, rate);
+        fclose(wav);
+    }
+    if (hash)
+        fclose(hash);
+    if (state_hash)
+        fclose(state_hash);
+    if (video)
+        fclose(video);
+    if (trace)
+        fclose(trace);
+    if (profile_path)
+        write_profile(profile_path);
+#ifdef NG_Z80_PROFILE
+    {
+        extern uint32_t ng_z80_prof[0x10000];
+        uint64_t total = 0;
+        for (int i = 0; i < 0x10000; i++)
+            total += ng_z80_prof[i];
+        printf("z80 instructions: %llu (%.0f a frame); the most run:\n", (unsigned long long)total, (double)total / frames);
+        {
+            FILE *zf = fopen("z80prof.bin", "wb");
+            if (zf)
+            {
+                fwrite(ng_z80_prof, sizeof(uint32_t), 0x10000, zf);
+                fclose(zf);
+            }
+            extern uint32_t ng_z80_ops[0x10000];
+            zf = fopen("z80ops.bin", "wb");
+            if (zf)
+            {
+                fwrite(ng_z80_ops, sizeof(uint32_t), 0x10000, zf);
+                fclose(zf);
+            }
+        }
+        for (int k = 0; k < 40; k++)
+        {
+            int best = 0;
+            for (int i = 1; i < 0x10000; i++)
+                if (ng_z80_prof[i] > ng_z80_prof[best])
+                    best = i;
+            if (!ng_z80_prof[best])
+                break;
+            printf("  %04x %10u %5.1f%%\n", best, ng_z80_prof[best], 100.0 * ng_z80_prof[best] / (double)total);
+            ng_z80_prof[best] = 0;
+        }
+    }
+#endif
+    {
+        const ng_stats_t *s = ng_stats();
+        uint64_t lines = 0, acc = 0;
+        for (int i = 0; i <= 96; i++)
+            lines += s->line_hist[i];
+        int p50 = -1, p99 = -1;
+        for (int i = 0; i <= 96; i++)
+        {
+            acc += s->line_hist[i];
+            if (p50 < 0 && acc * 100 >= lines * 50)
+                p50 = i;
+            if (p99 < 0 && acc * 100 >= lines * 99)
+                p99 = i;
+        }
+        printf("sprites per line: p50 %d, p99 %d, max %u (%.2f%% of lines at 96); irq2 %u, mid-frame VRAM writes %u, "
+               "REG_SOUND reads %u, YM writes/frame max %u, mid-frame VRAM+palette writes/frame max %u\n",
+               p50, p99, s->sprites_line_max, lines ? 100.0 * s->line_hist[96] / (double)lines : 0.0, s->irq2,
+               s->vram_writes_mid, s->sound_reads, s->ym_log_max, mid_max);
+        {
+            uint32_t tot = 0, acc = 0;
+            int p99 = 0;
+            for (int i = 0; i <= 64; i++)
+                tot += mid_hist[i];
+            for (int i = 0; i <= 64; i++)
+            {
+                acc += mid_hist[i];
+                if (acc * 100ull >= tot * 99ull)
+                {
+                    p99 = (i + 1) * 64;
+                    break;
+                }
+            }
+            printf("mid-frame writes/frame from frame 600: max %u, p99 < %d\n", mid_max_play, p99);
+            printf("palette bank changes %u, shadow changes %u, cold video RAM accesses %u\n", s->palbank_changes,
+                   s->shadow_changes, s->vram_cold);
+        }
+        if (trace)
+        {
+            printf("sprite tiles per frame: mean %.0f, max %u (%.0f KB, %u KB)\n", (double)tiles_sum / frames,
+                   tiles_max, tiles_sum / (double)frames * 128 / 1024, tiles_max * 128 / 1024);
+            printf("graphics pages per frame: 4 KB mean %.0f max %u (%.0f KB, %u KB); 32 KB mean %.1f max %u "
+                   "(%.0f KB, %u KB)\n",
+                   (double)pages4_sum / frames, pages4_max, pages4_sum * 4.0 / frames, pages4_max * 4,
+                   (double)pages32_sum / frames, pages32_max, pages32_sum * 32.0 / frames, pages32_max * 32);
+        }
+    }
+    if (paced)
+        printf("paced: %d rows out of order\n", paced_bad);
+    if (async_draw)
+        printf("async: %d waits for rows (frame ends included), %.1f a frame\n", async_waits,
+               (double)async_waits / frames);
+    if (async_draw)
+    {
+        printf("async waits by line:");
+        for (int i = 0; i < 17; i++)
+            printf(" %d-%d:%.1f", i * 16, i * 16 + 15, (double)async_hist[i] / frames);
+        printf("\n");
+    }
+    printf("%d frames: core %.3f ms/frame", frames, 1000.0 * t_core / (frames ? frames : 1));
+    if (sound && synth_samples)
+        printf(", synthesis %.3f ms/frame (%.3f us/sample)", 1000.0 * t_synth / frames, 1e6 * t_synth / (double)synth_samples);
+    printf("\n");
+    return 0;
+}

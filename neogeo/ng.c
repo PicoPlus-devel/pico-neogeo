@@ -1,0 +1,894 @@
+/*
+ * The Neo-Geo AES: the 68000's memory map and I/O, the interrupts, the Z80
+ * with its banking and the sound latches, and the frame (ng.h).
+ *
+ * The 68000 runs in slices between the frame's events (its vblank
+ * interrupt, the raster timer's reload and expiry, the auto-animation's
+ * tick, the frame's end). The drawing follows it lazily: before a write
+ * that changes the picture, the lines started since the last one are drawn
+ * (ng_video_sync). The Z80 follows it the same way: before the 68000 writes
+ * a sound command or reads the Z80's reply, the Z80 catches up to the
+ * 68000's time (sound_sync), and at the frame's end. So both see each
+ * other's writes in order, to the instruction, as MAME's perfect quantum
+ * after a sound command makes them.
+ *
+ * The memory map and the I/O are MAME's aes_state (neogeo.cpp).
+ */
+#include "ng_internal.h"
+#include "miniz.h" /* ng_state_crc */
+
+#include "musashi/m68k.h"
+
+ng_t ng;
+uint32_t ng_prof[4];
+ng_page_t ng_rd[256];
+ng_wpage_t ng_wr[256];
+const uint16_t *ng_fetch_page[NG_FETCH_PAGES];
+
+/* --- The 68000's pages ------------------------------------------------------ */
+
+/* the program's word at byte offset off, mirrored to its size */
+static const uint16_t *p_at(uint32_t off, uint32_t size)
+{
+    return &ng.rom.p[(off % size) >> 1];
+}
+
+static uint32_t first_mb(void)
+{
+    return ng.rom.p_size < 0x100000u ? ng.rom.p_size : 0x100000u;
+}
+
+static void map_rd(int pg, const uint16_t *ptr, uint32_t mask, uint32_t lo)
+{
+    ng_rd[pg].ptr = ptr;
+    ng_rd[pg].mask = mask;
+    ng_rd[pg].lo = lo;
+    ng_rd[pg].span = 0x10000u - lo;
+}
+
+/* the program's first MB at 0x000000, the vectors at 0-0x7f the BIOS's
+ * until the game switches them (REG_SWPROM) */
+static void map_vectors(void)
+{
+    ng_rd[0].lo = (ng.latch & NG_LATCH_CART_VECTORS) ? 0 : 0x80;
+    ng_rd[0].span = 0x10000u - ng_rd[0].lo;
+}
+
+static void map_bank(void)
+{
+    for (int i = 0; i < 16; i++)
+    {
+        const uint32_t off = ng.bank_base + ((uint32_t)i << 16);
+        map_rd(0x20 + i, p_at(off, ng.rom.p_size) - 0, 0xffff, 0);
+    }
+    for (int i = 0x200; i < 0x300; i++)
+        ng_fetch_page[i] = p_at(ng.bank_base + ((uint32_t)(i - 0x200) << 12), ng.rom.p_size);
+}
+
+static void map_palette(void)
+{
+    const uint16_t *pal = &ng.pal[(ng.latch & NG_LATCH_PALBANK) ? 0x1000 : 0];
+    for (int pg = 0x40; pg < 0x80; pg++)
+        map_rd(pg, pal, 0x1fff, 0);
+}
+
+static void map_pages(void)
+{
+    memset(ng_rd, 0, sizeof(ng_rd));
+    memset(ng_wr, 0, sizeof(ng_wr));
+    for (int pg = 0; pg < 16; pg++)
+        map_rd(pg, p_at((uint32_t)pg << 16, first_mb()), 0xffff, 0);
+    map_vectors();
+    for (int pg = 0x10; pg < 0x20; pg++)
+    {
+        map_rd(pg, ng.ram, 0xffff, 0);
+        ng_wr[pg].ptr = ng.ram;
+        ng_wr[pg].mask = 0xffff;
+        ng_wr[pg].lo = 0;
+        ng_wr[pg].span = 0x10000;
+    }
+    for (int pg = 0xc0; pg < 0xd0; pg++)
+        map_rd(pg, ng.rom.bios, 0x1ffff, 0);
+    map_palette();
+    for (int i = 0; i < 0x100; i++)
+        ng_fetch_page[i] = p_at((uint32_t)i << 12, first_mb());
+    for (int i = 0x100; i < 0x200; i++)
+        ng_fetch_page[i] = &ng.ram[((i & 0xf) << 12) >> 1];
+    map_bank();
+}
+
+/* --- Interrupts ------------------------------------------------------------- */
+
+static void update_irq(void)
+{
+    m68k_set_irq(ng.irq3 ? 3 : ng.irq2 ? 2 : ng.irq1 ? 1 : 0);
+}
+
+int NG_HOT(ng_m68k_int_ack)(int level)
+{
+    (void)level;
+    return M68K_INT_ACK_AUTOVECTOR;
+}
+
+/* the raster timer: (counter + 1) pixels, 2 68000 cycles each, from now */
+static void irq2_arm(uint64_t now)
+{
+    ng.irq2_at = (int64_t)(now + 2u * ((uint64_t)ng.display_counter + 1u));
+    if (ng.in_cpu)
+        m68k_end_timeslice(); /* the run is planned again with it */
+}
+
+/* --- The Z80 and the sound latches ------------------------------------------ */
+
+static inline uint64_t z_now(void)
+{
+    return ng.z_base - (int64_t)ng.z80.icount;
+}
+
+static void update_nmi(void)
+{
+    z80_set_nmi_line(&ng.z80, ng.sound_pending && ng.nmi_enabled);
+}
+
+/* The Z80's map: 0x0000-0x7fff the start of M1, then four windows into it
+ * (NEO-ZMC) of 16, 8, 4 and 2 KB, then its RAM at 0xf800. */
+static const uint8_t zwin_first[4] = {0xf0, 0xe0, 0xc0, 0x80};
+static const uint8_t zwin_pages[4] = {8, 16, 32, 64};
+
+/* where in M1 page i (< 0xf8) of the Z80's map is */
+static uint32_t zrom_ofs(int i)
+{
+    if (i < 0x80)
+        return ((uint32_t)i << 8) % ng.rom.m1_size;
+    const int w = i >= 0xf0 ? 0 : i >= 0xe0 ? 1 : i >= 0xc0 ? 2 : 3;
+    const uint32_t mask = (ng.rom.m1_size - 1) & 0x3ffff;
+    const uint32_t base = ((uint32_t)ng.zbank[w] << (11 + w)) & mask;
+    return (base + ((uint32_t)(i - zwin_first[w]) << 8)) % ng.rom.m1_size;
+}
+
+/* page i of the Z80's map onto M1 at ofs: its hot copy when it has one (the
+ * same bytes: M1 is a ROM, the Z80 never writes it) */
+static void zmap_page(int i, uint32_t ofs)
+{
+    const uint8_t s = ng.zhot.slot_of ? ng.zhot.slot_of[ofs >> 8] & 0x7f : 0;
+    ng.z80.rd_page[i] = s ? &ng.zhot.slots[(uint32_t)(s - 1) << 8] : &ng.rom.m1[ofs];
+}
+
+static void map_zbank(int w)
+{
+    for (int i = zwin_first[w]; i < zwin_first[w] + zwin_pages[w]; i++)
+        zmap_page(i, zrom_ofs(i));
+}
+
+/* pico-neogeo: the Z80's program is in PSRAM, behind the 16 KB cache that
+ * the 68000's program and the sprites' graphics share, and its opcode
+ * fetches waited there more than it computed (Metal Slug: 4 ms a frame).
+ * Its working set is small: 32 pages of 256 bytes hold 91% of Metal
+ * Slug's fetches and all of Art of Fighting's. So the opcodes fetched per
+ * page are counted, and every ZHOT_PERIOD frames the pages of M1 with the
+ * most (the counts halved each time: the last frames weigh most) are
+ * copied into the slots, those no longer among them given up. Only where
+ * the bytes come from changes, so the machine runs the same. */
+#define ZHOT_PERIOD 16
+
+static void zhot_update(void)
+{
+    const int n = ng.zhot.nslots;
+    /* the pages wanted: the most fetched first, a page of M1 once (two
+     * pages of the map can show the same) */
+    int nwant = 0;
+    uint32_t taken[8] = {0};
+    while (nwant < n)
+    {
+        int best = -1;
+        uint32_t most = 0;
+        for (int i = 0; i < 0xf8; i++)
+            if (ng.zhot.count[i] > most && !(taken[i >> 5] & (1u << (i & 31))))
+            {
+                most = ng.zhot.count[i];
+                best = i;
+            }
+        if (best < 0)
+            break;
+        taken[best >> 5] |= 1u << (best & 31);
+        const uint32_t pg = zrom_ofs(best) >> 8;
+        if (ng.zhot.slot_of[pg] & 0x80)
+            continue;
+        ng.zhot.slot_of[pg] |= 0x80;
+        ng.zhot.want[nwant++] = pg;
+    }
+    for (int i = 0; i < 0xf8; i++)
+        ng.zhot.count[i] >>= 1;
+    /* the slots of pages no longer wanted freed, the others kept */
+    for (int s = 0; s < n; s++)
+    {
+        const uint32_t pg = ng.zhot.page[s];
+        if (pg == UINT32_MAX)
+            continue;
+        if (!(ng.zhot.slot_of[pg] & 0x80))
+        {
+            ng.zhot.slot_of[pg] = 0;
+            ng.zhot.page[s] = UINT32_MAX;
+        }
+    }
+    /* the wanted pages without a slot copied in */
+    int s = 0;
+    for (int k = 0; k < nwant; k++)
+    {
+        const uint32_t pg = ng.zhot.want[k];
+        ng.zhot.slot_of[pg] &= 0x7f;
+        if (ng.zhot.slot_of[pg])
+            continue;
+        while (ng.zhot.page[s] != UINT32_MAX)
+            s++;
+        memcpy(&ng.zhot.slots[(uint32_t)s << 8], &ng.rom.m1[pg << 8], 256);
+        ng.zhot.page[s] = pg;
+        ng.zhot.slot_of[pg] = (uint8_t)(s + 1);
+    }
+    for (int i = 0; i < 0xf8; i++)
+        zmap_page(i, zrom_ofs(i));
+}
+
+uint32_t ng_z80_hot_bytes(int slots)
+{
+    if (slots > 64)
+        slots = 64;
+    if (slots <= 0 || !ng.rom.m1_size)
+        return 0;
+    return 256u * (uint32_t)slots + 256u * 4u + (uint32_t)slots * 8u + (ng.rom.m1_size >> 8);
+}
+
+int ng_set_z80_hot(void *mem, int slots)
+{
+    if (slots > 64)
+        slots = 64;
+    memset(&ng.zhot, 0, sizeof(ng.zhot));
+    ng.z80.fetch_count = NULL;
+    if (mem && slots > 0 && ng.rom.m1_size)
+    {
+        /* the slots first: aligned as the memory is */
+        uint8_t *p = (uint8_t *)mem;
+        ng.zhot.slots = p;
+        p += 256u * (uint32_t)slots;
+        ng.zhot.count = (uint32_t *)(void *)p;
+        p += 256u * 4u;
+        ng.zhot.page = (uint32_t *)(void *)p;
+        p += (uint32_t)slots * 4u;
+        ng.zhot.want = (uint32_t *)(void *)p;
+        p += (uint32_t)slots * 4u;
+        ng.zhot.slot_of = p;
+        memset(ng.zhot.count, 0, 256u * 4u);
+        memset(ng.zhot.slot_of, 0, ng.rom.m1_size >> 8);
+        for (int s = 0; s < slots; s++)
+            ng.zhot.page[s] = UINT32_MAX;
+        ng.zhot.nslots = slots;
+        ng.z80.fetch_count = ng.zhot.count;
+    }
+    for (int i = 0; i < 0xf8; i++)
+        zmap_page(i, zrom_ofs(i));
+    return ng.zhot.nslots;
+}
+
+static uint8_t z_read(z80_t *cpu, uint16_t a)
+{
+    (void)cpu;
+    (void)a;
+    return 0xff;
+}
+
+static void z_write(z80_t *cpu, uint16_t a, uint8_t d)
+{
+    (void)cpu;
+    (void)a;
+    (void)d; /* the ROM */
+}
+
+static uint8_t NG_HOT(z_in)(z80_t *cpu, uint16_t port)
+{
+    const unsigned p = port & 0xff;
+    if (p == 0x00)
+    {
+        ng.sound_pending = 0;
+        update_nmi();
+        return ng.sound_latch;
+    }
+    if (p >= 0x04 && p <= 0x07)
+    {
+        int timed = 0;
+        const uint8_t v = ng_ym_read(p & 3, z_now(), &timed);
+        if (timed)
+            z80_spin_break(cpu);
+        return v;
+    }
+    if ((p & 0x0c) == 0x08)
+    {
+        ng.zbank[p & 3] = port >> 8;
+        map_zbank(p & 3);
+        z80_spin_break(cpu);
+        return 0;
+    }
+    return 0;
+}
+
+static void NG_HOT(z_out)(z80_t *cpu, uint16_t port, uint8_t d)
+{
+    const unsigned p = port & 0xff;
+    z80_spin_break(cpu);
+    if (p == 0x00)
+        ng.sound_latch = 0;
+    else if (p >= 0x04 && p <= 0x07)
+    {
+        ng_ym_write(p & 3, d, z_now());
+        z80_set_irq_line(&ng.z80, ng_ym_advance(z_now()));
+    }
+    else if (p == 0x08 || p == 0x18)
+    {
+        ng.nmi_enabled = p == 0x08;
+        update_nmi();
+    }
+    else if (p == 0x0c)
+        ng.sound_reply = d;
+}
+
+/* the Z80 up to time t (Z80 cycles), stopping at the YM2610's timers */
+static void NG_HOT(sound_sync)(uint64_t t)
+{
+    if (z_now() >= t)
+        return;
+    NG_PROF_BEGIN();
+    while (z_now() < t)
+    {
+        uint64_t next = ng_ym_next_event();
+        if (next > t)
+            next = t;
+        if (next <= z_now())
+        {
+            z80_set_irq_line(&ng.z80, ng_ym_advance(z_now()));
+            continue;
+        }
+        const int32_t n = (int32_t)(next - ng.z_base);
+        ng.z_base = next;
+        z80_run(&ng.z80, n);
+        z80_set_irq_line(&ng.z80, ng_ym_advance(z_now()));
+    }
+    NG_PROF_END(NG_PROF_Z80);
+}
+
+static void sound_reset(void)
+{
+    const uint64_t t = ng.tcur == 0 ? 0 : z_now();
+    ng.z_base = t;
+    z80_init(&ng.z80);
+    ng.z80.read = z_read;
+    ng.z80.write = z_write;
+    ng.z80.in = z_in;
+    ng.z80.out = z_out;
+    ng.z80.fetch_count = ng.zhot.count;
+    for (int i = 0; i < 0x80; i++)
+        zmap_page(i, zrom_ofs(i));
+    for (int i = 0xf8; i < 0x100; i++)
+    {
+        ng.z80.rd_page[i] = &ng.z80_ram[(i - 0xf8) << 8];
+        ng.z80.wr_page[i] = &ng.z80_ram[(i - 0xf8) << 8];
+    }
+    /* MAME's initial banks (as if unbanked) */
+    ng.zbank[0] = 0x1e;
+    ng.zbank[1] = 0x0e;
+    ng.zbank[2] = 0x06;
+    ng.zbank[3] = 0x02;
+    for (int w = 0; w < 4; w++)
+        map_zbank(w);
+    z80_reset(&ng.z80);
+    ng.sound_latch = ng.sound_pending = ng.sound_reply = 0;
+    ng.nmi_enabled = 0;
+    ng_ym_reset(t);
+}
+
+/* --- The slow side of the 68000's bus --------------------------------------- */
+
+/* what an unmapped read gives: the next word of the program (prefetch) */
+static unsigned unmapped(void)
+{
+    return ng_m68k_fetch16(m68k_get_reg(NULL, M68K_REG_PC));
+}
+
+/* a pad, active low: up, down, left, right, A, B, C, D */
+static unsigned pad(int player)
+{
+    return (~ng.inputs >> (8 * player)) & 0xff;
+}
+
+static unsigned in2(void)
+{
+    unsigned v = 0x00ff;
+    v |= ((ng.inputs & NG_IN_START1) ? 0 : 0x100) | ((ng.inputs & NG_IN_SELECT1) ? 0 : 0x200);
+    v |= ((ng.inputs & NG_IN_START2) ? 0 : 0x400) | ((ng.inputs & NG_IN_SELECT2) ? 0 : 0x800);
+    v |= 0x7000; /* no memory card */
+    return v;    /* bit 15: 0, an AES */
+}
+
+static unsigned lspc_mode(void)
+{
+    const uint64_t rel = ng_now() - ng.frame_t0;
+    int v = ng_vpos_of((int)(rel / NG_LINE_CYCLES) % NG_LINES) + 0x100;
+    if (v >= 0x200)
+        v -= NG_LINES;
+    return ((unsigned)v << 7) | (ng.anim_counter & 7);
+}
+
+unsigned NG_HOT(ng_m68k_read16_slow)(unsigned a)
+{
+    switch (a >> 16)
+    {
+    case 0x00:
+        if (a < 0x80)
+            return (ng.latch & NG_LATCH_CART_VECTORS) ? ng.rom.p[a >> 1] : ng.rom.bios[a >> 1];
+        break;
+    case 0x30:
+    case 0x31:
+        return pad(0) << 8;
+    case 0x32:
+    case 0x33:
+        sound_sync(ng_now() / 3);
+        ng.stats.sound_reads++;
+        ng_m68k_changes++;
+        return (unsigned)ng.sound_reply << 8;
+    case 0x34:
+    case 0x35:
+        return pad(1) << 8;
+    case 0x38:
+    case 0x39:
+        return in2();
+    case 0x3c:
+    case 0x3d:
+        switch ((a >> 1) & 3)
+        {
+        case 0:
+        case 1:
+            return ng_vram_read_buffer();
+        case 2:
+            return ng.vram_mod;
+        default:
+            ng_m68k_changes++;
+            return lspc_mode();
+        }
+    default:
+        if ((a >> 16) >= 0x80 && (a >> 16) < 0xc0)
+            return 0xffff; /* the memory card: none */
+        break;
+    }
+    return unmapped();
+}
+
+unsigned NG_HOT(ng_m68k_read8_slow)(unsigned a)
+{
+    if ((a >> 16) == 0x3c || (a >> 16) == 0x3d)
+    {
+        if (a & 1)
+            return unmapped() & 0xff; /* the LSB alone is not mapped */
+    }
+    const unsigned w = ng_m68k_read16_slow(a & ~1u);
+    return (a & 1) ? (w & 0xff) : (w >> 8);
+}
+
+static void sound_command(uint8_t v)
+{
+    sound_sync(ng_now() / 3);
+    ng.sound_latch = v;
+    ng.sound_pending = 1;
+    update_nmi();
+    ng.stats.sound_cmds++;
+}
+
+static void bank_select(unsigned v)
+{
+    if (ng.rom.p_size <= 0x100000u)
+        return;
+    unsigned bank = v & 7;
+    if ((bank + 1) * 0x100000u >= ng.rom.p_size)
+        bank = 0;
+    if (ng.bank_base != (bank + 1) * 0x100000u)
+    {
+        ng.bank_base = (bank + 1) * 0x100000u;
+        map_bank();
+    }
+}
+
+static void NG_HOT(latch_w)(unsigned n)
+{
+    const uint8_t bit = (uint8_t)(1u << (n & 7));
+    const uint8_t old = ng.latch;
+    if (n & 8)
+        ng.latch |= bit;
+    else
+        ng.latch &= (uint8_t)~bit;
+    if (old == ng.latch)
+        return;
+    if (bit == NG_LATCH_CART_VECTORS)
+        map_vectors();
+    else if (bit == NG_LATCH_PALBANK || bit == NG_LATCH_SHADOW)
+    {
+        if (bit == NG_LATCH_PALBANK)
+            ng.stats.palbank_changes++;
+        else
+            ng.stats.shadow_changes++;
+        ng_video_sync();
+        map_palette();
+        ng_palette_refresh();
+    }
+}
+
+static void NG_HOT(video_w)(unsigned reg, unsigned v)
+{
+    switch (reg)
+    {
+    case 0:
+        ng.stats.vram_addr_writes++;
+        ng_vram_addr_w((uint16_t)v); /* waits itself where it must */
+        break;
+    case 1:
+        ng_vram_data_w((uint16_t)v); /* waits itself where it must */
+        break;
+    case 2:
+        ng_vram_mod_w((uint16_t)v);
+        break;
+    case 3:
+        ng_video_sync();
+        ng.anim_speed = (uint8_t)(v >> 8);
+        ng.anim_disabled = (v >> 3) & 1;
+        ng.irq2ctrl = v & 0xf0;
+        break;
+    case 4:
+        ng.display_counter = (ng.display_counter & 0xffff) | ((uint32_t)v << 16);
+        break;
+    case 5:
+        ng.display_counter = (ng.display_counter & 0xffff0000u) | v;
+        if (ng.irq2ctrl & 0x20)
+            irq2_arm(ng_now());
+        break;
+    case 6:
+        if (v & 1)
+            ng.irq3 = 0;
+        if (v & 2)
+            ng.irq2 = 0;
+        if (v & 4)
+            ng.irq1 = 0;
+        update_irq();
+        break;
+    default:
+        break;
+    }
+}
+
+void NG_HOT(ng_m68k_write16_slow)(unsigned a, unsigned v)
+{
+    ng_m68k_changes++;
+    const unsigned pg = a >> 16;
+    if (pg >= 0x40 && pg < 0x80)
+    {
+        ng_palette_w(((ng.latch & NG_LATCH_PALBANK) ? 0x1000 : 0) + ((a >> 1) & 0xfff), (uint16_t)v, 0xffff);
+        return;
+    }
+    switch (pg)
+    {
+    case 0x2f:
+        if (a >= 0x2ffff0)
+            bank_select(v);
+        break;
+    case 0x32:
+    case 0x33:
+        sound_command((uint8_t)(v >> 8));
+        break;
+    case 0x38:
+    case 0x39:
+        if ((((a >> 1) & 0x7f) & 0x38) == 0x08)
+            ng.card_bank = v & 7;
+        break;
+    case 0x3a:
+    case 0x3b:
+        latch_w((a >> 1) & 0xf);
+        break;
+    case 0x3c:
+    case 0x3d:
+        video_w((a >> 1) & 7, v);
+        break;
+    default:
+        break;
+    }
+}
+
+void NG_HOT(ng_m68k_write8_slow)(unsigned a, unsigned v)
+{
+    ng_m68k_changes++;
+    const unsigned pg = a >> 16;
+    if (pg >= 0x40 && pg < 0x80)
+    {
+        const unsigned o = ((ng.latch & NG_LATCH_PALBANK) ? 0x1000 : 0) + ((a >> 1) & 0xfff);
+        if (a & 1)
+            ng_palette_w(o, (uint16_t)v, 0x00ff);
+        else
+            ng_palette_w(o, (uint16_t)(v << 8), 0xff00);
+        return;
+    }
+    switch (pg)
+    {
+    case 0x2f:
+        if (a >= 0x2ffff0)
+            bank_select((a & 1) ? v : v << 8);
+        break;
+    case 0x32:
+    case 0x33:
+        if (!(a & 1))
+            sound_command((uint8_t)v);
+        break;
+    case 0x38:
+    case 0x39:
+        if ((a & 1) && (((a >> 1) & 0x7f) & 0x38) == 0x08)
+            ng.card_bank = v & 7;
+        break;
+    case 0x3a:
+    case 0x3b:
+        if (a & 1)
+            latch_w((a >> 1) & 0xf);
+        break;
+    case 0x3c:
+    case 0x3d:
+        if (!(a & 1))
+            video_w((a >> 1) & 7, (v << 8) | v); /* the MSB alone: both bytes */
+        break;
+    default:
+        break;
+    }
+}
+
+/* --- The frame --------------------------------------------------------------- */
+
+/* the 68000 from tcur to `end` (it may run over by an instruction) */
+static void NG_HOT(run_to)(uint64_t end)
+{
+    if (ng.tcur >= end)
+        return;
+    ng.slice_t0 = ng.tcur;
+    ng.in_cpu = 1;
+    const int done = m68k_execute((int)(end - ng.tcur));
+    ng.in_cpu = 0;
+    ng.tcur = ng.slice_t0 + (uint64_t)done;
+}
+
+static void irq2_expire(void)
+{
+    const uint64_t at = (uint64_t)ng.irq2_at;
+    ng.irq2_at = -1;
+    if (ng.irq2ctrl & 0x10)
+    {
+        ng.irq2 = 1;
+        ng.stats.irq2++;
+        update_irq();
+    }
+    if (ng.irq2ctrl & 0x80)
+    {
+        ng.irq2_at = (int64_t)(at + 2u * ((uint64_t)ng.display_counter + 1u));
+    }
+}
+
+void NG_HOT(ng_run_frame)(uint32_t inputs)
+{
+    ng.inputs = inputs;
+    const uint64_t t0 = ng.frame_t0;
+    const uint64_t end = t0 + NG_FRAME_CYCLES;
+    /* the fixed events still to come this frame */
+    static const uint32_t fixed[3] = {NG_T_VBLANK_IRQ, NG_T_VBLANK_RELOAD, NG_T_ANIM};
+    int next_fixed = 0;
+    /* in step with a display: slices of a line while rows are to be drawn
+     * (from the line start that draws row 0) */
+    const int paced = ng.row_hook && ng.draw_on;
+    enum
+    {
+        ROW_K0 = NG_LINES - NG_FRAME_LINE0 + NG_PIC_TOP + 1
+    };
+    const uint32_t spins0 = ng.z80.spins;
+    extern uint32_t ng_m68k_spins;
+    extern int ng_m68k_keep_spin;
+    const uint32_t mspins0 = ng_m68k_spins;
+    /* the last run stopped only to draw (at a line start, no event): the
+     * 68000's polling loop detector goes on from where it was */
+    int only_drawn = 0;
+    for (;;)
+    {
+        /* the events due */
+        for (;;)
+        {
+            const uint64_t tf = next_fixed < 3 ? t0 + fixed[next_fixed] : UINT64_MAX;
+            const uint64_t ti = ng.irq2_at >= 0 ? (uint64_t)ng.irq2_at : UINT64_MAX;
+            if (tf <= ng.tcur || ti <= ng.tcur)
+                only_drawn = 0;
+            if (tf <= ng.tcur && tf <= ti)
+            {
+                switch (next_fixed++)
+                {
+                case 0:
+                    ng.irq1 = 1;
+                    update_irq();
+                    break;
+                case 1:
+                    if (ng.irq2ctrl & 0x40)
+                        irq2_arm(tf);
+                    break;
+                default:
+                    ng_video_sync();
+                    ng_anim_tick();
+                    break;
+                }
+            }
+            else if (ti <= ng.tcur)
+                irq2_expire();
+            else
+                break;
+        }
+        if (ng.tcur >= end)
+            break;
+        uint64_t until = end;
+        if (next_fixed < 3 && t0 + fixed[next_fixed] < until)
+            until = t0 + fixed[next_fixed];
+        if (ng.irq2_at >= 0 && (uint64_t)ng.irq2_at < until)
+            until = (uint64_t)ng.irq2_at;
+        int to_draw = 0;
+        if (paced)
+        {
+            /* the rows due drawn (or handed over), and the run to the next
+             * row's line start */
+            ng_video_advance();
+            const int nk = ng_video_next_k();
+            if (nk < NG_LINES)
+            {
+                const uint64_t tl = t0 + (uint64_t)(nk < ROW_K0 ? ROW_K0 : nk) * NG_LINE_CYCLES;
+                if (tl < until)
+                {
+                    until = tl;
+                    to_draw = 1;
+                }
+            }
+        }
+        ng_m68k_keep_spin = only_drawn;
+        run_to(until);
+        only_drawn = to_draw && ng.tcur >= until;
+    }
+    ng_m68k_keep_spin = 0;
+    ng_video_frame_end();
+    sound_sync(end / 3);
+    ng_ym_frame_end(end / 3);
+    ng.frame_t0 = end;
+    ng.stats.frames++;
+    if (ng.zhot.nslots && ++ng.zhot.frames >= ZHOT_PERIOD)
+    {
+        ng.zhot.frames = 0;
+        zhot_update();
+    }
+    ng.stats.z80_spins += ng.z80.spins - spins0;
+    ng.stats.m68k_spins += ng_m68k_spins - mspins0;
+}
+
+/* --- Start ------------------------------------------------------------------ */
+
+void ng_init(void)
+{
+    memset(&ng, 0, sizeof(ng));
+    ng.irq2_at = -1;
+    ng_video_init();
+    m68k_init();
+    m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+}
+
+void ng_set_framebuffer(uint16_t *fb, int stride)
+{
+    ng.fb = fb;
+    ng.fb_stride = stride;
+}
+
+static void machine_reset(void)
+{
+    ng.latch = 0;
+    ng.bank_base = ng.rom.p_size > 0x100000u ? 0x100000u : 0;
+    ng.card_bank = 0;
+    ng.irq1 = ng.irq2 = 0;
+    ng.irq2ctrl = 0;
+    ng.display_counter = 0;
+    ng.irq2_at = -1;
+    map_pages();
+    ng_video_reset();
+    sound_reset();
+    update_irq();
+    /* the vectors are the BIOS's: the stack and the start from there */
+    m68k_pulse_reset();
+    m68k_set_reg(M68K_REG_SP, ((uint32_t)ng.rom.bios[0] << 16) | ng.rom.bios[1]);
+    m68k_set_reg(M68K_REG_PC, ((uint32_t)ng.rom.bios[2] << 16) | ng.rom.bios[3]);
+}
+
+int ng_start(const ng_rom_t *rom)
+{
+    if (!rom->bios || !rom->p || rom->p_size < 0x10000 || (rom->p_size & 0xffff) || !rom->m1 ||
+        rom->m1_size < 0x10000 || (rom->m1_size & (rom->m1_size - 1)) || !rom->s || !rom->s_size || !rom->c ||
+        rom->c_size < 0x80 || !rom->va || !ng.vram_cold || !ng.pal)
+        return 0;
+    ng.rom = *rom;
+    memset(&ng.zhot, 0, sizeof(ng.zhot)); /* a new game: ng_set_z80_hot() again */
+    if (!ng.rom.c_hi || ng.rom.c_split > ng.rom.c_size)
+        ng.rom.c_split = ng.rom.c_size;
+    if (!ng.rom.vb)
+    {
+        ng.rom.vb = ng.rom.va;
+        ng.rom.vb_size = ng.rom.va_size;
+    }
+    /* the sprites' graphics: MAME masks the tile address to a power of two */
+    uint32_t pixels = 1;
+    while (pixels < rom->c_size * 2u)
+        pixels <<= 1;
+    ng.c_mask = pixels - 1;
+    ng.frame_t0 = 0;
+    ng.tcur = 0;
+    memset(ng.ram, 0, sizeof(ng.ram));
+    ng_vram_clear();
+    memset(ng.pal, 0, NG_PALETTE_WORDS * sizeof(uint16_t));
+    ng.irq3 = 1; /* at power on, not at a reset */
+    machine_reset();
+    return 1;
+}
+
+void ng_reset(void)
+{
+    const uint64_t t = ng.tcur;
+    machine_reset();
+    ng.tcur = t;
+}
+
+uint32_t ng_state_crc(void)
+{
+    mz_ulong c = mz_crc32(MZ_CRC32_INIT, (const unsigned char *)ng.ram, sizeof(ng.ram));
+    for (unsigned a = 0, n; a < 0x8800; a += n)
+    {
+        const uint16_t *w = ng_vram_run(a, &n);
+        if (a + n > 0x8600 && a < 0x8700) /* the line lists: 0x8600-0x86ff */
+        {
+            const unsigned keep = a < 0x8600 ? 0x8600 - a : 0;
+            c = mz_crc32(c, (const unsigned char *)w, keep * 2);
+            if (a + n > 0x8700)
+                c = mz_crc32(c, (const unsigned char *)(w + (0x8700 - a)), (a + n - 0x8700) * 2);
+            continue;
+        }
+        c = mz_crc32(c, (const unsigned char *)w, n * 2);
+    }
+    c = mz_crc32(c, (const unsigned char *)ng.pal, NG_PALETTE_WORDS * sizeof(uint16_t));
+    c = mz_crc32(c, ng.z80_ram, sizeof(ng.z80_ram));
+    return (uint32_t)c;
+}
+
+void *ng_scratch(uint32_t *size)
+{
+    *size = sizeof(ng.ram);
+    return ng.ram;
+}
+
+const uint16_t *ng_debug_pens(void)
+{
+    return ng.pens;
+}
+
+unsigned ng_debug_latch(void)
+{
+    return ng.latch;
+}
+
+const ng_stats_t *ng_stats(void)
+{
+    return &ng.stats;
+}
+
+uint32_t ng_m68k_pc(void)
+{
+    return m68k_get_reg(NULL, M68K_REG_PC);
+}
+
+uint32_t ng_z80_pc(void)
+{
+    return ng.z80.pc.w;
+}
