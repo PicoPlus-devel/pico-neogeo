@@ -168,6 +168,13 @@ endif()
 if(NG_AUTOPLAY)
     target_compile_definitions(${projectname} PRIVATE NG_AUTOPLAY=1)
 endif()
+# -DNG_PAGE_TEST_KB=N: every game whose sprites' graphics are larger than
+# N KB has only N KB of them in flash and the rest read from the card as the
+# pictures need them (the graphics' pager, neogeo/ng_cpager.h), to test the
+# pager with a game that would fit.
+if(NG_PAGE_TEST_KB)
+    target_compile_definitions(${projectname} PRIVATE NG_PAGE_TEST_KB=${NG_PAGE_TEST_KB})
+endif()
 
 pico_set_program_name(${projectname} "${projectname}")
 pico_set_program_version(${projectname} "0.1")

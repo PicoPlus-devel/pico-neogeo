@@ -1,5 +1,6 @@
 /*
- * The samples' blocks read from the card while a game runs (sdstream.c).
+ * The samples' blocks and the sprites' graphics pages read from the card
+ * while a game runs (sdstream.c).
  */
 #ifndef SDSTREAM_H
 #define SDSTREAM_H
@@ -11,13 +12,15 @@ extern "C" {
 #endif
 
 /* The places on the card of the samples: va_size bytes of the file at
- * `path` from byte va_ofs, then B's (vb_size, from vb_ofs); the offsets
- * multiples of NG_VBLK (the game's optimized copy, ngo.h). The card on SPI
- * `spi` (an spi_inst_t *) with chip select cs_pin. 0: they cannot be read
- * this way (no hardware SPI, clusters under 4 KB, too fragmented, no DMA
- * channels). FatFs's, before the reader runs. */
+ * `path` from byte va_ofs, then B's (vb_size, from vb_ofs); and of the
+ * graphics (c_size bytes from byte c_ofs), from their byte c_first on (0 or
+ * c_first >= c_size: none); the offsets and c_first multiples of NG_VBLK
+ * (the game's optimized copy, ngo.h). The card on SPI `spi` (an
+ * spi_inst_t *) with chip select cs_pin. 0: they cannot be read this way (no
+ * hardware SPI, clusters under 4 KB, too fragmented, no DMA channels).
+ * FatFs's, before the reader runs. */
 int sdstream_open(void *spi, unsigned cs_pin, const char *path, uint32_t va_ofs, uint32_t va_size, uint32_t vb_ofs,
-                  uint32_t vb_size);
+                  uint32_t vb_size, uint32_t c_ofs, uint32_t c_first, uint32_t c_size);
 
 /* core1, often: a little of the reading (while it may) */
 void sdstream_poll(void);
@@ -27,9 +30,21 @@ void sdstream_poll(void);
 void sdstream_run(int on);
 int sdstream_active(void);
 
+/* core0: the graphics' bytes ofs .. ofs + len - 1 (multiples of 512, from
+ * c_first, within one NG_VBLK of them) into dst (PSRAM, the cached alias;
+ * written past the cache, its lines dropped when done), read when no sample
+ * block waits; given back with `tag` by sdstream_c_done(), in order. 0: not
+ * taken (the queue full, out of range). */
+int sdstream_c_post(uint32_t tag, uint8_t *dst, uint32_t ofs, uint32_t len);
+/* core0: the next job done: its tag and whether it was read; 0 when none */
+int sdstream_c_done(uint32_t *tag, int *ok);
+/* core0: jobs posted and not taken back */
+uint32_t sdstream_c_pending(void);
+
 typedef struct
 {
     uint32_t blocks, sectors, commands, continued, errors, runs;
+    uint32_t cpages; /* the graphics' jobs read */
     uint32_t ccs, first_sector;           /* the card's addressing, the first run's start */
     uint32_t fail_state, fail_byte, fail_sector; /* the last failure: where, what the card said */
     uint32_t poll_us, poll_us_max; /* core1's time in sdstream_poll() */

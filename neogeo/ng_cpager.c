@@ -2,15 +2,32 @@
  * The sprites' graphics paged in from the card: see ng_cpager.h.
  *
  * Tables (in the memory given, PSRAM on the board): each page's state (its
- * slot, or ABSENT, QUEUED_URGENT, QUEUED_AHEAD, INFLIGHT), each slot's page,
- * each slot's stamp (the frame its page was last used in, low 16 bits), a
- * bit per page ever read (the statistics). Two queues of page numbers: the
- * urgent one (the picture's pages, pop-ins), kept until read, and the
- * margin's, made anew by each frame's dry run.
+ * slot, or ABSENT, QUEUED_URGENT, QUEUED_AHEAD, INFLIGHT); per slot its page
+ * and its stamp (the frame its page was last used in, low 16 bits) side by
+ * side; the two queues of page numbers: the urgent one (the picture's pages,
+ * pop-ins), kept until read, and the margin's, made anew by each frame's dry
+ * run; a bit per page ever read (the statistics).
+ *
+ * In SRAM: the pager's own state and the drawing's lookup table (TLB): page
+ * to slot, direct mapped, emptied at each frame's start and filled by the
+ * dry run with the pages it finds here (and by pages read since), so the
+ * rows the picture draws seldom read the state table. A row whose page is
+ * not in it reads the table (and stamps the slot: used now).
+ *
+ * Who calls what (the board): the drawing (ng_cpager_map()) on either core,
+ * everything else on core0. The drawing only reads the tables, stamps the
+ * slots it uses and leaves the pages it missed in a short list of hints
+ * (taken by the next ng_cpager_take()). A slot is given up only when its
+ * stamp is two frames old; the dry run stamps every page the picture can
+ * show, so only a page the game put in while the picture is drawn (a
+ * pop-in's kind) can be given up while a row of it is read, which shows
+ * that row wrong for that frame.
  */
 #include "ng_cpager.h"
 
 #include <string.h>
+
+#include "ng_port.h"
 
 #define ABSENT 0xffffu
 #define QUEUED_URGENT 0xfffeu
@@ -21,43 +38,65 @@
 #define AQ 1024u /* the margin's */
 #define SCAN 64u /* slots looked at for the least recently used */
 #define NONE 0xffffffffu
+#define TLB 512u       /* the drawing's lookup table's entries */
+#define POPQ 16u       /* pop-in hints between two takes */
+#define TLB_EMPTY 0xffffffffu
 
 int ng_cpager_active;
+
+typedef struct
+{
+    uint32_t page, slot, urgent;
+} inflight_t;
 
 static struct
 {
     uint8_t *mem;
     uint32_t c_size, c_split, shift, page, pages, slots;
-    uint16_t *state;    /* [pages] */
-    uint16_t *page_of;  /* [slots] (ABSENT: free) */
-    uint16_t *stamp;    /* [slots] */
-    uint8_t *seen;      /* [pages / 8 + 1] */
-    uint16_t uq[UQ], aq[AQ];
+    uint16_t *state; /* [pages] */
+    uint16_t *slot;  /* [slots * 2]: the page (ABSENT: free, INFLIGHT), the stamp */
+    uint16_t *uq, *aq;
+    uint8_t *seen; /* [pages / 8 + 1] */
     uint32_t uhead, utail; /* uq[uhead % UQ] .. uq[(utail - 1) % UQ] */
     uint32_t ahead_n, ahead_i;
-    uint32_t inflight, inflight_urgent;
+    inflight_t infl[NG_CPAGER_INFLIGHT];
+    uint32_t ninfl, ninfl_urgent;
     uint32_t hand;
-    uint16_t now; /* the frame */
-    uint32_t last_page, last_base; /* map()'s last page and its slot's offset */
-    uint32_t need_page;            /* need()'s last page */
-    uint32_t frame_popins;
+    volatile uint16_t now; /* the frame */
+    uint32_t need_page;    /* need()'s last page */
     void (*hold)(void);
     ng_cpager_stats_t st;
 } pg;
 
+static uint32_t NG_RAM_DATA tlb[TLB];       /* page << 16 | slot */
+static uint16_t NG_RAM_DATA popq[POPQ];     /* the pages the drawing missed */
+static uint32_t NG_RAM_DATA popn;           /* how many (may pass POPQ) */
+static uint32_t NG_RAM_DATA frame_popins;   /* rows missed in this frame */
+
+#define PAGE_OF(s) pg.slot[(s) * 2]
+#define STAMP(s) pg.slot[(s) * 2 + 1]
+
 uint32_t ng_cpager_table_bytes(uint32_t c_size, uint32_t c_split, uint32_t page_shift, uint32_t slots)
 {
     const uint32_t pages = (c_size - c_split + (1u << page_shift) - 1) >> page_shift;
-    return pages * 2 + slots * 4 + pages / 8 + 8;
+    return pages * 2 + slots * 4 + (UQ + AQ) * 2 + pages / 8 + 8;
+}
+
+static void tlb_clear(void)
+{
+    for (uint32_t i = 0; i < TLB; i++)
+        tlb[i] = TLB_EMPTY;
 }
 
 void ng_cpager_init(uint32_t c_size, uint32_t c_split, uint32_t page_shift, uint8_t *mem, uint32_t slots,
                     void *tables)
 {
     void (*hold)(void) = pg.hold;
+    ng_cpager_active = 0;
     memset(&pg, 0, sizeof(pg));
     pg.hold = hold;
-    ng_cpager_active = 0;
+    tlb_clear();
+    popn = frame_popins = 0;
     if (!mem || !tables || !slots || page_shift < 11 || page_shift > 16 || c_split >= c_size ||
         (c_split & ((1u << page_shift) - 1)))
         return;
@@ -70,19 +109,19 @@ void ng_cpager_init(uint32_t c_size, uint32_t c_split, uint32_t page_shift, uint
     if (pg.pages >= INFLIGHT)
         return;
     pg.state = (uint16_t *)tables;
-    pg.page_of = pg.state + pg.pages;
-    pg.stamp = pg.page_of + pg.slots;
-    pg.seen = (uint8_t *)(pg.stamp + pg.slots);
+    pg.slot = pg.state + pg.pages;
+    pg.uq = pg.slot + pg.slots * 2;
+    pg.aq = pg.uq + UQ;
+    pg.seen = (uint8_t *)(pg.aq + AQ);
     for (uint32_t p = 0; p < pg.pages; p++)
         pg.state[p] = ABSENT;
     for (uint32_t s = 0; s < pg.slots; s++)
     {
-        pg.page_of[s] = ABSENT;
-        pg.stamp[s] = 0;
+        PAGE_OF(s) = ABSENT;
+        STAMP(s) = 0;
     }
     memset(pg.seen, 0, pg.pages / 8 + 1);
-    pg.inflight = NONE;
-    pg.last_page = pg.need_page = NONE;
+    pg.need_page = NONE;
     pg.now = 2; /* the slots' stamps 0: free to give up at once */
     pg.mem = mem;
     ng_cpager_active = 1;
@@ -100,7 +139,7 @@ const ng_cpager_stats_t *ng_cpager_stats(void)
 
 uint32_t ng_cpager_frame_popins(void)
 {
-    return pg.frame_popins;
+    return frame_popins;
 }
 
 static void ask_urgent(uint32_t p)
@@ -117,47 +156,66 @@ static void ask_urgent(uint32_t p)
         pg.st.queue_max = w;
 }
 
-int ng_cpager_map(uint32_t ofs, uint32_t *mapped)
+static inline void tlb_put(uint32_t p, uint32_t s)
+{
+    tlb[p & (TLB - 1)] = p << 16 | s;
+}
+
+static inline void tlb_drop(uint32_t p)
+{
+    if (tlb[p & (TLB - 1)] >> 16 == p)
+        tlb[p & (TLB - 1)] = TLB_EMPTY;
+}
+
+int NG_HOT(ng_cpager_map)(uint32_t ofs, uint32_t *mapped)
 {
     const uint32_t rel = ofs - pg.c_split, p = rel >> pg.shift;
-    if (p == pg.last_page)
+    const uint32_t e = tlb[p & (TLB - 1)];
+    uint32_t s;
+    if (e >> 16 == p)
+        s = e & 0xffff;
+    else
     {
-        *mapped = pg.last_base + (rel & (pg.page - 1));
-        return 1;
+        s = pg.state[p];
+        if (s >= INFLIGHT)
+        {
+            /* not here: a pop-in; a hint for core0 */
+            __atomic_fetch_add(&pg.st.popin_rows, 1, __ATOMIC_RELAXED);
+            if (__atomic_fetch_add(&frame_popins, 1, __ATOMIC_RELAXED) == 0)
+                pg.st.popin_frames++;
+            const uint32_t i = __atomic_fetch_add(&popn, 1, __ATOMIC_RELAXED);
+            if (i < POPQ)
+                popq[i] = (uint16_t)p;
+            return 0;
+        }
+        STAMP(s) = pg.now; /* used: not given up before the frame after next */
     }
-    const uint16_t s = pg.state[p];
-    if (s < INFLIGHT)
-    {
-        pg.stamp[s] = pg.now; /* used: not given up before the frame after next */
-        pg.last_page = p;
-        pg.last_base = pg.c_split + ((uint32_t)s << pg.shift);
-        *mapped = pg.last_base + (rel & (pg.page - 1));
-        return 1;
-    }
-    /* not here: a pop-in */
-    pg.st.popin_rows++;
-    if (!pg.frame_popins++)
-        pg.st.popin_frames++;
-    if (s == ABSENT || s == QUEUED_AHEAD)
-    {
-        pg.st.asked_popin++;
-        ask_urgent(p);
-    }
-    return 0;
+    *mapped = pg.c_split + (s << pg.shift) + (rel & (pg.page - 1));
+    return 1;
 }
 
 void ng_cpager_frame_begin(void)
 {
     pg.now++;
     pg.st.frames++;
-    pg.frame_popins = 0;
+    frame_popins = 0;
     pg.need_page = NONE;
-    pg.last_page = NONE; /* each page's first use in a frame stamps it (map()) */
+    tlb_clear(); /* each page's first use in a frame stamps it: need(), or map() */
     /* the margin's queue anew: what is left of the last one not asked for */
     for (uint32_t i = pg.ahead_i; i < pg.ahead_n; i++)
         if (pg.state[pg.aq[i]] == QUEUED_AHEAD)
             pg.state[pg.aq[i]] = ABSENT;
     pg.ahead_n = pg.ahead_i = 0;
+}
+
+static inline void infl_urgent(uint32_t p)
+{
+    for (uint32_t i = 0; i < pg.ninfl; i++)
+        if (pg.infl[i].page == p && !pg.infl[i].urgent)
+        {
+            pg.infl[i].urgent = 1; /* read for the margin, needed now: the hold waits for it */
+            pg.ninfl_urgent++;
+        }
 }
 
 void ng_cpager_need(uint32_t ofs, int must)
@@ -170,7 +228,11 @@ void ng_cpager_need(uint32_t ofs, int must)
     const uint16_t s = pg.state[p];
     if (s < INFLIGHT)
     {
-        pg.stamp[s] = pg.now;
+        if (p != pg.need_page)
+        {
+            STAMP(s) = pg.now;
+            tlb_put(p, s);
+        }
         pg.need_page = p;
         return;
     }
@@ -182,8 +244,8 @@ void ng_cpager_need(uint32_t ofs, int must)
             pg.st.asked_must++;
             ask_urgent(p);
         }
-        else if (s == INFLIGHT && pg.inflight != NONE && (pg.inflight & 0xffff) == p)
-            pg.inflight_urgent = 1; /* read for the margin, needed now: the hold waits for it */
+        else if (s == INFLIGHT)
+            infl_urgent(p);
         return;
     }
     if (s == ABSENT)
@@ -213,12 +275,12 @@ void ng_cpager_frame_end(void)
 
 uint32_t ng_cpager_urgent(void)
 {
-    return pg.utail - pg.uhead + pg.inflight_urgent;
+    return pg.utail - pg.uhead + pg.ninfl_urgent;
 }
 
 uint32_t ng_cpager_waiting(void)
 {
-    return pg.utail - pg.uhead + pg.ahead_n - pg.ahead_i + (pg.inflight != NONE);
+    return pg.utail - pg.uhead + pg.ahead_n - pg.ahead_i + pg.ninfl + (popn != 0);
 }
 
 /* a slot for a page: a free one, else the least recently used of the next
@@ -231,10 +293,11 @@ static uint32_t give_up_slot(void)
     {
         const uint32_t s = pg.hand;
         pg.hand = pg.hand + 1 == pg.slots ? 0 : pg.hand + 1;
-        if (pg.page_of[s] == ABSENT)
+        const uint32_t page = PAGE_OF(s);
+        if (page == ABSENT)
             return s;
-        const uint32_t age = (uint16_t)(pg.now - pg.stamp[s]);
-        if (age >= 2 && (pg.page_of[s] != INFLIGHT) && age > best_age)
+        const uint32_t age = (uint16_t)(pg.now - STAMP(s));
+        if (age >= 2 && page != INFLIGHT && age > best_age)
         {
             best = s;
             best_age = age;
@@ -244,20 +307,42 @@ static uint32_t give_up_slot(void)
     }
     if (best == NONE)
         return NONE;
-    const uint32_t old = pg.page_of[best];
+    const uint32_t old = PAGE_OF(best);
     pg.state[old] = ABSENT;
-    if (old == pg.last_page)
-        pg.last_page = NONE;
+    tlb_drop(old);
     if (old == pg.need_page)
         pg.need_page = NONE;
-    pg.page_of[best] = ABSENT;
+    PAGE_OF(best) = ABSENT;
     pg.st.evicted++;
     return best;
 }
 
+/* the drawing's hints: the pages it missed asked for */
+static void take_hints(void)
+{
+    uint32_t n = popn;
+    if (!n)
+        return;
+    if (n > POPQ)
+        n = POPQ;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        const uint32_t p = popq[i];
+        if (p < pg.pages && (pg.state[p] == ABSENT || pg.state[p] == QUEUED_AHEAD))
+        {
+            pg.st.asked_popin++;
+            ask_urgent(p);
+        }
+    }
+    popn = 0; /* a hint left in meanwhile is lost: asked for by the next miss or dry run */
+}
+
 int ng_cpager_take(uint32_t *page, uint8_t **dst, uint32_t *ofs, uint32_t *len)
 {
-    if (pg.inflight != NONE || !ng_cpager_active)
+    if (!ng_cpager_active)
+        return 0;
+    take_hints();
+    if (pg.ninfl >= NG_CPAGER_INFLIGHT)
         return 0;
     uint32_t p = NONE;
     int urgent = 0;
@@ -295,10 +380,10 @@ int ng_cpager_take(uint32_t *page, uint8_t **dst, uint32_t *ofs, uint32_t *len)
     else
         pg.ahead_i++;
     pg.state[p] = INFLIGHT;
-    pg.page_of[s] = (uint16_t)INFLIGHT;
-    pg.stamp[s] = pg.now;
-    pg.inflight = p | s << 16;
-    pg.inflight_urgent = (uint32_t)urgent;
+    PAGE_OF(s) = (uint16_t)INFLIGHT;
+    STAMP(s) = pg.now;
+    pg.infl[pg.ninfl++] = (inflight_t){p, s, (uint32_t)urgent};
+    pg.ninfl_urgent += (uint32_t)urgent;
     *page = p;
     *dst = pg.mem + ((size_t)s << pg.shift);
     *ofs = pg.c_split + (p << pg.shift);
@@ -306,16 +391,29 @@ int ng_cpager_take(uint32_t *page, uint8_t **dst, uint32_t *ofs, uint32_t *len)
     return 1;
 }
 
+/* the page's entry in flight, taken out: its slot, or NONE */
+static uint32_t infl_out(uint32_t page)
+{
+    for (uint32_t i = 0; i < pg.ninfl; i++)
+        if (pg.infl[i].page == page)
+        {
+            const uint32_t s = pg.infl[i].slot;
+            pg.ninfl_urgent -= pg.infl[i].urgent;
+            pg.infl[i] = pg.infl[--pg.ninfl];
+            return s;
+        }
+    return NONE;
+}
+
 void ng_cpager_filled(uint32_t page)
 {
-    if (pg.inflight == NONE || (pg.inflight & 0xffff) != page)
+    const uint32_t s = infl_out(page);
+    if (s == NONE)
         return;
-    const uint32_t s = pg.inflight >> 16;
-    pg.page_of[s] = (uint16_t)page;
-    pg.stamp[s] = pg.now;
+    PAGE_OF(s) = (uint16_t)page;
+    STAMP(s) = pg.now;
     pg.state[page] = (uint16_t)s;
-    pg.inflight = NONE;
-    pg.inflight_urgent = 0;
+    tlb_put(page, s);
     pg.st.read++;
     if (!(pg.seen[page >> 3] & (1u << (page & 7))))
     {
@@ -326,12 +424,24 @@ void ng_cpager_filled(uint32_t page)
 
 void ng_cpager_failed(uint32_t page)
 {
-    if (pg.inflight == NONE || (pg.inflight & 0xffff) != page)
+    const uint32_t s = infl_out(page);
+    if (s == NONE)
         return;
-    const uint32_t s = pg.inflight >> 16;
-    pg.page_of[s] = ABSENT;
+    PAGE_OF(s) = ABSENT;
     pg.state[page] = ABSENT;
-    pg.inflight = NONE;
-    pg.inflight_urgent = 0;
     pg.st.failed++;
+}
+
+void ng_cpager_unhold(void)
+{
+    /* the urgent pages given up (the card cannot read them): they pop in */
+    for (; pg.uhead != pg.utail; pg.uhead++)
+    {
+        const uint32_t q = pg.uq[pg.uhead % UQ];
+        if (pg.state[q] == QUEUED_URGENT)
+            pg.state[q] = ABSENT;
+    }
+    for (uint32_t i = 0; i < pg.ninfl; i++)
+        pg.infl[i].urgent = 0;
+    pg.ninfl_urgent = 0;
 }

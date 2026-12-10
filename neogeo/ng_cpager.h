@@ -21,6 +21,10 @@
  * A slot is given up only when its page was not used in this frame or the
  * one before (the board's drawing and its rows fetched ahead may still read
  * the last frame's), the least recently used of the slots looked at.
+ *
+ * On the board the drawing (ng_cpager_map()) runs on either core; every
+ * other call is core0's. Up to NG_CPAGER_INFLIGHT pages are read at a time
+ * (the card's reader on core1 has them queued).
  */
 #ifndef NG_CPAGER_H
 #define NG_CPAGER_H
@@ -30,6 +34,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define NG_CPAGER_INFLIGHT 8
 
 /* the bytes ng_cpager_init() needs for its tables */
 uint32_t ng_cpager_table_bytes(uint32_t c_size, uint32_t c_split, uint32_t page_shift, uint32_t slots);
@@ -47,9 +53,9 @@ extern int ng_cpager_active; /* ng_cpager_init() turned it on */
  * harness copies and counts the time). NULL: no hold (missing rows pop in). */
 void ng_cpager_set_hold(void (*hold)(void));
 
-/* The drawing. Row offset ofs (>= c_split): 1 and its offset in the cache
- * (as the drawing reads the second part), or 0 when its page is not here
- * (asked for). */
+/* The drawing (either core). Row offset ofs (>= c_split): 1 and its offset
+ * in the cache (as the drawing reads the second part), or 0 when its page is
+ * not here (asked for by the next ng_cpager_take()). */
 int ng_cpager_map(uint32_t ofs, uint32_t *mapped);
 
 /* The picture's first line: a new frame's dry run (ng_cpager_need() per
@@ -59,8 +65,8 @@ void ng_cpager_frame_begin(void);
 void ng_cpager_need(uint32_t ofs, int must);
 void ng_cpager_frame_end(void);
 
-/* The reader, one page at a time. The pages asked for urgently (the
- * picture's, pop-ins) and not read yet, being read included: */
+/* The reader, up to NG_CPAGER_INFLIGHT pages at a time. The pages asked for
+ * urgently (the picture's, pop-ins) and not read yet, being read included: */
 uint32_t ng_cpager_urgent(void);
 /* all pages waiting, the margin's included */
 uint32_t ng_cpager_waiting(void);
@@ -68,9 +74,12 @@ uint32_t ng_cpager_waiting(void);
  * graphics (offset, length; the last page may be short). Urgent pages
  * first. 0 when there is none. */
 int ng_cpager_take(uint32_t *page, uint8_t **dst, uint32_t *ofs, uint32_t *len);
-/* the page taken is in its slot now; or it could not be read */
+/* a page taken is in its slot now; or it could not be read */
 void ng_cpager_filled(uint32_t page);
 void ng_cpager_failed(uint32_t page);
+/* the hold given up (the card does not read): the urgent pages no longer
+ * urgent (they pop in), ng_cpager_urgent() 0 */
+void ng_cpager_unhold(void);
 
 typedef struct
 {

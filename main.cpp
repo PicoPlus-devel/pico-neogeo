@@ -66,6 +66,7 @@
 #include <unistd.h>
 
 #include "ng.h"
+#include "ng_cpager.h"
 #include "ng_games.h"
 #include "ng_synth.h"
 #include "ng_vcache.h"
@@ -1045,6 +1046,10 @@ struct Plan
     // the game runs (ng_vcache.h): psram[R_VA] and psram[R_VB] are its first
     // blocks. 0: the samples whole (or cut short: missing).
     uint32_t vcache;
+    // The graphics paged (ng_cpager.h): flash[R_C] of them in flash, the rest
+    // read from the card into a cache of this many bytes in PSRAM as the
+    // pictures need them (psram[R_C] 0). 0: not paged.
+    uint32_t ccache;
 };
 
 // A region's place in the slot's data: the regions in flash in Region order,
@@ -1259,6 +1264,9 @@ static void paceFrame(bool init);
 // loaded (the machine is not running then).
 static uint8_t *psramRegion[R_COUNT];
 static void *vcacheTables; // the samples' cache's (Plan::vcache)
+static void *cpagerTables; // the graphics' pager's (Plan::ccache)
+// the card read while the game runs (the samples streamed, the graphics paged)
+static bool cardOn = false;
 
 static void freePsramRegions()
 {
@@ -1269,6 +1277,8 @@ static void freePsramRegions()
     }
     psramFree(vcacheTables);
     vcacheTables = nullptr;
+    psramFree(cpagerTables);
+    cpagerTables = nullptr;
 }
 
 // The order the regions are given PSRAM in, the most read first: what does
@@ -1317,6 +1327,108 @@ static uint32_t planFlash(int g)
     return mask;
 }
 
+// The graphics paged (ng_cpager.h): pages of 2 KB, a cache of 3 MB (at least
+// 1 MB); the samples' cache at least 1 MB.
+#define CPAGE_SHIFT 11
+// A test build (cmake -DNG_PAGE_TEST_KB=N): every game whose graphics are
+// larger than N KB paged, with only N KB of them in flash.
+#ifndef NG_PAGE_TEST_KB
+#define NG_PAGE_TEST_KB 0
+#endif
+#define CCACHE_WANT (3u * 1024 * 1024)
+#define CCACHE_MIN (1u * 1024 * 1024)
+#define VCACHE_MIN (1u * 1024 * 1024)
+
+// A game whose graphics do not fit: as many of them in flash as go, the rest
+// paged from the card (Plan::ccache). The program, the Z80's and the fix
+// layer in PSRAM, or the program in flash when that leaves the caches too
+// little; the samples whole beside the graphics' cache, else through a cache
+// of their own. PSRAM is tried in the order startGame() takes it.
+static bool planPaged(int g, Plan *pl)
+{
+    const uint32_t *size = games[g].size;
+    const uint32_t vsize = size[R_VA] + size[R_VB];
+    if (!flashBase || size[R_C] % NG_VBLK || size[R_VA] % NG_VBLK || size[R_VB] % NG_VBLK)
+        return false;
+    for (int pInFlash = 0; pInFlash < 2; pInFlash++)
+    {
+        memset(pl, 0, sizeof(*pl));
+        (pInFlash ? pl->flash : pl->psram)[R_P] = size[R_P];
+        pl->psram[R_M1] = size[R_M1];
+        pl->psram[R_S] = size[R_S];
+        const uint32_t pflash = (pl->flash[R_P] + 0xfff) & ~0xfffu;
+        if (pflash + NG_VBLK > flashRoom)
+            continue;
+        pl->flash[R_C] = (flashRoom - pflash) & ~(NG_VBLK - 1);
+        if (NG_PAGE_TEST_KB && pl->flash[R_C] > NG_PAGE_TEST_KB * 1024u)
+            pl->flash[R_C] = NG_PAGE_TEST_KB * 1024u;
+        if (pl->flash[R_C] >= size[R_C])
+            return false; // it fits as it is (planGame())
+        void *blk[R_COUNT] = {}, *spare = psramAlloc(PSRAM_SPARE), *c = nullptr, *v = nullptr, *vt = nullptr,
+             *ct = nullptr;
+        bool ok = spare != nullptr;
+        for (int r = 0; r < R_COUNT && ok; r++)
+            if (pl->psram[r])
+                ok = (blk[r] = psramAlloc(pl->psram[r])) != nullptr;
+        const uint32_t room = ok ? psramLargest() : 0;
+        const uint32_t ctb = ng_cpager_table_bytes(size[R_C], pl->flash[R_C], CPAGE_SHIFT,
+                                                   CCACHE_WANT >> CPAGE_SHIFT) + 64;
+        uint32_t ccache = 0;
+        if (ok && vsize + CCACHE_WANT + ctb + 16384 <= room)
+        {
+            // the samples whole: the graphics' cache all the rest
+            ccache = (room - vsize - ctb - 16384) & ~((1u << CPAGE_SHIFT) - 1);
+            pl->psram[R_VA] = size[R_VA];
+            pl->psram[R_VB] = size[R_VB];
+        }
+        else if (ok)
+        {
+            const uint32_t vtb = ng_vcache_table_bytes(size[R_VA], size[R_VB], room / NG_VBLK) + 64;
+            ccache = CCACHE_WANT;
+            if (room < ccache + ctb + vtb + VCACHE_MIN + 16384)
+                ccache = room > ctb + vtb + VCACHE_MIN + 16384 ? (room - ctb - vtb - VCACHE_MIN - 16384) : 0;
+            ccache &= ~((1u << CPAGE_SHIFT) - 1);
+            if (ccache >= CCACHE_MIN)
+            {
+                pl->vcache = (room - ccache - ctb - vtb - 16384) & ~(NG_VBLK - 1);
+                pl->psram[R_VA] = size[R_VA] < pl->vcache ? size[R_VA] : pl->vcache;
+                pl->psram[R_VB] = pl->psram[R_VA] == size[R_VA]
+                                      ? (size[R_VB] < pl->vcache - size[R_VA] ? size[R_VB] : pl->vcache - size[R_VA])
+                                      : 0;
+            }
+        }
+        ok = ok && ccache >= CCACHE_MIN;
+        if (ok)
+        {
+            // as startGame() takes them
+            ok = (c = psramAlloc(ccache)) != nullptr;
+            if (ok && pl->vcache)
+                ok = (v = psramAlloc(pl->vcache)) != nullptr &&
+                     (vt = psramAlloc(ng_vcache_table_bytes(size[R_VA], size[R_VB], pl->vcache / NG_VBLK))) != nullptr;
+            else if (ok)
+                for (int r = R_VA; r <= R_VB && ok; r++)
+                    if (pl->psram[r])
+                        ok = (blk[r] = psramAlloc(pl->psram[r])) != nullptr;
+            ok = ok && (ct = psramAlloc(ng_cpager_table_bytes(size[R_C], pl->flash[R_C], CPAGE_SHIFT,
+                                                              ccache >> CPAGE_SHIFT))) != nullptr;
+        }
+        psramFree(ct);
+        psramFree(vt);
+        psramFree(v);
+        psramFree(c);
+        for (int r = 0; r < R_COUNT; r++)
+            psramFree(blk[r]);
+        psramFree(spare);
+        if (ok)
+        {
+            pl->ccache = ccache;
+            return true;
+        }
+    }
+    memset(pl, 0, sizeof(*pl));
+    return false;
+}
+
 // Where the regions go: whole, PSRAM in regionOrder and the rest in flash;
 // when that is more flash than there is, the program, the Z80's and the fix
 // layer in PSRAM, the graphics in flash as far as they go and the rest in
@@ -1324,6 +1436,8 @@ static uint32_t planFlash(int g)
 // even that does not fit.
 static bool planGame(int g, Plan *pl)
 {
+    if (NG_PAGE_TEST_KB && games[g].size[R_C] > NG_PAGE_TEST_KB * 1024u && planPaged(g, pl))
+        return true;
     memset(pl, 0, sizeof(*pl));
     const uint32_t mask = planFlash(g);
     if (mask == 0xffffffffu)
@@ -1380,6 +1494,16 @@ static bool planGame(int g, Plan *pl)
     if (!pl->vcache)
         for (int r = 0; r < R_COUNT; r++)
             pl->missing += size[r] - pl->flash[r] - pl->psram[r];
+    if (ok && !pl->missing)
+        return true;
+    // the graphics paged, when the rest does not fit (or only without some
+    // of the samples)
+    Plan paged;
+    if (planPaged(g, &paged))
+    {
+        *pl = paged;
+        return true;
+    }
     return ok;
 }
 
@@ -1408,6 +1532,82 @@ static bool loadRegion(int g, int r, uint8_t *dst, uint32_t from, uint32_t len, 
     }
     Frens::f_free(fil);
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+// The graphics paged (Plan::ccache, ng_cpager.h): core0 keeps the pager's
+// books; the card's reader on core1 reads the pages it is given
+// (sdstream_c_post()).
+// ---------------------------------------------------------------------------
+static bool cpagerOn = false;
+static struct
+{
+    uint32_t holds, holdUs, holdMaxUs, gaveUp, posted, failed;
+} cpst;
+
+// the pages read handed to the pager, and pages to read given to the reader
+static void __not_in_flash_func(cpagerService)()
+{
+    uint32_t page;
+    int ok;
+    bool any = false;
+    while (sdstream_c_done(&page, &ok))
+    {
+        if (ok)
+            ng_cpager_filled(page);
+        else
+        {
+            ng_cpager_failed(page);
+            cpst.failed++;
+        }
+        any = true;
+    }
+    (void)any;
+    uint8_t *dst;
+    uint32_t ofs, len;
+    while (sdstream_c_pending() < NG_CPAGER_INFLIGHT && ng_cpager_take(&page, &dst, &ofs, &len))
+    {
+        len = (len + 511) & ~511u; // the copy's last page: its padding read too
+        if (sdstream_c_post(page, dst, ofs, len))
+            cpst.posted++;
+        else
+        {
+            ng_cpager_failed(page);
+            cpst.failed++;
+        }
+    }
+}
+
+// The picture's first line, a page it shows not here: the machine waits for
+// it (the last picture stays on the screen). Given up when the card does not
+// read (its pages pop in).
+#define CPAGER_GIVE_UP_US 500000u
+static void __not_in_flash_func(cpagerHold)()
+{
+    const uint32_t t0 = time_us_32();
+    uint32_t progress = t0, posted = cpst.posted, pending = sdstream_c_pending();
+    while (ng_cpager_urgent())
+    {
+        cpagerService();
+        const uint32_t now = time_us_32();
+        if (cpst.posted != posted || sdstream_c_pending() != pending)
+        {
+            posted = cpst.posted;
+            pending = sdstream_c_pending();
+            progress = now;
+        }
+        if (!sdstream_active() || now - progress > CPAGER_GIVE_UP_US)
+        {
+            ng_cpager_unhold();
+            cpst.gaveUp++;
+            break;
+        }
+    }
+    const uint32_t us = time_us_32() - t0;
+    cpst.holds++;
+    cpst.holdUs += us;
+    if (us > cpst.holdMaxUs)
+        cpst.holdMaxUs = us;
 }
 
 static void startGame(int g)
@@ -1444,6 +1644,9 @@ static void startGame(int g)
     sdstream_run(0);
     ng_vcache_init(0, 0, nullptr, 0, 0, nullptr); // off until the samples' cache is set below
     vstreamOn = false;
+    ng_cpager_init(0, 0, CPAGE_SHIFT, nullptr, 0, nullptr); // off until the graphics' cache is set below
+    cpagerOn = false;
+    cardOn = false;
     if (flashBytes(pl.flash))
     {
         if (!flashBase || flashBytes(pl.flash) > flashRoom)
@@ -1482,6 +1685,23 @@ static void startGame(int g)
         {
             data[r] = (const uint8_t *)(flashBase + FLASH_PART_HEADER + flashRegionOfs(pl.flash, r));
             printf("  %s: %lu KB from flash\n", regionName[r], (unsigned long)(pl.flash[r] / 1024));
+        }
+        if (pl.ccache && r == R_C)
+        {
+            // the graphics' cache: filled from the card as the pictures need it
+            psramRegion[R_C] = (uint8_t *)psramAlloc(pl.ccache);
+            if (!psramRegion[R_C])
+            {
+                freePsramRegions();
+                drawFailedScreen(g, "It does not fit this board's PSRAM.");
+                state = State::Failed;
+                holdCore1(false);
+                return;
+            }
+            dataHi[R_C] = psramRegion[R_C];
+            printf("  graphics: %lu KB read from the card as needed, through a cache of %lu KB\n",
+                   (unsigned long)((games[g].size[R_C] - pl.flash[R_C]) / 1024), (unsigned long)(pl.ccache / 1024));
+            continue;
         }
         if (pl.vcache && (r == R_VA || r == R_VB))
         {
@@ -1538,17 +1758,43 @@ static void startGame(int g)
     rom.va_size = pl.flash[R_VA] + pl.psram[R_VA];
     rom.vb = data[R_VB];
     rom.vb_size = pl.flash[R_VB] + pl.psram[R_VB];
-    bool streamed = false;
-    if (pl.vcache)
+    bool streamed = false, paged = false;
+    if (pl.ccache)
+        cpagerTables = psramAlloc(ng_cpager_table_bytes(games[g].size[R_C], pl.flash[R_C], CPAGE_SHIFT,
+                                                        pl.ccache >> CPAGE_SHIFT));
+    if (pl.vcache || pl.ccache)
     {
         // the rest read from the card while the game plays, when the card is on
         // the SPI block (not PIO's) and the files' clusters are 4 KB or more
-        const uint32_t va = games[g].size[R_VA], vb = games[g].size[R_VB];
+        const uint32_t va = pl.vcache ? games[g].size[R_VA] : 0, vb = pl.vcache ? games[g].size[R_VB] : 0;
         char path[80];
         ngoPath(g, path, sizeof(path));
-        vcacheTables = psramAlloc(ng_vcache_table_bytes(va, vb, pl.vcache / NG_VBLK));
-        streamed = vcacheTables && gpio_get_function(SDCARD_PIN_SCK) == GPIO_FUNC_SPI &&
-                   sdstream_open(SDCARD_SPI, SDCARD_PIN_CS, path, ngoHdr.ofs[R_VA], va, ngoHdr.ofs[R_VB], vb);
+        if (pl.vcache)
+            vcacheTables = psramAlloc(ng_vcache_table_bytes(va, vb, pl.vcache / NG_VBLK));
+        const bool open = (!pl.vcache || vcacheTables) && (!pl.ccache || cpagerTables) &&
+                          gpio_get_function(SDCARD_PIN_SCK) == GPIO_FUNC_SPI &&
+                          sdstream_open(SDCARD_SPI, SDCARD_PIN_CS, path, ngoHdr.ofs[R_VA], va, ngoHdr.ofs[R_VB], vb,
+                                        ngoHdr.ofs[R_C], pl.flash[R_C], pl.ccache ? games[g].size[R_C] : 0);
+        streamed = open && pl.vcache;
+        paged = open && pl.ccache;
+        if (pl.ccache && !paged)
+        {
+            printf("  graphics: they cannot be read from the card while it plays\n");
+            freePsramRegions();
+            drawFailedScreen(g, "It cannot be read from this card while it plays.");
+            state = State::Failed;
+            holdCore1(false);
+            return;
+        }
+        if (paged)
+        {
+            ng_cpager_init(games[g].size[R_C], pl.flash[R_C], CPAGE_SHIFT, psramRegion[R_C],
+                           pl.ccache >> CPAGE_SHIFT, cpagerTables);
+            ng_cpager_set_hold(cpagerHold);
+            memset(&cpst, 0, sizeof(cpst));
+            xip_cache_clean_all(); // the cache's pages are written past the XIP cache from now on
+            printf("  graphics: paged in 2 KB pages (%lu runs on the card)\n", (unsigned long)sdstream_stats()->runs);
+        }
         if (streamed)
         {
             ng_vcache_init(va, vb, psramRegion[R_VA], pl.vcache / NG_VBLK,
@@ -1561,7 +1807,7 @@ static void startGame(int g)
                    (unsigned long)sdstream_stats()->runs, (unsigned long)sdstream_stats()->first_sector,
                    sdstream_stats()->ccs ? "sector" : "byte");
         }
-        else
+        else if (pl.vcache)
             printf("  samples: they cannot be read while it plays; the rest plays as silence\n");
     }
     if (!ng_start(&rom))
@@ -1581,7 +1827,9 @@ static void startGame(int g)
     holdCore1(false);
     soundStart();
     vstreamOn = streamed; // core1 idle (soundStart()): it looks at the logs from the next frame on
-    sdstream_run(streamed);
+    cpagerOn = paged;
+    cardOn = streamed || paged;
+    sdstream_run(cardOn);
     running = g;
     writeLastGame(g);
     printf("Started %s (%s) in %lu ms; SRAM heap free %lu KB\n", gameTitle(g), gameSet(g),
@@ -2955,10 +3203,14 @@ static struct
     uint32_t pushed, cushion, bufMin, bufMax, bufAvg, lenAvg100, diMin, diMax, rms, logDropped;
     ng_vcache_stats_t vc;  // the samples streamed: the window's
     sdstream_stats_t sd;
+    ng_cpager_stats_t cp;  // the graphics paged: the window's
+    uint32_t cpHolds, cpHoldUs, cpHoldMaxUs, cpGaveUp, cpFailed, cpPages;
     int step; // the next line, 0: none
 } rep;
 static ng_vcache_stats_t vcLast;
 static sdstream_stats_t sdLast;
+static ng_cpager_stats_t cpLast;
+static uint32_t cpHoldsLast, cpHoldUsLast, cpGaveUpLast, cpFailedLast;
 static void reportStep();
 
 static void statsFrame(uint32_t work)
@@ -3054,8 +3306,33 @@ static void statsFrame(uint32_t work)
         rep.sd.errors = d.errors - sdLast.errors;
         rep.sd.poll_us = d.poll_us - sdLast.poll_us;
         rep.sd.poll_us_max = d.poll_us_max;
+        rep.cpPages = d.cpages - sdLast.cpages;
         vcLast = v;
         sdLast = d;
+        // the pager's (core0's)
+        const ng_cpager_stats_t c = *ng_cpager_stats();
+        rep.cp.asked_must = c.asked_must - cpLast.asked_must;
+        rep.cp.asked_ahead = c.asked_ahead - cpLast.asked_ahead;
+        rep.cp.asked_popin = c.asked_popin - cpLast.asked_popin;
+        rep.cp.read = c.read - cpLast.read;
+        rep.cp.popin_rows = c.popin_rows - cpLast.popin_rows;
+        rep.cp.popin_frames = c.popin_frames - cpLast.popin_frames;
+        rep.cp.evicted = c.evicted - cpLast.evicted;
+        rep.cp.dropped = c.dropped - cpLast.dropped;
+        rep.cp.no_slot = c.no_slot - cpLast.no_slot;
+        rep.cp.used_pages = c.used_pages;
+        rep.cp.queue_max = c.queue_max;
+        cpLast = c;
+        rep.cpHolds = cpst.holds - cpHoldsLast;
+        rep.cpHoldUs = cpst.holdUs - cpHoldUsLast;
+        rep.cpHoldMaxUs = cpst.holdMaxUs;
+        rep.cpGaveUp = cpst.gaveUp - cpGaveUpLast;
+        rep.cpFailed = cpst.failed - cpFailedLast;
+        cpHoldsLast = cpst.holds;
+        cpHoldUsLast = cpst.holdUs;
+        cpGaveUpLast = cpst.gaveUp;
+        cpFailedLast = cpst.failed;
+        cpst.holdMaxUs = 0;
     }
     rep.synthAvg = synthFrames ? synthUsSum / synthFrames : 0;
     rep.synthMax = synthUsMax;
@@ -3185,6 +3462,16 @@ static void reportStep()
                  (unsigned long)rep.sd.poll_us, (unsigned long)rep.sd.poll_us_max,
                  (unsigned long)sdstream_stats()->fail_state, (unsigned long)sdstream_stats()->fail_byte,
                  (unsigned long)sdstream_stats()->fail_sector);
+        if (cpagerOn)
+            sout("  graphics paged: %lu holds, %lu us held (longest %lu us), %lu given up; pages asked %lu (picture) "
+                 "%lu (margin) %lu (pop-in), read %lu (reader %lu), failed %lu; pop-in %lu rows in %lu frames; "
+                 "evicted %lu, dropped %lu, no slot %lu, queue max %lu, distinct pages %lu\n",
+                 (unsigned long)rep.cpHolds, (unsigned long)rep.cpHoldUs, (unsigned long)rep.cpHoldMaxUs,
+                 (unsigned long)rep.cpGaveUp, (unsigned long)rep.cp.asked_must, (unsigned long)rep.cp.asked_ahead,
+                 (unsigned long)rep.cp.asked_popin, (unsigned long)rep.cp.read, (unsigned long)rep.cpPages,
+                 (unsigned long)rep.cpFailed, (unsigned long)rep.cp.popin_rows, (unsigned long)rep.cp.popin_frames,
+                 (unsigned long)rep.cp.evicted, (unsigned long)rep.cp.dropped, (unsigned long)rep.cp.no_slot,
+                 (unsigned long)rep.cp.queue_max, (unsigned long)rep.cp.used_pages);
         {
             // the first blocks read, to compare with the file (once)
             static uint32_t shown = 0;
@@ -3570,7 +3857,7 @@ static void processPerFrame()
         xip_ctrl_hw->ctr_hit = 0;
 #endif
         hdmiToCore1(soundOnCore1 && !extAudio());
-        if (vstreamOn && !sdstream_active())
+        if (cardOn && !sdstream_active())
             sdstream_run(1); // after the menu
         fpsOverlayUpdate();
         ng_run_frame(in);
@@ -3579,6 +3866,8 @@ static void processPerFrame()
 #endif
         makeSound();
         pushFrameSound();
+        if (cpagerOn)
+            cpagerService(); // the pages read handed over, the next ones (read ahead) given to the reader
 #if NG_FRAME_STATS
         lastEndRel = tRun - frameStartUs;
         lastSoundUs = time_us_32() - tRun;

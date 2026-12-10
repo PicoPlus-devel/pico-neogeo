@@ -1,7 +1,9 @@
 /*
- * The samples' blocks (neogeo/ng_vcache.h) read from the card while a game
- * runs: the SD card's SPI with DMA, a little at a time from core1's loop
- * (sdstream_poll()), which also makes the sound that asks for them.
+ * The samples' blocks (neogeo/ng_vcache.h) and the sprites' graphics pages
+ * (neogeo/ng_cpager.h) read from the card while a game runs: the SD card's
+ * SPI with DMA, a little at a time from core1's loop (sdstream_poll()), which
+ * also makes the sound that asks for the samples. The graphics' pages are
+ * core0's jobs (sdstream_c_post()), read when no sample block waits.
  *
  * A block is 8 sectors of the sample file, read with READ_MULTIPLE_BLOCK
  * (CMD18); the next block asked for that follows on the card is read on
@@ -33,16 +35,27 @@
 
 
 #define SECTORS (NG_VBLK / 512)
-#define MAX_RUNS 16
+#define MAX_RUNS 48
+#define CJOBS 8 /* the graphics' jobs queued */
 #define TOKEN_US 200000u
 #define READY_US 500000u
 #define BACKOFF_US 50000u
 #define MAX_ERRORS 20
 
+/* The files' places in units of NG_VBLK: the samples' blocks (A's, then
+ * B's), then the graphics' from c_first on. */
 typedef struct
 {
-    uint32_t block, n, sector; /* blocks block .. block + n - 1 from card sector `sector` */
+    uint32_t block, n, sector; /* units block .. block + n - 1 from card sector `sector` */
 } run_t;
+
+typedef struct
+{
+    uint8_t *dst;
+    uint32_t unit, sec0, nsec; /* the unit, its first sector read, how many */
+    uint32_t tag;
+    uint32_t ok;
+} cjob_t;
 
 static struct
 {
@@ -52,6 +65,7 @@ static struct
     run_t run[MAX_RUNS];
     int runs;
     int ok;
+    uint32_t c_unit0, c_first, c_units; /* the graphics' first unit, its byte in the graphics, how many */
     int blocks_addressed; /* SDHC/SDXC: sector numbers, else byte addresses */
 } sd = {.dma_rx = -1, .dma_tx = -1};
 
@@ -72,12 +86,17 @@ static struct
     uint32_t next_sector; /* what the open read gives next */
     uint32_t block;
     uint8_t *dst;
-    int sec;
+    int sec, nsec;
+    uint8_t cjob; /* reading a graphics job (cj[taken % CJOBS]), not a block */
     uint32_t t0;
     int errors;
 } rd;
 
 static sdstream_stats_t st;
+static cjob_t cj[CJOBS];
+static volatile uint32_t cj_post, cj_done; /* core0's posted, core1's done */
+static uint32_t cj_taken;                  /* core1: the jobs started */
+static uint32_t cj_collected;              /* core0: the results taken */
 static uint8_t landing[516] __attribute__((aligned(4)));
 /* the byte the transmit DMA sends while a sector comes in: in SRAM (a DMA
  * read from flash waits for the QMI behind the other cores' accesses, and
@@ -141,17 +160,32 @@ static int map_file(const char *path, uint32_t ofs, uint32_t first, uint32_t blo
 }
 
 int sdstream_open(void *spi, unsigned cs_pin, const char *path, uint32_t va_ofs, uint32_t va_size, uint32_t vb_ofs,
-                  uint32_t vb_size)
+                  uint32_t vb_size, uint32_t c_ofs, uint32_t c_first, uint32_t c_size)
 {
     sd.ok = 0;
     sd.runs = 0;
     memset(&rd, 0, sizeof(rd));
+    memset(cj, 0, sizeof(cj));
+    cj_post = cj_done = cj_taken = cj_collected = 0;
+    sd.c_units = 0;
     if (!spi)
         return 0;
     sd.spi = (spi_inst_t *)spi;
     sd.cs = cs_pin;
     if (!map_file(path, va_ofs, 0, va_size / NG_VBLK) ||
         (vb_size && !map_file(path, vb_ofs, va_size / NG_VBLK, vb_size / NG_VBLK)))
+        return 0;
+    if (c_size > c_first)
+    {
+        if (c_first % NG_VBLK)
+            return 0;
+        sd.c_unit0 = (va_size + vb_size) / NG_VBLK;
+        sd.c_first = c_first;
+        sd.c_units = (c_size - c_first + NG_VBLK - 1) / NG_VBLK;
+        if (!map_file(path, c_ofs + c_first, sd.c_unit0, sd.c_units))
+            return 0;
+    }
+    if (!sd.runs)
         return 0;
     const int ccs = read_ccs();
     if (ccs < 0)
@@ -163,7 +197,7 @@ int sdstream_open(void *spi, unsigned cs_pin, const char *path, uint32_t va_ofs,
         sd.dma_tx = free_channel();
     if (sd.dma_rx < 0 || sd.dma_tx < 0)
         return 0;
-    printf("  samples: card reads on DMA channels %d and %d\n", sd.dma_rx, sd.dma_tx);
+    printf("  card reads on DMA channels %d and %d\n", sd.dma_rx, sd.dma_tx);
     dma_channel_config c = dma_channel_get_default_config((uint)sd.dma_rx);
     channel_config_set_transfer_data_size(&c, DMA_SIZE_8);
     channel_config_set_read_increment(&c, false);
@@ -269,6 +303,16 @@ static int read_ccs(void)
     return ccs;
 }
 
+/* the graphics' job read (or not): its result for core0 */
+static void job_end(uint32_t ok)
+{
+    cj[cj_taken % CJOBS].ok = ok;
+    cj_taken++;
+    __dmb();
+    cj_done = cj_taken;
+    rd.cjob = 0;
+}
+
 static void fail_at(uint32_t byte)
 {
     st.fail_state = rd.state;
@@ -286,7 +330,10 @@ static void fail(void)
             (void)spi_get_hw(sd.spi)->dr;
     }
     close_read();
-    ng_vcache_failed(rd.block);
+    if (rd.cjob)
+        job_end(0);
+    else
+        ng_vcache_failed(rd.block);
     st.errors++;
     if (++rd.errors >= MAX_ERRORS)
         sd.ok = 0; /* the card does not answer: no more reads (misses play silent) */
@@ -332,7 +379,10 @@ static void __attribute__((noinline)) poll_work(void)
                 while (dma_channel_is_busy((uint)sd.dma_rx))
                     ;
                 close_read();
-                ng_vcache_failed(rd.block);
+                if (rd.cjob)
+                    job_end(0); /* asked for again */
+                else
+                    ng_vcache_failed(rd.block);
             }
             else if (rd.open)
                 close_read();
@@ -372,26 +422,47 @@ static void __attribute__((noinline)) poll_work(void)
             /* fall through */
         case IDLE:
         {
+            /* a sample block first, else a graphics' job */
             const int32_t next = ng_vcache_next();
-            if (next < 0)
+            uint32_t sector = ~0u, g;
+            uint8_t *dst;
+            if (next >= 0 && ng_vcache_take(&g, &dst)) /* (no slot free for it: a graphics' job meanwhile) */
+            {
+                sector = sector_of((uint32_t)next);
+                if (sector == ~0u)
+                {
+                    ng_vcache_failed(g);
+                    st.errors++;
+                    break;
+                }
+                rd.block = g;
+                rd.dst = dst;
+                rd.nsec = SECTORS;
+                rd.cjob = 0;
+            }
+            else if (cj_taken != cj_post)
+            {
+                __dmb();
+                const cjob_t *j = &cj[cj_taken % CJOBS];
+                sector = sector_of(j->unit);
+                if (sector == ~0u)
+                {
+                    rd.cjob = 1;
+                    job_end(0);
+                    st.errors++;
+                    break;
+                }
+                sector += j->sec0;
+                rd.dst = j->dst;
+                rd.nsec = (int)j->nsec;
+                rd.cjob = 1;
+            }
+            else
             {
                 if (rd.open)
                     close_read();
                 goto out;
             }
-            const uint32_t sector = sector_of((uint32_t)next);
-            uint32_t g;
-            uint8_t *dst;
-            if (!ng_vcache_take(&g, &dst))
-                goto out;
-            if (sector == ~0u)
-            {
-                ng_vcache_failed(g);
-                st.errors++;
-                break;
-            }
-            rd.block = g;
-            rd.dst = dst;
             rd.sec = 0;
             rd.t0 = time_us_32();
             if (rd.open && sector == rd.next_sector)
@@ -465,7 +536,20 @@ static void __attribute__((noinline)) poll_work(void)
                 goto out;
             sector_done();
             rd.next_sector++;
-            if (++rd.sec == SECTORS)
+            if (rd.cjob && ++rd.sec == rd.nsec)
+            {
+                xip_cache_invalidate_range((uintptr_t)rd.dst - XIP_BASE, (uint32_t)rd.nsec * 512);
+                st.cpages++;
+                rd.errors = 0;
+                rd.state = IDLE;
+                job_end(1);
+            }
+            else if (rd.cjob)
+            {
+                rd.state = TOKEN;
+                rd.t0 = time_us_32();
+            }
+            else if (++rd.sec == SECTORS)
             {
                 xip_cache_invalidate_range((uintptr_t)rd.dst - XIP_BASE, NG_VBLK);
 #if NG_FRAME_STATS
@@ -507,7 +591,7 @@ out:
  * (in SRAM) */
 void __not_in_flash_func(sdstream_poll)(void)
 {
-    if (rd.want == rd.busy && (!rd.want || (rd.state == IDLE && !rd.open && !ng_vcache_waiting)))
+    if (rd.want == rd.busy && (!rd.want || (rd.state == IDLE && !rd.open && !ng_vcache_waiting && cj_taken == cj_post)))
         return;
     if (!sd.ok && !rd.busy)
         return;
@@ -547,6 +631,42 @@ void sdstream_run(int on)
 int sdstream_active(void)
 {
     return sd.ok && rd.want;
+}
+
+int sdstream_c_post(uint32_t tag, uint8_t *dst, uint32_t ofs, uint32_t len)
+{
+    if (!sd.c_units || cj_post - cj_collected >= CJOBS || ofs < sd.c_first || len == 0 || len % 512 || ofs % 512)
+        return 0;
+    const uint32_t rel = ofs - sd.c_first, unit = rel / NG_VBLK, in = rel % NG_VBLK;
+    if (unit >= sd.c_units || in + len > NG_VBLK)
+        return 0; /* within one unit */
+    cjob_t *j = &cj[cj_post % CJOBS];
+    j->dst = dst;
+    j->unit = sd.c_unit0 + unit;
+    j->sec0 = in / 512;
+    j->nsec = len / 512;
+    j->tag = tag;
+    j->ok = 0;
+    __dmb();
+    cj_post = cj_post + 1;
+    return 1;
+}
+
+int sdstream_c_done(uint32_t *tag, int *ok)
+{
+    if (cj_collected == cj_done)
+        return 0;
+    __dmb();
+    const cjob_t *j = &cj[cj_collected % CJOBS];
+    *tag = j->tag;
+    *ok = (int)j->ok;
+    cj_collected++;
+    return 1;
+}
+
+uint32_t sdstream_c_pending(void)
+{
+    return cj_post - cj_collected;
 }
 
 const sdstream_stats_t *sdstream_stats(void)
