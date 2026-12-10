@@ -17,6 +17,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "ng_cpager.h"
 #include "ng_internal.h"
 #include "ng_l0.h"
 
@@ -510,7 +511,15 @@ typedef struct
     const uint16_t *list;
     int i, last, line;
     int y, x, rows, zoom_y, zoom_x;
+    int mode;   /* WALK_DRAW, or a dry run: WALK_PAGER (ng_cpager_need()), WALK_TRACE */
+    int strict; /* WALK_PAGER: the line is the picture's */
 } walk_t;
+#define WALK_DRAW 0
+#define WALK_PAGER 1
+#define WALK_TRACE 2
+/* where the pager's dry runs put the rows they see (ng_cpager_need(), or a
+ * check's collector) */
+static void (*dry_sink)(uint32_t ofs, int must) = ng_cpager_need;
 
 static inline __attribute__((always_inline)) void walk_start(walk_t *w, int line)
 {
@@ -528,6 +537,8 @@ static inline __attribute__((always_inline)) void walk_start(walk_t *w, int line
     w->i = 0;
     w->line = line;
     w->y = w->x = w->rows = w->zoom_y = w->zoom_x = 0;
+    w->mode = WALK_DRAW;
+    w->strict = 0;
 }
 
 /* the next sprite on the line: 0 when there is none */
@@ -613,22 +624,32 @@ static inline __attribute__((always_inline)) int walk_next(walk_t *w, uint32_t *
         const uint32_t ofs = romaddr >> 1;
         if (ofs + 8 > ng.rom.c_size)
             continue; /* past the graphics: transparent */
-        *ofs_out = ofs;
+        if (w->mode != WALK_DRAW)
+        {
+            /* a dry run: nothing drawn; the pager's needs the row's page,
+             * the picture's when the line and the sprite are shown */
+            if (w->mode == WALK_PAGER && ofs >= ng.rom.c_split)
+                dry_sink(ofs, w->strict && !(x >= 0x140 && x <= 0x1f0));
+            continue;
+        }
+        uint32_t at = ofs;
+        if (ng_cpager_active && ofs >= ng.rom.c_split && !ng_cpager_map(ofs, &at))
+            continue; /* its page is not here (asked for): transparent */
+        *ofs_out = at;
         *ent_out = (uint32_t)x | (uint32_t)w->zoom_x << 9 | (uint32_t)(attr & 1) << 13 | (uint32_t)(attr >> 8) << 16;
         return 1;
     }
     return 0;
 }
 
-#ifdef NG_TRACE
-/* The paging study's dry run: the tiles the picture would show from the
- * video RAM as it is now, each line listed (as parse_sprites(), from a list
- * of its own) and walked (walk_next()), nothing of the machine's or the
- * drawing's state touched; m more lines and pixels on each side. */
-static void trace_predict(int set, int m)
+/* A dry run over the picture's lines and m more on each side, and m more
+ * pixels left and right: the tiles the picture would show from the video
+ * RAM as it is now, each line listed (as parse_sprites(), from a list of its
+ * own) and walked (walk_next() in `mode`), nothing of the machine's or the
+ * drawing's state touched. */
+static void dry_run(int mode, int m)
 {
     uint16_t list[MAX_PER_LINE + 1];
-    trace_into = set;
     for (int line = NG_PIC_TOP - m; line < NG_PIC_TOP + NG_H + m; line++)
     {
         int y = 0, rows = 0, count = 0;
@@ -655,10 +676,20 @@ static void trace_predict(int set, int m)
         w.i = 0;
         w.line = line;
         w.y = w.x = w.rows = w.zoom_y = w.zoom_x = 0;
+        w.mode = mode;
+        w.strict = line >= NG_PIC_TOP && line < NG_PIC_TOP + NG_H;
         uint32_t ofs, ent;
         while (walk_next(&w, &ofs, &ent, m))
             ;
     }
+}
+
+#ifdef NG_TRACE
+/* The paging study's dry runs, into a set of the trace */
+static void trace_predict(int set, int m)
+{
+    trace_into = set;
+    dry_run(WALK_TRACE, m);
     trace_into = NG_TRACE_DRAWN;
 }
 
@@ -1322,6 +1353,227 @@ static inline void NG_HOT(run_to_post)(uint32_t post)
         ng_video_work(NULL);
 }
 
+/* The pager's look at the picture to come (ng_cpager.h), at its first
+ * line: the pages it shows, and a margin of lines and pixels around it read
+ * ahead. With the sprites' video RAM writes logged, the rows handed over are
+ * drawn and the log applied first, so the video RAM is the 68000's.
+ *
+ * dry_run() walks each line as the drawing does: 288 lines of 381 sprites.
+ * dry_columns() gives the same tiles (or a few more) column by column: the
+ * sprites in number order, the chains' X as the walk makes it (a chain is
+ * one block, on the same lines); of a column at full size tile k covers its
+ * lines 16k .. 16k + 15, so its tiles shown follow from its Y; a shrunk one
+ * is walked line by line over its own lines. Sprite 0 is walked once more at
+ * the end of each line's list (walk_start()): as a column of its own, or,
+ * chained, from each line's last sprite, which only the walk knows: then
+ * dry_run() does the frame. The 96-sprites-a-line limit is not looked at
+ * (the sprites past it ask for their pages too). */
+#define CPAGER_MARGIN 32
+
+/* the tiles (bits 0..31) of a column at Y y, `rows` high (0: every line),
+ * shrunk to zoom_y, on the dry run's lines (*all) and the picture's (*pic) */
+static void column_tiles(int y, int rows, int zoom_y, int m, uint32_t *all, uint32_t *pic)
+{
+    const int a = NG_PIC_TOP - m, len = NG_H + 2 * m;
+    uint32_t t_all = 0, t_pic = 0;
+    if (zoom_y == 0xff)
+    {
+        const int tiles = rows == 0 || rows >= 0x20 ? 32 : rows;
+        for (int k = 0; k < tiles; k++)
+        {
+            /* the tile's first line, from the run's first and the picture's
+             * (mod 512): it shows when it starts in them or 15 lines before */
+            const int t0 = (y + 16 * k) & 0x1ff;
+            const int d = (t0 - a) & 0x1ff, dp = (t0 - NG_PIC_TOP) & 0x1ff;
+            if (d < len || d > 0x200 - 16)
+            {
+                t_all |= 1u << k;
+                if (dp < NG_H || dp > 0x200 - 16)
+                    t_pic |= 1u << k;
+            }
+        }
+    }
+    else
+        for (int line = a; line < a + len; line++)
+        {
+            if (!on_line(line, y, rows))
+                continue;
+            /* as walk_next() */
+            const int sprite_line = (line - y) & 0x1ff;
+            int zoom_line = sprite_line & 0xff;
+            int invert = (sprite_line >> 8) & 1;
+            if (invert)
+                zoom_line ^= 0xff;
+            if (rows > 0x20)
+            {
+                zoom_line = zoom_line % ((zoom_y + 1) << 1);
+                if (zoom_line > zoom_y)
+                {
+                    zoom_line = ((zoom_y + 1) << 1) - 1 - zoom_line;
+                    invert = !invert;
+                }
+            }
+            int tile = ng_l0[(zoom_y << 8) | zoom_line] >> 4;
+            if (invert)
+                tile ^= 0x1f;
+            t_all |= 1u << tile;
+            if (line >= NG_PIC_TOP && line < NG_PIC_TOP + NG_H)
+                t_pic |= 1u << tile;
+        }
+    *all = t_all;
+    *pic = t_pic;
+}
+
+/* column n's tiles to the sink */
+static void dry_column(int n, int x, int y, int rows, int zoom_y, int m)
+{
+    if (x >= 0x140 + m && x <= 0x1f0 - m)
+        return; /* not shown */
+    const int shown = !(x >= 0x140 && x <= 0x1f0);
+    uint32_t all, pic;
+    column_tiles(y, rows, zoom_y, m, &all, &pic);
+    for (; all; all &= all - 1)
+    {
+        const int tile = __builtin_ctz(all);
+        const unsigned offs = ((unsigned)n << 6) | ((unsigned)tile << 1);
+        const uint16_t attr = ng.vram[offs + 1];
+        uint32_t code = (((uint32_t)attr << 12) & 0xf0000) | ng.vram[offs];
+        if (!ng.anim_disabled)
+        {
+            if (attr & 0x08)
+                code = (code & ~0x07u) | (ng.anim_counter & 0x07);
+            else if (attr & 0x04)
+                code = (code & ~0x03u) | (ng.anim_counter & 0x03);
+        }
+        const uint32_t ofs = ((code << 8) & ng.c_mask) >> 1; /* its first row */
+        if (ofs + 128 > ng.rom.c_size || ofs < ng.rom.c_split)
+            continue;
+        dry_sink(ofs, shown && ((pic >> tile) & 1));
+    }
+}
+
+/* 0: sprite 0 is chained (dry_run() does the frame) */
+static int dry_columns(int m)
+{
+    const uint16_t yc0 = ng.vram[NG_VR_HI_AT(0x8200)];
+    if (yc0 & 0x40)
+        return 0;
+    int y = 0, rows = 0, zoom_y = 0, x = 0, zoom_x = 0;
+    for (int n = 0; n < MAX_SPRITES; n++)
+    {
+        const uint16_t yc = ng.vram[NG_VR_HI_AT(0x8200 | n)];
+        const uint16_t zc = ng.vram[NG_VR_HI_AT(0x8000 | n)];
+        if (yc & 0x40)
+        {
+            x = (x + zoom_x + 1) & 0x1ff;
+            zoom_x = (zc >> 8) & 0x0f;
+        }
+        else
+        {
+            y = 0x200 - (yc >> 7);
+            x = ng.vram[NG_VR_HI_AT(0x8400 | n)] >> 7;
+            zoom_y = zc & 0xff;
+            zoom_x = (zc >> 8) & 0x0f;
+            rows = yc & 0x3f;
+        }
+        if (rows)
+            dry_column(n, x, y, rows, zoom_y, m);
+    }
+    /* sprite 0 at the end of each line's list, a column of its own (rows 0:
+     * on every line) */
+    const uint16_t zc0 = ng.vram[NG_VR_HI_AT(0x8000)];
+    dry_column(0, ng.vram[NG_VR_HI_AT(0x8400)] >> 7, 0x200 - (yc0 >> 7), yc0 & 0x3f, zc0 & 0xff, m);
+    return 1;
+}
+
+static uint32_t dry_exact_runs; /* frames dry_run() did (sprite 0 chained) */
+uint32_t ng_video_dry_exact_runs(void)
+{
+    return dry_exact_runs;
+}
+
+#ifdef NG_TRACE
+/* The host's check (NG_DRYCHECK=1 in the environment): each frame both dry
+ * runs, the columns' tiles a superset of the walk's. */
+#include <stdio.h>
+static int dc_on = -1;
+static uint8_t *dc_map;    /* per tile: bit 0/1 the walk's (seen, picture), 4/5 the columns' */
+static uint32_t *dc_touch; /* the tiles marked */
+static uint32_t dc_n, dc_cap, dc_missing, dc_missing_pic, dc_extra, dc_frames;
+static int dc_shift;
+static void dc_mark(uint32_t ofs, int must)
+{
+    const uint32_t t = ofs >> 7;
+    if (!dc_map[t] && dc_n < dc_cap)
+        dc_touch[dc_n++] = t;
+    dc_map[t] |= (uint8_t)((must ? 3 : 1) << dc_shift);
+}
+static void dc_check(int m)
+{
+    if (dc_on < 0)
+    {
+        const char *e = getenv("NG_DRYCHECK");
+        dc_on = e && *e == '1';
+        if (dc_on)
+        {
+            dc_map = calloc(ng.rom.c_size / 128 + 1, 1);
+            dc_cap = 1u << 20;
+            dc_touch = malloc(dc_cap * sizeof(uint32_t));
+        }
+    }
+    if (!dc_on)
+        return;
+    dc_n = 0;
+    dry_sink = dc_mark;
+    dc_shift = 0;
+    dry_run(WALK_PAGER, m);
+    dc_shift = 4;
+    if (!dry_columns(m))
+        dry_run(WALK_PAGER, m);
+    dry_sink = ng_cpager_need;
+    for (uint32_t i = 0; i < dc_n; i++)
+    {
+        const uint8_t v = dc_map[dc_touch[i]];
+        if ((v & 1) && !(v & 0x10))
+            dc_missing++;
+        if ((v & 2) && !(v & 0x20))
+            dc_missing_pic++;
+        if ((v & 0x10) && !(v & 1))
+            dc_extra++;
+        dc_map[dc_touch[i]] = 0;
+    }
+    dc_frames++;
+}
+void ng_video_dry_check_report(void)
+{
+    if (dc_on > 0)
+        printf("dry check: %u frames; tiles the walk saw and the columns did not: %u (%u of the picture's); "
+               "the columns' more: %u\n",
+               dc_frames, dc_missing, dc_missing_pic, dc_extra);
+}
+#endif
+
+static void cpager_frame(void)
+{
+    if (fbufs)
+    {
+        if (ng.draw_wait && ng_video_pending() > 0)
+            ng.draw_wait();
+        __sync_synchronize();
+        vlog_drain();
+    }
+#ifdef NG_TRACE
+    dc_check(CPAGER_MARGIN);
+#endif
+    ng_cpager_frame_begin();
+    if (!dry_columns(CPAGER_MARGIN))
+    {
+        dry_exact_runs++;
+        dry_run(WALK_PAGER, CPAGER_MARGIN);
+    }
+    ng_cpager_frame_end();
+}
+
 /* the line starts due by now handed over, or drawn */
 void NG_HOT(ng_video_advance)(void)
 {
@@ -1336,10 +1588,14 @@ void NG_HOT(ng_video_advance)(void)
     const uint32_t post = ng.vid_base + (uint32_t)(due - K_FIRST + 1);
     if ((int32_t)(post - ng.vid_post) <= 0)
         return;
-#ifdef NG_TRACE
     if (ng.vid_post == ng.vid_base)
+    {
+#ifdef NG_TRACE
         trace_frame_start();
 #endif
+        if (ng_cpager_active)
+            cpager_frame();
+    }
     if (ng.draw_wait)
     {
         __sync_synchronize(); /* what the rows show, before they are handed over */
@@ -1370,10 +1626,14 @@ void ng_video_frame_end(void)
     if (!ng.draw_on)
         return;
     const uint32_t end = ng.vid_base + K_N;
-#ifdef NG_TRACE
     if (ng.vid_post == ng.vid_base)
+    {
+#ifdef NG_TRACE
         trace_frame_start();
 #endif
+        if (ng_cpager_active)
+            cpager_frame();
+    }
     if (ng.draw_wait)
     {
         __sync_synchronize();

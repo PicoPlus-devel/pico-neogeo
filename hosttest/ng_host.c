@@ -84,6 +84,13 @@
  *   --va-limit N   only the first N bytes of the ADPCM-A samples (the rest
  *                  silent)
  *   --draw-every N only every Nth frame drawn (a board running late)
+ *   --cpager CACHE_KB,PAGE_KB[,STATIC_KB]  the sprites' graphics through the
+ *                  pager (neogeo/ng_cpager.h): STATIC_KB stay, the rest in
+ *                  pages through a cache, from a model of the card; the
+ *                  machine runs the same, pictures differ where rows pop in
+ *   --card spi|sdio12|sdio20  the card's model (--cpager; pagesim's)
+ *   --slack MS     a hold's time per frame that shows no picture twice
+ *   --popins FILE  per frame with pop-in: frame, rows, mid-picture writes
  *   --board-audio  the board's sound: 735 samples a frame at 44.1 kHz
  *
  * The summary at the end gives the host time per frame of the core and of
@@ -99,6 +106,7 @@
 #include "ng.h"
 #include "ng_internal.h" /* --hash */
 #include "ng_synth.h"
+#include "ng_cpager.h"
 #include "ng_vcache.h"
 #include "ng_ymfm.h"
 #include "ngo.h"
@@ -353,6 +361,116 @@ static void tick_draw(void)
         ng_video_work(NULL);
 }
 
+/* --cpager: the sprites' graphics paged in (neogeo/ng_cpager.h), the card
+ * played by a model of its time, as hosttest/pagesim.c's: per run of
+ * consecutive pages an access time and the bytes at the card's rate; the
+ * machine holds while the picture's pages are read; in each frame 60% of
+ * its time is the card's for the rest (pop-ins, then the margin's pages).
+ * The first 600 frames (the game's start) are counted apart. */
+#define CP_FRAME_MS (1000.0 / 60.0)
+#define CP_STARTUP 600
+typedef struct
+{
+    const char *name;
+    double bytes_per_ms, access_ms;
+} cp_card_t;
+static const cp_card_t cp_cards[] = {
+    {"spi", 2.0 * 1024 * 1024 / 1000, 0.5},
+    {"sdio12", 12.0 * 1024 * 1024 / 1000, 0.25},
+    {"sdio20", 20.0 * 1024 * 1024 / 1000, 0.2},
+};
+static struct
+{
+    const uint8_t *src; /* the whole graphics, as the card holds them */
+    cp_card_t card;
+    double slack_ms;
+    int frame;
+    uint32_t page;
+    uint32_t *taken; /* a hold's pages */
+    /* counted from frame CP_STARTUP on */
+    double hold_ms, hold_max_ms, startup_hold_ms, bg_ms;
+    uint32_t holds, holds_big, stalls, stalls_small, frames_lost, pages_held, pages_bg, popin_frames;
+    uint64_t bytes;
+    FILE *popins;
+    uint32_t mid_before; /* the frame's first count of video RAM writes during its lines */
+} cp;
+
+static int cmp_u32(const void *a, const void *b)
+{
+    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* reading pages (sorted), consecutive ones as one run */
+static double cp_read_ms(uint32_t *pages, uint32_t n)
+{
+    qsort(pages, n, sizeof(uint32_t), cmp_u32);
+    double ms = 0;
+    for (uint32_t i = 0; i < n;)
+    {
+        uint32_t j = i + 1;
+        while (j < n && pages[j] == pages[j - 1] + 1)
+            j++;
+        ms += cp.card.access_ms + (double)(j - i) * cp.page / cp.card.bytes_per_ms;
+        i = j;
+    }
+    return ms;
+}
+
+static int cp_read_one(uint32_t *page)
+{
+    uint8_t *dst;
+    uint32_t ofs, len;
+    if (!ng_cpager_take(page, &dst, &ofs, &len))
+        return 0;
+    memcpy(dst, cp.src + ofs, len);
+    ng_cpager_filled(*page);
+    return 1;
+}
+
+/* the machine held: the picture's pages read */
+static void cp_hold(void)
+{
+    uint32_t n = 0, p;
+    while (ng_cpager_urgent() > 0 && n < 4096 && cp_read_one(&p))
+        cp.taken[n++] = p;
+    const double ms = cp_read_ms(cp.taken, n);
+    cp.bytes += (uint64_t)n * cp.page;
+    if (cp.frame < CP_STARTUP)
+    {
+        cp.startup_hold_ms += ms;
+        return;
+    }
+    cp.holds++;
+    cp.pages_held += n;
+    cp.hold_ms += ms;
+    if (ms > cp.hold_max_ms)
+        cp.hold_max_ms = ms;
+    const int big = n >= 8; /* a scene change, roughly (pagesim: 8 new pages and half the picture's) */
+    cp.holds_big += (uint32_t)big;
+    if (ms > cp.slack_ms)
+    {
+        cp.stalls++;
+        cp.stalls_small += (uint32_t)!big;
+        cp.frames_lost += (uint32_t)((ms - cp.slack_ms) / CP_FRAME_MS) + 1;
+    }
+}
+
+/* the frame's spare card time: pop-ins, then the margin's pages */
+static void cp_background(void)
+{
+    double budget = CP_FRAME_MS * 0.6;
+    uint32_t last = 0xffffffffu, p;
+    while (budget > 0 && cp_read_one(&p))
+    {
+        budget -= (p == last + 1 ? 0 : cp.card.access_ms) + cp.page / cp.card.bytes_per_ms;
+        last = p;
+        cp.bytes += cp.page;
+        if (cp.frame >= CP_STARTUP)
+            cp.pages_bg++;
+    }
+}
+
 /* the game's name from its argument: the folder's name, or the copy's
  * without .NGO */
 static void game_name(const char *arg, char *out, size_t n)
@@ -379,6 +497,8 @@ static void usage(void)
                     "       [--vstream CACHE_KB,KB_A_FRAME] [--make-ngo FILE] [--right] [--continue N] [--poke A=V]\n"
                     "       [--ramlog FILE N] [--ymlog F G] [--state-hash FILE] [--tick N] [--c-split N] [--z80-hot N]\n"
                     "       [--va-limit N] [--draw-every N] [--live] [--scale N]\n"
+                    "       [--cpager CACHE_KB,PAGE_KB[,STATIC_KB]] [--card spi|sdio12|sdio20] [--slack MS]\n"
+                    "       [--popins FILE]\n"
                     "<set-dir> may also be a game's optimized copy, <set>.NGO\n"
                     "with --live, <frames> 0 runs until the window is closed\n");
     exit(2);
@@ -536,6 +656,9 @@ int main(int argc, char **argv)
     const char *dir = argv[1];
     int frames = atoi(argv[2]);
     int live = 0, live_scale = 3;
+    uint32_t cp_cache_kb = 0, cp_page_kb = 0, cp_static_kb = 0;
+    const char *cp_card_name = "spi", *popins_path = NULL;
+    double cp_slack = 6.0;
     const char *outdir = "hosttest/out", *wav_path = NULL, *hash_path = NULL, *trace_path = NULL;
     const char *state_hash_path = NULL;
     const char *profile_path = NULL, *bios_path = NULL;
@@ -661,6 +784,17 @@ int main(int argc, char **argv)
             board_audio = 1; /* the board's: 735 samples a frame at 44.1 kHz */
         else if (!strcmp(a, "--live"))
             live = 1;
+        else if (!strcmp(a, "--cpager") && more)
+        {
+            if (sscanf(argv[++i], "%u,%u,%u", &cp_cache_kb, &cp_page_kb, &cp_static_kb) < 2)
+                usage();
+        }
+        else if (!strcmp(a, "--card") && more)
+            cp_card_name = argv[++i];
+        else if (!strcmp(a, "--slack") && more)
+            cp_slack = atof(argv[++i]);
+        else if (!strcmp(a, "--popins") && more)
+            popins_path = argv[++i];
         else if (!strcmp(a, "--scale") && more)
             live_scale = atoi(argv[++i]);
         else if (!strcmp(a, "--bios") && more)
@@ -766,6 +900,53 @@ int main(int argc, char **argv)
         rom.c_split = c_split;
         printf("graphics: %u KB, then %u KB elsewhere\n", c_split >> 10, (rom.c_size - c_split) >> 10);
     }
+    uint8_t *cp_mem = NULL;
+    void *cp_tables = NULL;
+    uint32_t cp_split = 0, cp_shift = 0, cp_slots = 0;
+    if (cp_cache_kb)
+    {
+        /* the graphics paged: the first STATIC_KB stay, the rest through a
+         * cache of CACHE_KB filled from a copy of them (the card) */
+        while ((1u << cp_shift) < cp_page_kb * 1024u)
+            cp_shift++;
+        cp.page = 1u << cp_shift;
+        cp_split = (cp_static_kb * 1024u) & ~(cp.page - 1);
+        if (cp_shift < 11 || cp_shift > 16 || (1u << cp_shift) != cp_page_kb * 1024u || cp_split >= rom.c_size ||
+            c_split)
+        {
+            fprintf(stderr, "--cpager: a page of 2-64 KB (a power of two), less static than the graphics, no "
+                            "--c-split\n");
+            return 2;
+        }
+        int k = -1;
+        for (int j = 0; j < (int)(sizeof(cp_cards) / sizeof(cp_cards[0])); j++)
+            if (!strcmp(cp_card_name, cp_cards[j].name))
+                k = j;
+        if (k < 0)
+            usage();
+        cp.card = cp_cards[k];
+        const double fill = 16.0 * 1024 * 1024 / 1000; /* into PSRAM, as pagesim's */
+        if (cp.card.bytes_per_ms > fill)
+            cp.card.bytes_per_ms = fill;
+        cp.slack_ms = cp_slack;
+        uint8_t *src = (uint8_t *)malloc(rom.c_size);
+        memcpy(src, rom.c, rom.c_size);
+        cp.src = src;
+        memset((uint8_t *)rom.c + cp_split, 0xa5, rom.c_size - cp_split); /* not read: the pager's */
+        cp_slots = cp_cache_kb * 1024u / cp.page;
+        cp_mem = (uint8_t *)malloc((size_t)cp_slots << cp_shift);
+        memset(cp_mem, 0x5a, (size_t)cp_slots << cp_shift);
+        cp_tables = malloc(ng_cpager_table_bytes(rom.c_size, cp_split, cp_shift, cp_slots));
+        cp.taken = (uint32_t *)malloc(4096 * sizeof(uint32_t));
+        rom.c_hi = cp_mem;
+        rom.c_split = cp_split;
+        if (popins_path)
+            cp.popins = fopen(popins_path, "w");
+        printf("graphics paged: %u KB static, %u KB in pages of %u KB through a cache of %u KB; card %s, slack %.1f "
+               "ms\n",
+               cp_split >> 10, (rom.c_size - cp_split) >> 10, cp.page >> 10, cp_slots * (cp.page >> 10),
+               cp.card.name, cp.slack_ms);
+    }
     if (va_limit && va_limit < rom.va_size)
     {
         printf("samples A: %u KB of %u KB\n", va_limit >> 10, rom.va_size >> 10);
@@ -786,6 +967,16 @@ int main(int argc, char **argv)
     ng_set_vram_cold(vram_cold);
     static uint16_t palette_ram[NG_PALETTE_WORDS];
     ng_set_palette_ram(palette_ram);
+    if (cp_mem)
+    {
+        ng_cpager_init(rom.c_size, cp_split, cp_shift, cp_mem, cp_slots, cp_tables);
+        ng_cpager_set_hold(cp_hold);
+        if (!ng_cpager_active)
+        {
+            fprintf(stderr, "--cpager: the pager did not start\n");
+            return 2;
+        }
+    }
     if (!ng_start(&rom))
     {
         fprintf(stderr, "the data does not make a cartridge\n");
@@ -960,8 +1151,19 @@ int main(int argc, char **argv)
                 *w = (o & 1) ? (uint16_t)((*w & 0xff00u) | poke_v[k]) : (uint16_t)((*w & 0x00ffu) | (poke_v[k] << 8));
             }
         const double t0 = now_s();
+        cp.frame = f;
+        cp.mid_before = ng_stats()->vram_writes_mid;
         ng_run_frame(in);
         frames_run = f + 1;
+        if (ng_cpager_active)
+        {
+            if (cp.popins && ng_cpager_frame_popins())
+                fprintf(cp.popins, "%d %u %u\n", f, ng_cpager_frame_popins(),
+                        ng_stats()->vram_writes_mid - cp.mid_before);
+            if (f >= CP_STARTUP && ng_cpager_frame_popins())
+                cp.popin_frames++;
+            cp_background();
+        }
 #ifdef NG_DRAWSTATS
         {
             extern uint64_t ng_ds[8];
@@ -1191,6 +1393,32 @@ int main(int argc, char **argv)
             fwrite(audio, 4, (size_t)n, wav);
             wav_samples += (uint32_t)n;
         }
+    }
+    if (ng_cpager_active)
+    {
+        const ng_cpager_stats_t *c = ng_cpager_stats();
+        const int play = frames > CP_STARTUP ? frames - CP_STARTUP : 0;
+        const double wall = play * CP_FRAME_MS + cp.hold_ms, minutes = play * CP_FRAME_MS / 60000.0;
+        const double pm = minutes > 0 ? 1.0 / minutes : 0;
+        printf("cpager (from frame %d, %.1f minutes): held %.2f%% of the time, %u holds (%.2f a minute with fewer than "
+               "8 pages, %.2f with more), longest %.0f ms\n",
+               CP_STARTUP, minutes, wall > 0 ? 100.0 * cp.hold_ms / wall : 0, cp.holds,
+               (cp.holds - cp.holds_big) * pm, cp.holds_big * pm, cp.hold_max_ms);
+        printf("cpager: stalls (holds over %.1f ms) %u, %.2f a minute with fewer than 8 pages, %u frames shown twice "
+               "(%.3f%%)\n",
+               cp.slack_ms, cp.stalls, cp.stalls_small * pm, cp.frames_lost, play ? 100.0 * cp.frames_lost / play : 0);
+        printf("cpager: pop-in in %.2f frames a minute (%u rows in all); start (first %d frames) held %.0f ms; card %.1f "
+               "MB a minute\n",
+               cp.popin_frames * pm, c->popin_rows, CP_STARTUP, cp.startup_hold_ms,
+               minutes > 0 ? (double)cp.bytes / 1048576.0 / (frames * CP_FRAME_MS / 60000.0) : 0);
+        printf("cpager: pages asked for %u (picture) %u (margin) %u (pop-in), read %u (%u held, %u in the background), "
+               "%u distinct (%u KB); evicted %u, dropped %u, no slot %u, queue max %u\n",
+               c->asked_must, c->asked_ahead, c->asked_popin, c->read, cp.pages_held, cp.pages_bg, c->used_pages,
+               c->used_pages * (cp.page >> 10), c->evicted, c->dropped, c->no_slot, c->queue_max);
+        printf("cpager: dry runs line by line (sprite 0 chained): %u\n", ng_video_dry_exact_runs());
+        ng_video_dry_check_report();
+        if (cp.popins)
+            fclose(cp.popins);
     }
     if (vs_cache_kb)
     {

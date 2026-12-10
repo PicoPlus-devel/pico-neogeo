@@ -189,6 +189,10 @@ The following options reproduce a board's limits, and do change the output:
 | `--vstream CACHE_KB,KB_A_FRAME` | Plays the ADPCM samples through a cache of CACHE_KB, reading KB_A_FRAME into it per frame, with the sound made one frame after the machine, as the board does when the samples do not fit. The machine runs the same; the sound file differs. |
 | `--va-limit N` | Keeps only the first N bytes of the ADPCM-A samples; the rest plays as silence. |
 | `--draw-every N` | Draws only every Nth frame, as a board that is running late. |
+| `--cpager CACHE_KB,PAGE_KB[,STATIC_KB]` | Reads the sprites' graphics through the board's pager (`neogeo/ng_cpager.c`): the first STATIC_KB stay in memory, the rest is read in pages of PAGE_KB into a cache of CACHE_KB, from a model of the SD card. See [The graphics pager](#the-graphics-pager). The machine runs the same; pictures differ in the frames with pop-in. |
+| `--card spi\|sdio12\|sdio20` | With `--cpager`: the card's model, as `pagesim`'s (default `spi`). |
+| `--slack MS` | With `--cpager`: the time per frame a hold may take without showing a picture twice (default 6). |
+| `--popins FILE` | With `--cpager`: one line per frame with pop-in: the frame, the rows left out, and the video RAM writes made while the picture was drawn. |
 
 ### Optimized copy
 
@@ -257,6 +261,45 @@ It prints the share of time held, the number and length of the holds, and how ma
 | `--no-margin` | No reading ahead of the sprites about to come into view. |
 | `--csv` | One CSV line instead of the report. |
 | `--sweep` | Runs the full grid of page sizes, caches, cards and layouts, one CSV line each. |
+
+## The graphics pager
+
+`--cpager` runs the pager the board will use for games whose graphics do not fit in memory. The card is a model with `pagesim`'s timing, so the two can be compared on the same run.
+
+```sh
+# KOF '98, 15 minutes of scripted play: 8.8 MB of the graphics in memory, the rest in 2 KB pages
+# through a 6.5 MB cache, over SPI
+./hosttest/ng_host_o2 $ROMS/kof98 55800 --no-sound --start 1800 --play 1900 --continue 600 \
+    --cpager 6656,2,9020 --card spi
+#   cpager (from frame 600, 15.3 minutes): held 0.29% of the time, 1092 holds (...), longest 9 ms
+#   cpager: stalls (holds over 6.0 ms) 13, 0.78 a minute with fewer than 8 pages, 13 frames shown twice (0.024%)
+```
+
+How it works:
+
+- At the first line of each picture, the pager looks at the sprites in video RAM and lists the pages the picture will show. It also lists the pages of sprites up to 32 lines and 32 pixels outside the picture, to be read ahead.
+- If a page the picture shows is missing, the machine holds until it has been read. On the board, the last picture stays on the screen meanwhile.
+- In the rest of each frame, 60% of the frame's time is given to the card for pages read ahead.
+- A page that is missing when its row is drawn is left out (pop-in) and read for the next frame. This happens only when the game changes sprites while the picture is drawn.
+
+The summary counts from frame 600 on, so the game's start is reported apart:
+
+- **held:** the share of the time the machine was held.
+- **holds:** the number of holds, split into holds of fewer than 8 pages and of more (roughly, scene changes).
+- **stalls:** holds longer than `--slack`, each of which shows a picture twice or more.
+- **pop-in:** frames a minute with rows left out.
+- **card:** the data read, in MB a minute.
+
+Paging must never change the machine. A paged run's `--state-hash` file equals a plain run's, and its pictures differ only in the frames `--popins` lists:
+
+```sh
+./hosttest/ng_host_o2 $ROMS/mslug 6000 --no-sound --start 1800 --play 1900 --state-hash a.s --hash a.h
+./hosttest/ng_host_o2 $ROMS/mslug 6000 --no-sound --start 1800 --play 1900 --state-hash b.s --hash b.h \
+    --cpager 512,2 --popins b.pop
+cmp a.s b.s && echo "machine identical"
+```
+
+With `NG_DRYCHECK=1` in the environment, a paged run also checks each frame's page list, made sprite by sprite, against a walk over every line of the picture, and prints the tiles the list missed (must be 0).
 
 ## Helper scripts
 

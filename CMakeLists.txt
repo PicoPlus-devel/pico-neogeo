@@ -92,6 +92,7 @@ set(NG_CORE_SRC
     neogeo/ng_video.c
     neogeo/ng_fetch.c
     neogeo/ng_vcache.c
+    neogeo/ng_cpager.c
     neogeo/ng_ym.c
     neogeo/ng_synth.c
     neogeo/ng_fm.c

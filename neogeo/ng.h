@@ -249,6 +249,10 @@ ng_ym_log_t ng_ym_take_log(void);
 #define NG_TRACE_SETS 3
 #define NG_TRACE_MARGIN_PX 32
 void ng_trace_tiles(int on);
+/* the pager's dry runs done line by line (sprite 0 chained) */
+uint32_t ng_video_dry_exact_runs(void);
+/* host builds (NG_TRACE): NG_DRYCHECK=1's result */
+void ng_video_dry_check_report(void);
 const uint32_t *ng_frame_tiles(int set, int *n);
 
 #ifdef __cplusplus
