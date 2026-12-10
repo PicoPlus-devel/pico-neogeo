@@ -282,48 +282,73 @@ void ng_anim_tick(void)
         ng.anim_frame_counter--;
 }
 
-/* --- Tracing (the paging study) --------------------------------------------------- */
+/* --- Tracing (the paging study; NG_TRACE, the host's build) ---------------------- */
 
-static uint8_t *trace_seen; /* a bit per tile */
-static uint32_t *trace_list;
-static int trace_n, trace_cap;
+#ifdef NG_TRACE
+typedef struct
+{
+    uint8_t *seen; /* a bit per tile */
+    uint32_t *list;
+    int n, cap;
+} tset_t;
+static tset_t tsets[NG_TRACE_SETS];
+static int trace_on, trace_into; /* the set walk_next()'s tiles go to */
 
 void ng_trace_tiles(int on)
 {
-    if (!on)
+    if (!on || trace_on)
         return;
     const uint32_t tiles = (ng.c_mask + 1) >> 8;
-    trace_seen = (uint8_t *)calloc(tiles / 8 + 1, 1);
-    trace_cap = 1 << 16;
-    trace_list = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)trace_cap);
+    for (int s = 0; s < NG_TRACE_SETS; s++)
+    {
+        tsets[s].seen = (uint8_t *)calloc(tiles / 8 + 1, 1);
+        tsets[s].cap = 1 << 16;
+        tsets[s].list = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)tsets[s].cap);
+    }
+    trace_on = 1;
 }
 
 static void trace_tile(uint32_t tile)
 {
-    if (trace_seen[tile >> 3] & (1u << (tile & 7)))
+    tset_t *t = &tsets[trace_into];
+    if (t->seen[tile >> 3] & (1u << (tile & 7)))
         return;
-    trace_seen[tile >> 3] |= (uint8_t)(1u << (tile & 7));
-    if (trace_n == trace_cap)
+    t->seen[tile >> 3] |= (uint8_t)(1u << (tile & 7));
+    if (t->n == t->cap)
     {
-        trace_cap *= 2;
-        trace_list = (uint32_t *)realloc(trace_list, sizeof(uint32_t) * (size_t)trace_cap);
+        t->cap *= 2;
+        t->list = (uint32_t *)realloc(t->list, sizeof(uint32_t) * (size_t)t->cap);
     }
-    trace_list[trace_n++] = tile;
+    t->list[t->n++] = tile;
 }
 
-const uint32_t *ng_frame_tiles(int *n)
+const uint32_t *ng_frame_tiles(int set, int *n)
 {
-    if (!trace_list)
+    if (!trace_on || set < 0 || set >= NG_TRACE_SETS)
     {
         *n = 0;
         return NULL;
     }
-    for (int i = 0; i < trace_n; i++)
-        trace_seen[trace_list[i] >> 3] = 0;
-    *n = trace_n;
-    trace_n = 0;
-    return trace_list;
+    tset_t *t = &tsets[set];
+    for (int i = 0; i < t->n; i++)
+        t->seen[t->list[i] >> 3] = 0;
+    *n = t->n;
+    t->n = 0;
+    return t->list;
 }
+#else
+void ng_trace_tiles(int on)
+{
+    (void)on;
+}
+
+const uint32_t *ng_frame_tiles(int set, int *n)
+{
+    (void)set;
+    *n = 0;
+    return NULL;
+}
+#endif
 
 /* --- The sprites --------------------------------------------------------------------- */
 
@@ -506,7 +531,9 @@ static inline __attribute__((always_inline)) void walk_start(walk_t *w, int line
 }
 
 /* the next sprite on the line: 0 when there is none */
-static inline __attribute__((always_inline)) int walk_next(walk_t *w, uint32_t *ofs_out, uint32_t *ent_out)
+/* xm: pixels more left and right taken as shown (the paging study's dry
+ * run; 0 everywhere else) */
+static inline __attribute__((always_inline)) int walk_next(walk_t *w, uint32_t *ofs_out, uint32_t *ent_out, int xm)
 {
     const int line = w->line;
     while (w->i <= w->last)
@@ -529,7 +556,7 @@ static inline __attribute__((always_inline)) int walk_next(walk_t *w, uint32_t *
         }
         const int x = w->x, zoom_y = w->zoom_y;
         DS(0);
-        if (x >= 0x140 && x <= 0x1f0)
+        if (x >= 0x140 + xm && x <= 0x1f0 - xm)
         {
             DS(1);
             continue;
@@ -578,8 +605,10 @@ static inline __attribute__((always_inline)) int walk_next(walk_t *w, uint32_t *
         if (attr & 0x02)
             sprite_y ^= 0x0f;
         const uint32_t romaddr = ((code << 8) | ((uint32_t)sprite_y << 4)) & ng.c_mask;
-        if (trace_list)
+#ifdef NG_TRACE
+        if (trace_on)
             trace_tile(romaddr >> 8);
+#endif
         /* the row's 16 pixels, packed (ng_c_pack): 8 bytes */
         const uint32_t ofs = romaddr >> 1;
         if (ofs + 8 > ng.rom.c_size)
@@ -590,6 +619,58 @@ static inline __attribute__((always_inline)) int walk_next(walk_t *w, uint32_t *
     }
     return 0;
 }
+
+#ifdef NG_TRACE
+/* The paging study's dry run: the tiles the picture would show from the
+ * video RAM as it is now, each line listed (as parse_sprites(), from a list
+ * of its own) and walked (walk_next()), nothing of the machine's or the
+ * drawing's state touched; m more lines and pixels on each side. */
+static void trace_predict(int set, int m)
+{
+    uint16_t list[MAX_PER_LINE + 1];
+    trace_into = set;
+    for (int line = NG_PIC_TOP - m; line < NG_PIC_TOP + NG_H + m; line++)
+    {
+        int y = 0, rows = 0, count = 0;
+        for (int n = 0; n < MAX_SPRITES && count < MAX_PER_LINE; n++)
+        {
+            const uint16_t yc = ng.vram[NG_VR_HI_AT(0x8200 | n)];
+            if (!(yc & 0x40))
+            {
+                y = 0x200 - (yc >> 7);
+                rows = yc & 0x3f;
+            }
+            if (rows != 0 && on_line(line, y, rows))
+                list[count++] = (uint16_t)n;
+        }
+        list[count] = 0;
+        walk_t w;
+        w.list = list;
+        int last = count - 1;
+        if (last == 0 && list[0] == 0)
+            last = -1;
+        if (last != MAX_PER_LINE - 1)
+            last++;
+        w.last = last;
+        w.i = 0;
+        w.line = line;
+        w.y = w.x = w.rows = w.zoom_y = w.zoom_x = 0;
+        uint32_t ofs, ent;
+        while (walk_next(&w, &ofs, &ent, m))
+            ;
+    }
+    trace_into = NG_TRACE_DRAWN;
+}
+
+/* at the picture's first line start (before it is handed over) */
+static void trace_frame_start(void)
+{
+    if (!trace_on)
+        return;
+    trace_predict(NG_TRACE_FORESEEN, 0);
+    trace_predict(NG_TRACE_MARGIN, NG_TRACE_MARGIN_PX);
+}
+#endif
 
 /* where a row's 8 bytes are (flash or PSRAM) */
 static inline const uint8_t *c_row(uint32_t ofs)
@@ -785,7 +866,7 @@ static void NG_HOT(draw_sprites)(int line, uint16_t *dst, const uint16_t *pens)
     walk_start(&w, line);
     uint32_t ofs, ent[8], rows[16];
     int k = 0;
-    while (walk_next(&w, &ofs, &ent[k]))
+    while (walk_next(&w, &ofs, &ent[k], 0))
     {
         const uint32_t *p = (const uint32_t *)(const void *)c_row(ofs);
         rows[2 * k] = p[0];
@@ -942,7 +1023,7 @@ static bool NG_HOT(stage_f)(uint32_t n, int row)
     walk_start(&w, row + NG_PIC_TOP);
     uint32_t ofs, ent;
     int k = 0;
-    while (walk_next(&w, &ofs, &ent))
+    while (walk_next(&w, &ofs, &ent, 0))
     {
         f->ent[k] = ent;
         f->w[FSRC + k] = ng_fetch_src(c_row(ofs), ofs);
@@ -1255,6 +1336,10 @@ void NG_HOT(ng_video_advance)(void)
     const uint32_t post = ng.vid_base + (uint32_t)(due - K_FIRST + 1);
     if ((int32_t)(post - ng.vid_post) <= 0)
         return;
+#ifdef NG_TRACE
+    if (ng.vid_post == ng.vid_base)
+        trace_frame_start();
+#endif
     if (ng.draw_wait)
     {
         __sync_synchronize(); /* what the rows show, before they are handed over */
@@ -1285,6 +1370,10 @@ void ng_video_frame_end(void)
     if (!ng.draw_on)
         return;
     const uint32_t end = ng.vid_base + K_N;
+#ifdef NG_TRACE
+    if (ng.vid_post == ng.vid_base)
+        trace_frame_start();
+#endif
     if (ng.draw_wait)
     {
         __sync_synchronize();

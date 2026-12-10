@@ -235,10 +235,21 @@ typedef struct
 /* the log of the frame just run; valid until the next ng_run_frame() */
 ng_ym_log_t ng_ym_take_log(void);
 
-/* the visible tiles of each line (the paging study, --trace): the sprite
- * tile codes drawn in the frame, 0xffffffff-ended; NULL unless enabled */
+/* The paging study (ng_host --trace; host builds with NG_TRACE only): per
+ * frame three sets of sprite tiles (16x16 codes, 128 bytes each in the
+ * graphics): NG_TRACE_DRAWN the tiles the frame drew; NG_TRACE_FORESEEN those
+ * a look at the picture's first line could know, a dry run of the picture
+ * over the video RAM as it is then (before any write made while it is
+ * shown); NG_TRACE_MARGIN the same with NG_TRACE_MARGIN_PX more lines above
+ * and below and pixels left and right. ng_frame_tiles() returns a set (NULL
+ * unless enabled) and empties it. */
+#define NG_TRACE_DRAWN 0
+#define NG_TRACE_FORESEEN 1
+#define NG_TRACE_MARGIN 2
+#define NG_TRACE_SETS 3
+#define NG_TRACE_MARGIN_PX 32
 void ng_trace_tiles(int on);
-const uint32_t *ng_frame_tiles(int *n);
+const uint32_t *ng_frame_tiles(int set, int *n);
 
 #ifdef __cplusplus
 }

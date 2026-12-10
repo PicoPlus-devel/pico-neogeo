@@ -28,15 +28,28 @@
  *   --keys F:MASK  hold inputs MASK (NG_IN_*, hex) from frame F for 6 frames
  *   --hold MASK F G  hold inputs MASK (hex) from frame F to frame G (up to 8)
  *   --play F       from frame F: moves and buttons in a fixed pattern
+ *   --right        with --play: right three moves of four (the side-scrollers
+ *                  get on)
+ *   --continue N   with --play: Start pressed every N frames as well (to go
+ *                  on after a game over; the paging study's long traces)
  *   --reset F      press the reset button at frame F
  *   --stats        a line per second with what the machine did
- *   --trace FILE   per frame, the sprite tiles drawn (binary: frame, count,
- *                  tiles, all uint32), for the paging study
+ *   --trace FILE   per frame, the sprite tiles drawn, foreseen at the
+ *                  picture's first line, and foreseen with a margin (ng.h
+ *                  NG_TRACE_*), for the paging study (hosttest/pagesim.c).
+ *                  Binary, all uint32: "NGT2", the graphics' bytes, the
+ *                  margin; then per frame its number and per set the tiles
+ *                  that came and went since the frame before: n_add, n_del,
+ *                  the added, the gone
  *   --profile FILE the 68000's instructions per 4 KB page and per handler
  *   --pcs F        print the CPUs' PCs at the end of frames F..F+59
  *   --no-sound     no synthesis (the core still runs the Z80 and the flags)
  *   --video FILE   every frame as raw RGB24 (320x224), for
  *                  ffmpeg -f rawvideo -pix_fmt rgb24 -s 320x224 -r 59.185 -i FILE
+ *   --ramlog FILE N  append the 68000's RAM (64 KB, big-endian) every N frames
+ *   --poke A=V     from --play's frame on, the RAM byte at 68000 address A
+ *                  set to V before every frame (up to 8; the paging study's
+ *                  long traces: endless lives and the like)
  *   --dumpram F    write the 68000's RAM (big-endian, as the 68000 sees it)
  *                  at the end of frame F as DIR/ram_F.bin
  *
@@ -313,6 +326,65 @@ static void usage(void)
     exit(2);
 }
 
+/* --trace: a set's tiles that came and went since the frame before (the
+ * sets are written in the order 2, 1, 0 each frame, see ng.h) */
+#define TRACE_TILES (1u << 20) /* up to 128 MB of graphics */
+static uint32_t trace_distinct; /* the tiles drawn at least once */
+static void trace_delta(FILE *f, int s, const uint32_t *tiles, int n)
+{
+    static uint8_t *had[NG_TRACE_SETS], *now;
+    static uint32_t *prev[NG_TRACE_SETS], *adds, *dels;
+    static int nprev[NG_TRACE_SETS], cap[NG_TRACE_SETS], dcap;
+    if (!now)
+        now = (uint8_t *)calloc(TRACE_TILES, 1);
+    if (!had[s])
+        had[s] = (uint8_t *)calloc(TRACE_TILES, 1);
+    if (dcap < n + nprev[s])
+    {
+        dcap = (n + nprev[s]) * 2 + 1024;
+        adds = (uint32_t *)realloc(adds, sizeof(uint32_t) * (size_t)dcap);
+        dels = (uint32_t *)realloc(dels, sizeof(uint32_t) * (size_t)dcap);
+    }
+    static uint8_t *ever;
+    if (!ever)
+        ever = (uint8_t *)calloc(TRACE_TILES, 1);
+    uint32_t na = 0, nd = 0;
+    for (int k = 0; k < n; k++)
+    {
+        const uint32_t t = tiles[k] & (TRACE_TILES - 1);
+        if (s == 0 && !ever[t])
+        {
+            ever[t] = 1;
+            trace_distinct++;
+        }
+        now[t] = 1;
+        if (!had[s][t])
+            adds[na++] = t;
+    }
+    for (int k = 0; k < nprev[s]; k++)
+        if (!now[prev[s][k]])
+            dels[nd++] = prev[s][k];
+    for (int k = 0; k < nprev[s]; k++)
+        had[s][prev[s][k]] = 0;
+    if (cap[s] < n)
+    {
+        cap[s] = n * 2 + 1024;
+        prev[s] = (uint32_t *)realloc(prev[s], sizeof(uint32_t) * (size_t)cap[s]);
+    }
+    for (int k = 0; k < n; k++)
+    {
+        const uint32_t t = tiles[k] & (TRACE_TILES - 1);
+        prev[s][k] = t;
+        had[s][t] = 1;
+        now[t] = 0;
+    }
+    nprev[s] = n;
+    const uint32_t hdr[2] = {na, nd};
+    fwrite(hdr, 4, 2, f);
+    fwrite(adds, 4, na, f);
+    fwrite(dels, 4, nd, f);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3)
@@ -330,6 +402,10 @@ int main(int argc, char **argv)
     uint32_t rate = 44100;
     unsigned mask = NG_SYNTH_ALL;
     const char *video_path = NULL;
+    int continue_every = 0, ramlog_every = 0, npokes = 0, right_bias = 0;
+    const char *ramlog_path = NULL;
+    uint32_t poke_a[8];
+    uint8_t poke_v[8];
     int dump_every = 0, start_at = -1, play_from = -1, reset_at = -1, stats = 0, pcs_from = -1, sound = 1;
     int nkeys = 0, key_frame[64];
     uint32_t key_mask[64];
@@ -368,6 +444,22 @@ int main(int argc, char **argv)
             play_from = atoi(argv[++i]);
         else if (!strcmp(a, "--reset") && more)
             reset_at = atoi(argv[++i]);
+        else if (!strcmp(a, "--ramlog") && i + 2 < argc)
+        {
+            ramlog_path = argv[++i];
+            ramlog_every = atoi(argv[++i]);
+        }
+        else if (!strcmp(a, "--poke") && more && npokes < 8)
+        {
+            char *e;
+            poke_a[npokes] = (uint32_t)strtoul(argv[++i], &e, 0);
+            poke_v[npokes] = (uint8_t)strtoul(*e == '=' ? e + 1 : "0", NULL, 0);
+            npokes++;
+        }
+        else if (!strcmp(a, "--right"))
+            right_bias = 1;
+        else if (!strcmp(a, "--continue") && more)
+            continue_every = atoi(argv[++i]);
         else if (!strcmp(a, "--stats"))
             stats = 1;
         else if (!strcmp(a, "--trace") && more)
@@ -541,6 +633,11 @@ int main(int argc, char **argv)
     if (trace_path)
         ng_trace_tiles(1);
     FILE *trace = trace_path ? fopen(trace_path, "wb") : NULL;
+    if (trace)
+    {
+        const uint32_t hdr[3] = {0x3254474eu /* "NGT2" */, rom.c_size, NG_TRACE_MARGIN_PX};
+        fwrite(hdr, 4, 3, trace);
+    }
     FILE *hash = hash_path ? fopen(hash_path, "w") : NULL;
     FILE *state_hash = state_hash_path ? fopen(state_hash_path, "w") : NULL;
     FILE *wav = wav_path ? fopen(wav_path, "wb") : NULL;
@@ -573,7 +670,10 @@ int main(int argc, char **argv)
         if (play_from >= 0 && f >= play_from)
         {
             const int p = f - play_from;
-            in |= ((p / 90) & 1) ? NG_IN_RIGHT : NG_IN_LEFT;
+            if (right_bias)
+                in |= ((p / 90) % 4 == 3) ? NG_IN_LEFT : NG_IN_RIGHT;
+            else
+                in |= ((p / 90) & 1) ? NG_IN_RIGHT : NG_IN_LEFT;
             if ((p % 240) < 30)
                 in |= NG_IN_UP;
             if ((p % 12) < 3)
@@ -582,11 +682,20 @@ int main(int argc, char **argv)
                 in |= NG_IN_B;
             if ((p % 400) < 4)
                 in |= NG_IN_C;
+            if (continue_every > 0 && p % continue_every >= continue_every - 6)
+                in |= NG_IN_START1;
         }
         if (f == reset_at)
             ng_reset();
         if (draw_every > 1)
             ng_set_draw(f % draw_every == 0);
+        if (play_from >= 0 && f >= play_from)
+            for (int k = 0; k < npokes; k++)
+            {
+                const uint32_t o = (poke_a[k] - 0x100000u) & 0xffffu;
+                uint16_t *w = &ng.ram[o >> 1];
+                *w = (o & 1) ? (uint16_t)((*w & 0xff00u) | poke_v[k]) : (uint16_t)((*w & 0x00ffu) | (poke_v[k] << 8));
+            }
         const double t0 = now_s();
         ng_run_frame(in);
 #ifdef NG_DRAWSTATS
@@ -677,6 +786,17 @@ int main(int argc, char **argv)
             fprintf(hash, "%d %08x\n", f, frame_hash());
         if (state_hash)
             fprintf(state_hash, "%d %08x\n", f, ng_state_crc());
+        if (ramlog_path && ramlog_every > 0 && f % ramlog_every == 0)
+        {
+            static FILE *rl;
+            if (!rl)
+                rl = fopen(ramlog_path, "wb");
+            for (int k = 0; rl && k < 0x8000; k++)
+            {
+                fputc(ng.ram[k] >> 8, rl);
+                fputc(ng.ram[k] & 0xff, rl);
+            }
+        }
         if (f == dumpram_at)
         {
             snprintf(path, sizeof(path), "%s/ram_%d.bin", outdir, f);
@@ -705,9 +825,17 @@ int main(int argc, char **argv)
         }
         if (trace)
         {
+            const uint32_t fn = (uint32_t)f;
+            fwrite(&fn, 4, 1, trace);
+            for (int s = NG_TRACE_SETS - 1; s > NG_TRACE_DRAWN; s--)
+            {
+                int m;
+                const uint32_t *t = ng_frame_tiles(s, &m);
+                trace_delta(trace, s, t, m);
+            }
             int n;
-            const uint32_t *tiles = ng_frame_tiles(&n);
-            const uint32_t hdr[2] = {(uint32_t)f, (uint32_t)n};
+            const uint32_t *tiles = ng_frame_tiles(NG_TRACE_DRAWN, &n);
+            trace_delta(trace, NG_TRACE_DRAWN, tiles, n);
             tiles_sum += (uint32_t)n;
             if ((uint32_t)n > tiles_max)
                 tiles_max = (uint32_t)n;
@@ -735,8 +863,6 @@ int main(int argc, char **argv)
                 pages4_max = p4;
             if (p32 > pages32_max)
                 pages32_max = p32;
-            fwrite(hdr, 4, 2, trace);
-            fwrite(tiles, 4, (size_t)n, trace);
         }
         {
             /* the most mid-frame VRAM and palette writes in a frame */
@@ -872,6 +998,7 @@ int main(int argc, char **argv)
         }
         if (trace)
         {
+            printf("distinct tiles drawn: %u (%u KB)\n", trace_distinct, trace_distinct / 8);
             printf("sprite tiles per frame: mean %.0f, max %u (%.0f KB, %u KB)\n", (double)tiles_sum / frames,
                    tiles_max, tiles_sum / (double)frames * 128 / 1024, tiles_max * 128 / 1024);
             printf("graphics pages per frame: 4 KB mean %.0f max %u (%.0f KB, %u KB); 32 KB mean %.1f max %u "

@@ -15,7 +15,7 @@ OPT=${OPT:--O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer}
 OUT=${OUT:-hosttest/ng_host}
 COMMON=(
   $OPT -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
-  -D_DEFAULT_SOURCE -DNG_M68K_PROFILE=1 ${DEFS:-}
+  -D_DEFAULT_SOURCE -DNG_M68K_PROFILE=1 -DNG_TRACE=1 ${DEFS:-}
   -I neogeo -I neogeo/musashi -I hosttest -I third_party/miniz -I third_party/ymfm/src -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES
 )
 CFLAGS=("${COMMON[@]}" -std=c11)
