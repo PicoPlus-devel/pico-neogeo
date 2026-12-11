@@ -40,6 +40,11 @@ int sdstream_c_post(uint32_t tag, uint8_t *dst, uint32_t ofs, uint32_t len);
 int sdstream_c_done(uint32_t *tag, int *ok);
 /* core0: jobs posted and not taken back */
 uint32_t sdstream_c_pending(void);
+/* core0, while it waits for graphics' pages: the reader worked from here
+ * too (the graphics' jobs only), so a page is read whatever core1 is
+ * doing. */
+void sdstream_assist(void);
+void sdstream_stats_reset_max(void); /* NG_FRAME_STATS: a window's maxima start again */
 
 typedef struct
 {
@@ -49,6 +54,14 @@ typedef struct
     uint32_t fail_state, fail_byte, fail_sector; /* the last failure: where, what the card said */
     uint32_t poll_us, poll_us_max; /* core1's time in sdstream_poll() */
     uint32_t nchk, chk[8][2];      /* NG_FRAME_STATS: the first blocks read and their sums */
+    /* NG_FRAME_STATS: the graphics' jobs timed (posted -> started -> read),
+     * the card's answer to a command (command -> first sector's token), and
+     * the longest gap between core1's polls while a read runs; the _max
+     * ones until sdstream_stats_reset_max() */
+    uint32_t cjobs, cwait_us, cwait_max, crun_us, crun_max, cacc_n, cacc_us, cacc_max, gap_max;
+    /* the wait split: behind other reads (the reader busy since the post),
+     * then until core1 looked (the reader idle) */
+    uint32_t cqueue_us, cnotice_us, cnotice_max;
 } sdstream_stats_t;
 const sdstream_stats_t *sdstream_stats(void);
 #define SDSTREAM_CHECKS 8

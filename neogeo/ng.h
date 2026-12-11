@@ -94,7 +94,9 @@ void ng_set_row_hook(void (*hook)(int row));
  * drew it (an overlay of the board's, drawn over that row). NULL: none. */
 void ng_set_row_drawn_hook(void (*hook)(int row));
 /* 0: the next frames' pictures are not drawn (the frameskip); the machine
- * runs the same */
+ * runs the same. Also from the graphics pager's hold (ng_cpager_set_hold()),
+ * before the frame's first row is handed over: the rest of that frame is
+ * not drawn. */
 void ng_set_draw(int on);
 /* Drawing on other cores (the board's core0 and core1): the line starts due
  * are only handed over; the drawers call ng_video_work(row_ok), which does

@@ -33,6 +33,11 @@ int ng_synth_frame(const ng_ym_log_t *log, int16_t *out);
  * display's. */
 void ng_synth_frame_n(const ng_ym_log_t *log, int16_t *out, int n);
 
+/* Called between pieces of a frame's sound (64 samples), 0: none. The
+ * board's core1 looks at the card's reader there, so a page asked for while
+ * core1 makes a frame's sound (about 3 ms) is read meanwhile. */
+void ng_synth_set_yield(void (*fn)(void));
+
 /* Which parts sound (all by default): for comparing the parts with another
  * synthesis (the host harness). The parts are muted in the register writes,
  * so the same mask works on any chip model. */

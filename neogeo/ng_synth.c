@@ -55,6 +55,30 @@ static void apply(uint32_t e)
     else
         ng_fm_write(reg, (uint8_t)NG_YM_DATA(e));
 }
+/* The core1 work that cannot wait a frame's sound (the card's reader,
+ * ng_synth_set_yield()) runs between pieces of NG_SYNTH_PIECE samples. */
+#define NG_SYNTH_PIECE 64
+static void (*synth_yield)(void);
+
+void ng_synth_set_yield(void (*fn)(void))
+{
+    synth_yield = fn;
+}
+
+static void NG_HOT(render)(int16_t *out, int n)
+{
+    while (n > NG_SYNTH_PIECE)
+    {
+        ng_fm_render(out, NG_SYNTH_PIECE, FM_GAIN, SSG_GAIN);
+        out += 2 * NG_SYNTH_PIECE;
+        n -= NG_SYNTH_PIECE;
+        if (synth_yield)
+            synth_yield();
+    }
+    if (n > 0)
+        ng_fm_render(out, n, FM_GAIN, SSG_GAIN);
+}
+
 
 int NG_HOT(ng_synth_frame)(const ng_ym_log_t *log, int16_t *out)
 {
@@ -68,7 +92,7 @@ int NG_HOT(ng_synth_frame)(const ng_ym_log_t *log, int16_t *out)
             int n = (int)(at - out_total);
             if (written + n > NG_SYNTH_FRAME_MAX)
                 n = NG_SYNTH_FRAME_MAX - written;
-            ng_fm_render(out + 2 * written, n, FM_GAIN, SSG_GAIN);
+            render(out + 2 * written, n);
             written += n;
             out_total = at;
         }
@@ -81,7 +105,7 @@ int NG_HOT(ng_synth_frame)(const ng_ym_log_t *log, int16_t *out)
         int n = (int)(end - out_total);
         if (written + n > NG_SYNTH_FRAME_MAX)
             n = NG_SYNTH_FRAME_MAX - written;
-        ng_fm_render(out + 2 * written, n, FM_GAIN, SSG_GAIN);
+        render(out + 2 * written, n);
         written += n;
         out_total = end;
     }
@@ -100,11 +124,11 @@ void NG_HOT(ng_synth_frame_n)(const ng_ym_log_t *log, int16_t *out, int n)
             at = n;
         if (at > written)
         {
-            ng_fm_render(out + 2 * written, at - written, FM_GAIN, SSG_GAIN);
+            render(out + 2 * written, at - written);
             written = at;
         }
         apply(e);
     }
     if (n > written)
-        ng_fm_render(out + 2 * written, n - written, FM_GAIN, SSG_GAIN);
+        render(out + 2 * written, n - written);
 }

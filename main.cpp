@@ -896,8 +896,8 @@ static void ngoProgress(void *ctx, uint32_t done, uint32_t total)
     {
         char line[41];
         snprintf(line, sizeof(line), "%lu of %lu MB", (unsigned long)(kb / 1024), (unsigned long)(total >> 20));
-        screenText(-1, 20, "                    ", SCR_FG, SCR_BG);
-        screenText(-1, 20, line, SCR_FG, SCR_BG);
+        screenText(-1, 21, "                    ", SCR_FG, SCR_BG);
+        screenText(-1, 21, line, SCR_FG, SCR_BG);
     }
     m->shownKB = kb;
     tuh_task();
@@ -936,8 +936,8 @@ static const char *ensureNgo(int g)
     screenClear(SCR_BG);
     screenText(-1, 11, gameTitle(g), SCR_FILE, SCR_BG);
     drawLoadBar(0, 1);
-    screenText(-1, 16, "Preparing the game for this board", SCR_FG, SCR_BG);
-    screenText(-1, 17, "(the first time only)...", SCR_FG, SCR_BG);
+    screenText(-1, 18, "Preparing the game for this board", SCR_FG, SCR_BG); // below the bar (lines 124-133)
+    screenText(-1, 19, "(the first time only)...", SCR_FG, SCR_BG);
     printf("Making %s: %lu KB\n", path, (unsigned long)(h.total / 1024));
     NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, ~0u};
     uint8_t *buf = (uint8_t *)psramAlloc(NGO_BUFFER);
@@ -1542,7 +1542,7 @@ static bool loadRegion(int g, int r, uint8_t *dst, uint32_t from, uint32_t len, 
 static bool cpagerOn = false;
 static struct
 {
-    uint32_t holds, holdUs, holdMaxUs, gaveUp, posted, failed;
+    uint32_t holds, holdUs, holdMaxUs, gaveUp, posted, failed, undrawn;
 } cpst;
 
 // the pages read handed to the pager, and pages to read given to the reader
@@ -1582,13 +1582,17 @@ static void __not_in_flash_func(cpagerService)()
 // it (the last picture stays on the screen). Given up when the card does not
 // read (its pages pop in).
 #define CPAGER_GIVE_UP_US 500000u
+static volatile bool cpHolding = false; // core1 makes the sound it has meanwhile (soundTask())
+static void afterHold();
 static void __not_in_flash_func(cpagerHold)()
 {
     const uint32_t t0 = time_us_32();
+    cpHolding = true;
     uint32_t progress = t0, posted = cpst.posted, pending = sdstream_c_pending();
     while (ng_cpager_urgent())
     {
         cpagerService();
+        sdstream_assist();
         const uint32_t now = time_us_32();
         if (cpst.posted != posted || sdstream_c_pending() != pending)
         {
@@ -1603,6 +1607,8 @@ static void __not_in_flash_func(cpagerHold)()
             break;
         }
     }
+    cpHolding = false;
+    afterHold();
     const uint32_t us = time_us_32() - t0;
     cpst.holds++;
     cpst.holdUs += us;
@@ -2079,6 +2085,7 @@ static volatile uint32_t pushedSamples = 0, cushionSamples = 0;
 static volatile uint32_t bufMin = UINT32_MAX, bufMax = 0, bufSum = 0, bufN = 0, lenSum = 0;
 #endif
 
+#define HDMI_PIECE 64 // samples pushed between looks at the card's reader
 static void __not_in_flash_func(hdmiTopUp)()
 {
 #if NG_FRAME_STATS
@@ -2122,7 +2129,11 @@ static void __not_in_flash_func(hdmiTopUp)()
         int n = HDMI_TARGET - level;
         if (n > hdmiLen - hdmiPos)
             n = hdmiLen - hdmiPos;
+        if (n > HDMI_PIECE)
+            n = HDMI_PIECE;
         pushHdmi(hdmiSrc + 2 * hdmiPos, n);
+        if (get_core_num() == 1)
+            sdstream_poll(); // the card's reader between pieces (a frame's push takes ~2 ms)
 #if NG_FRAME_STATS
         pushedSamples = pushedSamples + (uint32_t)n;
 #endif
@@ -2251,10 +2262,38 @@ static int __not_in_flash_func(rowOk)(int row)
     return rowDue(row) ? 1 : 0;
 }
 
+// Between pieces of a frame's sound (ng_synth_set_yield()): the card's
+// reader, on core1 (the sound is made on core0 when core1 stops answering).
+static void __not_in_flash_func(synthYield)()
+{
+    if (get_core_num() == 1)
+        sdstream_poll();
+}
+
+#if NG_FRAME_STATS
+// core1's longest stretches per window: a row drawn, the HDMI top-up, the
+// loop outside soundTask() (the display's driver), soundTask() as a whole
+static volatile uint32_t c1RowMax = 0, c1HdmiMax = 0, c1OutMax = 0, c1TaskMax = 0;
+static uint32_t c1TaskEnd = 0;
+#endif
+
 static void __not_in_flash_func(core1Draw)()
 {
+#if NG_FRAME_STATS
+    for (;;)
+    {
+        const uint32_t t0 = time_us_32();
+        if (!drawOnCore1 || !ng_video_work(rowOk))
+            break;
+        const uint32_t t = time_us_32() - t0;
+        if (t > c1RowMax)
+            c1RowMax = t;
+        sdstream_poll();
+    }
+#else
     while (drawOnCore1 && ng_video_work(rowOk))
         sdstream_poll(); // the samples' reads, between rows
+#endif
 }
 
 static void __not_in_flash_func(soundTask)()
@@ -2265,6 +2304,9 @@ static void __not_in_flash_func(soundTask)()
         return;
     }
 #if NG_FRAME_STATS
+    const uint32_t taskT0 = time_us_32();
+    if (c1TaskEnd && taskT0 - c1TaskEnd > c1OutMax && taskT0 - c1TaskEnd < 1000000)
+        c1OutMax = taskT0 - c1TaskEnd;
     static bool counting = false; // the cycle counter is per core
     if (!counting)
     {
@@ -2287,7 +2329,9 @@ static void __not_in_flash_func(soundTask)()
             ng_vcache_scan(&core1Logs[soundScanned % SOUND_SLOTS]);
             soundScanned++;
         }
-        make = make && (posted - done >= 2 || time_us_32() - postUs > 20000);
+        // (the machine held for the graphics' pages: the sound there is, with
+        // its blocks read, now, so the sound goes on meanwhile)
+        make = make && (posted - done >= 2 || (cpHolding && !ng_vcache_waiting) || time_us_32() - postUs > 20000);
     }
     else
         soundScanned = posted;
@@ -2346,10 +2390,23 @@ static void __not_in_flash_func(soundTask)()
         soundDoneDiag = soundDone;
         soundPushedDiag = soundPushed;
 #endif
+#if NG_FRAME_STATS
+        const uint32_t h0 = time_us_32();
+#endif
         hdmiTopUp();
+#if NG_FRAME_STATS
+        const uint32_t h = time_us_32() - h0;
+        if (h > c1HdmiMax)
+            c1HdmiMax = h;
+#endif
     }
     __dmb();
     core1InHdmi = false;
+#if NG_FRAME_STATS
+    c1TaskEnd = time_us_32();
+    if (c1TaskEnd - taskT0 > c1TaskMax)
+        c1TaskMax = c1TaskEnd - taskT0;
+#endif
 }
 
 // core0: whether core1 pushes the sound to HDMI. When it stops, core0 waits
@@ -2919,6 +2976,19 @@ static void paceFrame(bool init)
     ng_set_draw(drawing);
 }
 
+// After the pager's hold (cpagerHold(), at the line start before the picture's
+// first row): a frame now as late as one paceFrame() would not draw is not
+// drawn, and the last picture stays (its rows would tear).
+static void afterHold()
+{
+    if (drawing && (int32_t)(time_us_32() - frameStartUs) > (int32_t)DRAW_START_LIMIT_US)
+    {
+        drawing = false;
+        ng_set_draw(0);
+        cpst.undrawn++;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Stats (NG_FRAME_STATS): per window of 300 frames over the serial console.
 // ---------------------------------------------------------------------------
@@ -3204,13 +3274,14 @@ static struct
     ng_vcache_stats_t vc;  // the samples streamed: the window's
     sdstream_stats_t sd;
     ng_cpager_stats_t cp;  // the graphics paged: the window's
-    uint32_t cpHolds, cpHoldUs, cpHoldMaxUs, cpGaveUp, cpFailed, cpPages;
+    uint32_t cpHolds, cpHoldUs, cpHoldMaxUs, cpGaveUp, cpFailed, cpPages, cpUndrawn;
+    uint32_t c1Row, c1Hdmi, c1Task, c1Out;
     int step; // the next line, 0: none
 } rep;
 static ng_vcache_stats_t vcLast;
 static sdstream_stats_t sdLast;
 static ng_cpager_stats_t cpLast;
-static uint32_t cpHoldsLast, cpHoldUsLast, cpGaveUpLast, cpFailedLast;
+static uint32_t cpHoldsLast, cpHoldUsLast, cpGaveUpLast, cpFailedLast, cpUndrawnLast;
 static void reportStep();
 
 static void statsFrame(uint32_t work)
@@ -3307,6 +3378,19 @@ static void statsFrame(uint32_t work)
         rep.sd.poll_us = d.poll_us - sdLast.poll_us;
         rep.sd.poll_us_max = d.poll_us_max;
         rep.cpPages = d.cpages - sdLast.cpages;
+        rep.sd.cjobs = d.cjobs - sdLast.cjobs;
+        rep.sd.cwait_us = d.cwait_us - sdLast.cwait_us;
+        rep.sd.crun_us = d.crun_us - sdLast.crun_us;
+        rep.sd.cacc_n = d.cacc_n - sdLast.cacc_n;
+        rep.sd.cacc_us = d.cacc_us - sdLast.cacc_us;
+        rep.sd.cwait_max = d.cwait_max;
+        rep.sd.crun_max = d.crun_max;
+        rep.sd.cacc_max = d.cacc_max;
+        rep.sd.gap_max = d.gap_max;
+        rep.sd.cqueue_us = d.cqueue_us - sdLast.cqueue_us;
+        rep.sd.cnotice_us = d.cnotice_us - sdLast.cnotice_us;
+        rep.sd.cnotice_max = d.cnotice_max;
+        sdstream_stats_reset_max();
         vcLast = v;
         sdLast = d;
         // the pager's (core0's)
@@ -3328,6 +3412,8 @@ static void statsFrame(uint32_t work)
         rep.cpHoldMaxUs = cpst.holdMaxUs;
         rep.cpGaveUp = cpst.gaveUp - cpGaveUpLast;
         rep.cpFailed = cpst.failed - cpFailedLast;
+        rep.cpUndrawn = cpst.undrawn - cpUndrawnLast;
+        cpUndrawnLast = cpst.undrawn;
         cpHoldsLast = cpst.holds;
         cpHoldUsLast = cpst.holdUs;
         cpGaveUpLast = cpst.gaveUp;
@@ -3336,6 +3422,11 @@ static void statsFrame(uint32_t work)
     }
     rep.synthAvg = synthFrames ? synthUsSum / synthFrames : 0;
     rep.synthMax = synthUsMax;
+    rep.c1Row = c1RowMax;
+    rep.c1Hdmi = c1HdmiMax;
+    rep.c1Task = c1TaskMax;
+    rep.c1Out = c1OutMax;
+    c1RowMax = c1HdmiMax = c1TaskMax = c1OutMax = 0;
     rep.synthN = synthFrames;
     rep.nDry = nDry;
     for (int i = 0; i < 6; i++)
@@ -3463,15 +3554,28 @@ static void reportStep()
                  (unsigned long)sdstream_stats()->fail_state, (unsigned long)sdstream_stats()->fail_byte,
                  (unsigned long)sdstream_stats()->fail_sector);
         if (cpagerOn)
-            sout("  graphics paged: %lu holds, %lu us held (longest %lu us), %lu given up; pages asked %lu (picture) "
+            sout("  graphics paged: %lu holds, %lu us held (longest %lu us), %lu given up, %lu frames not drawn after one; pages asked %lu (picture) "
                  "%lu (margin) %lu (pop-in), read %lu (reader %lu), failed %lu; pop-in %lu rows in %lu frames; "
                  "evicted %lu, dropped %lu, no slot %lu, queue max %lu, distinct pages %lu\n",
                  (unsigned long)rep.cpHolds, (unsigned long)rep.cpHoldUs, (unsigned long)rep.cpHoldMaxUs,
-                 (unsigned long)rep.cpGaveUp, (unsigned long)rep.cp.asked_must, (unsigned long)rep.cp.asked_ahead,
+                 (unsigned long)rep.cpGaveUp, (unsigned long)rep.cpUndrawn, (unsigned long)rep.cp.asked_must,
+                 (unsigned long)rep.cp.asked_ahead,
                  (unsigned long)rep.cp.asked_popin, (unsigned long)rep.cp.read, (unsigned long)rep.cpPages,
                  (unsigned long)rep.cpFailed, (unsigned long)rep.cp.popin_rows, (unsigned long)rep.cp.popin_frames,
                  (unsigned long)rep.cp.evicted, (unsigned long)rep.cp.dropped, (unsigned long)rep.cp.no_slot,
                  (unsigned long)rep.cp.queue_max, (unsigned long)rep.cp.used_pages);
+        if (cpagerOn && rep.sd.cjobs)
+            sout("  pages' reads: %lu, waited %lu us (max %lu) before the reader took them, read in %lu us (max %lu); "
+                 "card answered a command in %lu us (max %lu, %lu commands); longest gap between core1's polls %lu us\n",
+                 (unsigned long)rep.sd.cjobs, (unsigned long)(rep.sd.cwait_us / rep.sd.cjobs),
+                 (unsigned long)rep.sd.cwait_max, (unsigned long)(rep.sd.crun_us / rep.sd.cjobs),
+                 (unsigned long)rep.sd.crun_max,
+                 (unsigned long)(rep.sd.cacc_n ? rep.sd.cacc_us / rep.sd.cacc_n : 0), (unsigned long)rep.sd.cacc_max,
+                 (unsigned long)rep.sd.cacc_n, (unsigned long)rep.sd.gap_max);
+        if (cpagerOn)
+            sout("  core1 longest: row %lu us, hdmi top-up %lu us, sound task %lu us, outside it %lu us\n",
+                 (unsigned long)rep.c1Row, (unsigned long)rep.c1Hdmi, (unsigned long)rep.c1Task,
+                 (unsigned long)rep.c1Out);
         {
             // the first blocks read, to compare with the file (once)
             static uint32_t shown = 0;
@@ -3950,6 +4054,7 @@ int main()
 #endif
 
     video_output_set_background_task(soundTask);
+    ng_synth_set_yield(synthYield);
     soundOnCore1 = true;
     printf("Sound on core1\n");
 

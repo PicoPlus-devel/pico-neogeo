@@ -1594,7 +1594,11 @@ void NG_HOT(ng_video_advance)(void)
         trace_frame_start();
 #endif
         if (ng_cpager_active)
+        {
             cpager_frame();
+            if (!ng.draw_on)
+                return; /* the hold made the frame late: not drawn (ng_set_draw()) */
+        }
     }
     if (ng.draw_wait)
     {
@@ -1632,7 +1636,11 @@ void ng_video_frame_end(void)
         trace_frame_start();
 #endif
         if (ng_cpager_active)
+        {
             cpager_frame();
+            if (!ng.draw_on)
+                return; /* as in ng_video_advance() */
+        }
     }
     if (ng.draw_wait)
     {

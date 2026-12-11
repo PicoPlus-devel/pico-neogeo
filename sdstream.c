@@ -55,6 +55,9 @@ typedef struct
     uint32_t unit, sec0, nsec; /* the unit, its first sector read, how many */
     uint32_t tag;
     uint32_t ok;
+#if NG_FRAME_STATS
+    uint32_t t_post;
+#endif
 } cjob_t;
 
 static struct
@@ -90,6 +93,11 @@ static struct
     uint8_t cjob; /* reading a graphics job (cj[taken % CJOBS]), not a block */
     uint32_t t0;
     int errors;
+#if NG_FRAME_STATS
+    uint32_t t_start, t_cmd; /* the job's start, its command's (0: none sent for it) */
+    uint32_t last_poll;
+    uint32_t t_idle; /* when the reader last had nothing to read */
+#endif
 } rd;
 
 static sdstream_stats_t st;
@@ -306,6 +314,16 @@ static int read_ccs(void)
 /* the graphics' job read (or not): its result for core0 */
 static void job_end(uint32_t ok)
 {
+#if NG_FRAME_STATS
+    if (ok)
+    {
+        const uint32_t t = time_us_32() - rd.t_start;
+        st.cjobs++;
+        st.crun_us += t;
+        if (t > st.crun_max)
+            st.crun_max = t;
+    }
+#endif
     cj[cj_taken % CJOBS].ok = ok;
     cj_taken++;
     __dmb();
@@ -367,7 +385,23 @@ static void sector_done(void)
     st.sectors++;
 }
 
-static void __attribute__((noinline)) poll_work(void)
+/* The reader is core1's; core0 works it too while it waits for the
+ * graphics' pages (sdstream_assist()), the graphics' reads only. One core at
+ * a time: the lock is taken around poll_work(). */
+static volatile uint32_t rd_lock;
+
+static inline __attribute__((always_inline)) bool try_lock(void)
+{
+    return __atomic_exchange_n(&rd_lock, 1u, __ATOMIC_ACQUIRE) == 0;
+}
+
+static inline __attribute__((always_inline)) void unlock(void)
+{
+    __atomic_store_n(&rd_lock, 0u, __ATOMIC_RELEASE);
+}
+
+/* c_only: core0's, no sample block taken (the samples' cache is core1's) */
+static void __attribute__((noinline)) poll_work(int c_only)
 {
     if (!rd.want)
     {
@@ -423,7 +457,7 @@ static void __attribute__((noinline)) poll_work(void)
         case IDLE:
         {
             /* a sample block first, else a graphics' job */
-            const int32_t next = ng_vcache_next();
+            const int32_t next = c_only ? -1 : ng_vcache_next();
             uint32_t sector = ~0u, g;
             uint8_t *dst;
             if (next >= 0 && ng_vcache_take(&g, &dst)) /* (no slot free for it: a graphics' job meanwhile) */
@@ -456,11 +490,31 @@ static void __attribute__((noinline)) poll_work(void)
                 rd.dst = j->dst;
                 rd.nsec = (int)j->nsec;
                 rd.cjob = 1;
+#if NG_FRAME_STATS
+                rd.t_start = time_us_32();
+                {
+                    const uint32_t w = rd.t_start - j->t_post;
+                    st.cwait_us += w;
+                    if (w > st.cwait_max)
+                        st.cwait_max = w;
+                    /* idle since before the post: all of it core1's notice */
+                    const uint32_t idle_for = rd.t_start - rd.t_idle;
+                    const uint32_t notice = idle_for < w ? idle_for : w;
+                    st.cnotice_us += notice;
+                    st.cqueue_us += w - notice;
+                    if (notice > st.cnotice_max)
+                        st.cnotice_max = notice;
+                }
+                rd.t_cmd = 0;
+#endif
             }
             else
             {
                 if (rd.open)
                     close_read();
+#if NG_FRAME_STATS
+                rd.t_idle = time_us_32();
+#endif
                 goto out;
             }
             rd.sec = 0;
@@ -502,6 +556,9 @@ static void __attribute__((noinline)) poll_work(void)
             st.commands++;
             rd.state = TOKEN;
             rd.t0 = time_us_32();
+#if NG_FRAME_STATS
+            rd.t_cmd = rd.cjob ? rd.t0 | 1u : 0;
+#endif
             break;
         case TOKEN:
         {
@@ -527,6 +584,17 @@ static void __attribute__((noinline)) poll_work(void)
                 }
                 goto out;
             }
+#if NG_FRAME_STATS
+            if (rd.t_cmd)
+            {
+                const uint32_t a = time_us_32() - rd.t_cmd;
+                st.cacc_n++;
+                st.cacc_us += a;
+                if (a > st.cacc_max)
+                    st.cacc_max = a;
+                rd.t_cmd = 0;
+            }
+#endif
             start_sector();
             rd.state = DATA;
             goto out; /* 512 bytes take ~215 us at 19 MHz */
@@ -591,13 +659,42 @@ out:
  * (in SRAM) */
 void __not_in_flash_func(sdstream_poll)(void)
 {
+#if NG_FRAME_STATS
+    {
+        const uint32_t now = time_us_32();
+        if (rd.want)
+        {
+            const uint32_t g = now - rd.last_poll;
+            if (g > st.gap_max)
+                st.gap_max = g;
+        }
+        rd.last_poll = now;
+    }
+#endif
     if (rd.want == rd.busy && (!rd.want || (rd.state == IDLE && !rd.open && !ng_vcache_waiting && cj_taken == cj_post)))
         return;
     if (!sd.ok && !rd.busy)
         return;
     if (rd.want && rd.state == DATA && dma_channel_is_busy((uint)sd.dma_rx))
         return;
-    poll_work();
+    if (!try_lock())
+        return; /* core0's (sdstream_assist()) */
+    poll_work(0);
+    unlock();
+}
+
+void __not_in_flash_func(sdstream_assist)(void)
+{
+    if (!rd.want || !rd.busy || !sd.ok)
+        return; /* (the card handed over by core1 first) */
+    if (rd.state == DATA && dma_channel_is_busy((uint)sd.dma_rx))
+        return;
+    if (!try_lock())
+        return;
+    /* a sample block being read is core1's to finish */
+    if (rd.state == IDLE || rd.state == BACKOFF || rd.cjob)
+        poll_work(1);
+    unlock();
 }
 
 void sdstream_run(int on)
@@ -647,9 +744,17 @@ int sdstream_c_post(uint32_t tag, uint8_t *dst, uint32_t ofs, uint32_t len)
     j->nsec = len / 512;
     j->tag = tag;
     j->ok = 0;
+#if NG_FRAME_STATS
+    j->t_post = time_us_32();
+#endif
     __dmb();
     cj_post = cj_post + 1;
     return 1;
+}
+
+void sdstream_stats_reset_max(void)
+{
+    st.cwait_max = st.crun_max = st.cacc_max = st.gap_max = st.cnotice_max = 0;
 }
 
 int sdstream_c_done(uint32_t *tag, int *ok)

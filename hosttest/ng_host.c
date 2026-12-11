@@ -1163,6 +1163,31 @@ int main(int argc, char **argv)
             if (f >= CP_STARTUP && ng_cpager_frame_popins())
                 cp.popin_frames++;
             cp_background();
+            {
+                /* NG_CP_WINDOW=N: the pager's figures every N frames (as the
+                 * board's measuring build prints them, N = 300) */
+                static int win = -1;
+                static uint32_t h0, ph0, pb0, ask0, ahead0;
+                static double ms0;
+                if (win < 0)
+                {
+                    const char *e = getenv("NG_CP_WINDOW");
+                    win = e ? atoi(e) : 0;
+                }
+                if (win > 0 && (f + 1) % win == 0)
+                {
+                    const ng_cpager_stats_t *c = ng_cpager_stats();
+                    printf("cpwin %6d: %3u holds, %7.1f ms held, %3u pages in holds, %3u read ahead; asked %u (picture) %u (margin)\n",
+                           f + 1, cp.holds - h0, cp.hold_ms - ms0, cp.pages_held - ph0, cp.pages_bg - pb0,
+                           c->asked_must - ask0, c->asked_ahead - ahead0);
+                    h0 = cp.holds;
+                    ms0 = cp.hold_ms;
+                    ph0 = cp.pages_held;
+                    pb0 = cp.pages_bg;
+                    ask0 = c->asked_must;
+                    ahead0 = c->asked_ahead;
+                }
+            }
         }
 #ifdef NG_DRAWSTATS
         {

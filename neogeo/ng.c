@@ -733,7 +733,7 @@ void NG_HOT(ng_run_frame)(uint32_t inputs)
         if (ng.irq2_at >= 0 && (uint64_t)ng.irq2_at < until)
             until = (uint64_t)ng.irq2_at;
         int to_draw = 0;
-        if (paced)
+        if (paced && ng.draw_on) /* (the pager's hold may stop the drawing) */
         {
             /* the rows due drawn (or handed over), and the run to the next
              * row's line start */
