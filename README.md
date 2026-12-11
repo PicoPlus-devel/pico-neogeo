@@ -6,11 +6,17 @@ It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switchin
 
 ## Status
 
-- Board: the [Adafruit Fruit Jam](https://www.adafruit.com/product/6200) (`HW_CONFIG` 8), with the RP2350 at 384 MHz. Other boards are not supported yet.
-- Tested games: Andro Dunos, Art of Fighting and Metal Slug, at 60 frames per second.
+- Board: the [Adafruit Fruit Jam](https://www.adafruit.com/product/6200) (`HW_CONFIG` 8), with the RP2350 at 384 MHz, or at 504 MHz with the Overclock setting (see below). Other boards are not supported yet.
+- Tested games: Andro Dunos, Art of Fighting and Metal Slug, at 60 frames per second at 384 MHz. Metal Slug 2 drops frames in busy scenes at 384 MHz and runs at nearly 60 frames per second at 504 MHz.
 - A game runs when its program and graphics fit in the flash memory left by the firmware and in the 8 MB of PSRAM. The first start of a game copies its graphics into flash, which takes up to about a minute and a half; the board then restarts. ADPCM sample data that does not fit is read from the SD card while the game plays.
-- Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has not yet been tested on the board.
+- Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has been tested on the board with Metal Slug, Metal Slug 2 and The King of Fighters '98.
 - Not yet implemented: MVS mode, the memory card, the run-time protections of some later games, and start from pico-bootLoader.
+
+## Overclock
+
+The Overclock entry of the settings menu raises the clock from 384 MHz to 504 MHz, which the heavier games need to keep 60 frames per second in busy scenes. The board restarts to apply it.
+
+At 504 MHz the core voltage is set to 1.70 V, far above the RP2350's rating. This can shorten the life of the chip or damage it; use it at your own risk. At lower voltages the emulator crashed in busy scenes. The menu shows a warning before the setting is applied.
 
 ## Game data
 

@@ -77,11 +77,23 @@
 #error "picoNeoGeo needs a board with HSTX video output"
 #endif
 
-// 384 MHz at 1.35 V on every board: 8 x 48 MHz, so USB runs from PLL_SYS and
-// PLL_USB is the 126 MHz HSTX clock (pico_shared's setClocksAndStartStdio).
-// Fixed: the Overclock entry of the settings menu is not offered.
+// The clock: 384 MHz, or 504 MHz with Overclock on in the settings (as in
+// pico-snesPlus). pico_shared keeps the choice in FlashParams: the menu warns,
+// writes it and restarts, and setClocksAndStartStdio() sets the flash, PSRAM
+// and HDMI clocks from the clock.
+// 384 MHz at 1.35 V: 8 x 48 MHz, so USB runs from PLL_SYS and PLL_USB is the
+// 126 MHz HSTX clock.
+// 504 MHz at 1.70 V: HSTX is clk_sys / 4, flash 84 MHz, PSRAM 126 MHz; about
+// 22% less time a frame on core0 (Metal Slug 2 in busy play: 59.7 drawn
+// frames a second against 49.5). 1.70 V is what pico-snesPlus uses at 504 MHz
+// on the Fruit Jam: at 1.60 V the Neo-Geo crashed after 18 s (core1 read a
+// valid instruction as undefined, 2026-12-11), as pico-snesPlus notes for
+// heavy scenes below 1.70 V; 480 MHz at 1.50 V failed within a second.
+// 1.70 V is far above the RP2350's rating and can damage the chip.
 #define NG_CLOCKFREQ_KHZ 384000
 #define NG_VOLTAGE VREG_VOLTAGE_1_35
+#define NG_OVERCLOCK_KHZ 504000
+#define NG_OVERCLOCK_VOLTAGE VREG_VOLTAGE_1_70
 
 // Must be a power of two (util::RingBuffer asserts it). It holds the audio
 // cushion (see pushAudio()) plus a whole frame of 735 samples. The I2S ring of
@@ -184,7 +196,7 @@ static uint64_t lastFrameUs = 0;
         [MOPT_AUTO_INSERT_FDS_DISK_A] = 0, /* Famicom Disk System */                      \
         [MOPT_AUTO_SWAP_FDS_DISK] = 0,     /* Famicom Disk System */                      \
         [MOPT_FDS_DISK_SWAP] = 0,          /* Famicom Disk System */                      \
-        [MOPT_OVERCLOCK] = 0,              /* the clock is fixed (see above) */           \
+        [MOPT_OVERCLOCK] = 2, /* 504 MHz (see above); in-game: a restart loses only play */ \
         [MOPT_FM_AUDIO] = 0,               /* Master System YM2413 */                     \
         [MOPT_ENTER_BOOTSEL_MODE] = 1,                                                    \
         [MOPT_CONTROLLER_TEST] = 1,                                                       \
@@ -4001,11 +4013,19 @@ static void processPerFrame()
 
 int main()
 {
-    // The clock is fixed (see NG_CLOCKFREQ_KHZ): with the two limits equal
-    // there is nothing to choose; initAll() reconciles the setting with
-    // FlashParams.
-    Frens::setOverclockLimits(NG_CLOCKFREQ_KHZ, NG_CLOCKFREQ_KHZ, NG_VOLTAGE, NG_VOLTAGE);
-    Frens::setClocksAndStartStdio(NG_CLOCKFREQ_KHZ, NG_VOLTAGE);
+    // The clock: the pair FlashParams hold, 384 MHz when they hold neither of
+    // the two (see NG_OVERCLOCK_KHZ); initAll() reconciles the Overclock
+    // setting with them.
+    Frens::setOverclockLimits(NG_CLOCKFREQ_KHZ, NG_OVERCLOCK_KHZ, NG_VOLTAGE, NG_OVERCLOCK_VOLTAGE);
+    uint32_t clockKHz = NG_CLOCKFREQ_KHZ;
+    vreg_voltage voltage = NG_VOLTAGE;
+    const Frens::FlashParams *flashParams = (const Frens::FlashParams *)FLASHPARAM_ADDRESS;
+    if (Frens::validateFlashParams(*flashParams))
+    {
+        clockKHz = flashParams->cpuFreqKHz;
+        voltage = flashParams->voltage;
+    }
+    Frens::setClocksAndStartStdio(clockKHz, voltage);
 
     printf("==========================================================================================\n");
     printf("picoNeoGeo %s\n", SWVERSION);
@@ -4023,7 +4043,7 @@ int main()
     char dummyRom[FF_MAX_LFN];
     dummyRom[0] = 0;
     clearRestartMark();
-    sdOk = Frens::initAll(dummyRom, NG_CLOCKFREQ_KHZ, 0, 0, AUDIOBUFFERSIZE, false, true);
+    sdOk = Frens::initAll(dummyRom, clockKHz, 0, 0, AUDIOBUFFERSIZE, false, true);
 
     if (sdOk)
     {
