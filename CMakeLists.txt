@@ -168,6 +168,19 @@ endif()
 if(NG_AUTOPLAY)
     target_compile_definitions(${projectname} PRIVATE NG_AUTOPLAY=1)
 endif()
+# -DNG_FPS_LOG=1 (without NG_FRAME_STATS): the normal build with one line
+# about the frame rate every 5 seconds over the serial console (SRAM as in
+# the normal build); with NG_AUTOPLAY it plays as NG_FRAME_STATS's does.
+if(NG_FPS_LOG)
+    target_compile_definitions(${projectname} PRIVATE NG_FPS_LOG=1)
+endif()
+# -DNG_HSTX_DEBUG=1: the HDMI driver's own diagnostics (pico_shared
+# video_output.c HSTX_DEBUG): once a second over the serial console the lines
+# whose pixel reload came late (shown shifted), from core1, which stalls it
+# for the printf (a measuring build only).
+if(NG_HSTX_DEBUG)
+    target_compile_definitions(${projectname} PRIVATE HSTX_DEBUG=1)
+endif()
 # -DNG_PAGE_TEST_KB=N: every game whose sprites' graphics are larger than
 # N KB has only N KB of them in flash and the rest read from the card as the
 # pictures need them (the graphics' pager, neogeo/ng_cpager.h), to test the

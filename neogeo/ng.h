@@ -148,6 +148,7 @@ typedef struct
     uint32_t vram_reads;    /* reads of REG_VRAMRW */
     uint32_t vlog_full;     /* sprite VRAM writes that waited, the log full */
     uint32_t vlog_max;      /* the most writes in the log */
+    uint32_t vram_same;     /* VRAM writes of the value there already (left out) */
     uint32_t vram_addr_writes; /* writes of REG_VRAMADDR */
 } ng_stats_t;
 const ng_stats_t *ng_stats(void);

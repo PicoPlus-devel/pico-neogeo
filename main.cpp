@@ -121,6 +121,12 @@
 #ifndef NG_DIAG_BLACK
 #define NG_DIAG_BLACK 0
 #endif
+// 1 (CMake NG_FPS_LOG, without NG_FRAME_STATS): the normal build, which
+// prints only a line about the frame rate every 5 seconds, so that SRAM is
+// laid out as in the normal build (the Z80's hot pages, the rows fetched).
+#ifndef NG_FPS_LOG
+#define NG_FPS_LOG 0
+#endif
 #ifndef NG_FRAME_STATS
 #define NG_FRAME_STATS 0
 #endif
@@ -486,8 +492,10 @@ static void psramFree(void *p)
 // The Z80's hot pages (ng_set_z80_hot()): from SRAM's heap, which nothing
 // else takes from once a game runs (FatFs's name buffer is static,
 // Frens::f_malloc() takes PSRAM, the USB's pools are static) but newlib's
-// small blocks; SRAM_HEAP_KEEP of it is left for those.
-#define Z80_HOT_SLOTS 32
+// small blocks; SRAM_HEAP_KEEP of it is left for those. As many as fit, up
+// to 40 (Metal Slug 2's play: 66% of the Z80's instructions in 16 pages, 92%
+// in 32, 98% in 40).
+#define Z80_HOT_SLOTS 40
 #define SRAM_HEAP_KEEP (4 * 1024)
 static void *z80HotMem = nullptr;
 
@@ -555,8 +563,9 @@ static void startZ80Hot()
     free(z80HotMem);
     z80HotMem = nullptr;
     int slots = Z80_HOT_SLOTS;
-    while (slots > 0 && ng_z80_hot_bytes(slots) + SRAM_HEAP_KEEP > sramHeapUsable())
-        slots -= 4;
+    const uint32_t room = sramHeapUsable();
+    while (slots > 0 && ng_z80_hot_bytes(slots) + SRAM_HEAP_KEEP > room)
+        slots--;
     if (slots > 0)
         z80HotMem = malloc(ng_z80_hot_bytes(slots));
     slots = ng_set_z80_hot(z80HotMem, z80HotMem ? slots : 0);
@@ -1556,6 +1565,67 @@ static struct
 {
     uint32_t holds, holdUs, holdMaxUs, gaveUp, posted, failed, undrawn;
 } cpst;
+
+#if NG_FPS_LOG && !NG_FRAME_STATS
+// The frame rate's line (NG_FPS_LOG): counted per frame, printed every 300
+// frames from a line in PSRAM a few characters a frame (the UART's FIFO).
+static uint32_t frameCount = 0;
+static struct
+{
+    uint32_t frames, drawn, late, dropped, workSum, workMax, undrawn0, holds0, holdUs0, underruns0;
+} fpsl;
+static char *fplLine;
+static uint32_t fplAt, fplLen;
+// the display frame starts counted on against those seen (noteSync()): the
+// largest gap in frames, and the error now and with 16683 us a frame (as
+// before); the rows drawn past their deadline (the row hooks)
+static uint32_t syncAgeMax = 0, syncErrMax = 0, syncErrOldMax = 0;
+static volatile uint32_t tornRowsLog = 0;
+static uint32_t displayFrameNs();
+static void fpsLogFrame(uint32_t work, bool drawn)
+{
+    fpsl.frames++;
+    fpsl.drawn += drawn;
+    fpsl.workSum += work;
+    if (work > fpsl.workMax)
+        fpsl.workMax = work;
+    frameCount++;
+    if (!fplLine)
+        fplLine = (char *)Frens::f_malloc(320);
+    if (fpsl.frames == 300)
+    {
+        const uint32_t u = hstx_di_queue_get_underrun_count();
+        if (fplLine && fplAt == fplLen)
+        {
+            const uint32_t torn = tornRowsLog;
+            static uint32_t tornLast = 0;
+            const int n = snprintf(fplLine, 320,
+                                   "fps: frame %lu, drawn %lu of 300, late %lu, dropped %lu, core0 us avg %lu max %lu, holds %lu (%lu ms), undrawn %lu, underruns %lu; torn rows %lu; starts seen at most %lu frames apart, off by %lu us (%lu with 16683 us), frame %lu ns\r\n",
+                                   (unsigned long)frameCount, (unsigned long)fpsl.drawn, (unsigned long)fpsl.late,
+                                   (unsigned long)fpsl.dropped, (unsigned long)(fpsl.workSum / 300),
+                                   (unsigned long)fpsl.workMax, (unsigned long)(cpst.holds - fpsl.holds0),
+                                   (unsigned long)((cpst.holdUs - fpsl.holdUs0) / 1000),
+                                   (unsigned long)(cpst.undrawn - fpsl.undrawn0), (unsigned long)(u - fpsl.underruns0),
+                                   (unsigned long)(torn - tornLast), (unsigned long)syncAgeMax, (unsigned long)syncErrMax,
+                                   (unsigned long)syncErrOldMax, (unsigned long)displayFrameNs());
+            tornLast = torn;
+            syncAgeMax = syncErrMax = syncErrOldMax = 0;
+            fplLen = n < 0 ? 0 : n > 319 ? 319 : (uint32_t)n;
+            fplAt = 0;
+        }
+        fpsl = {};
+        fpsl.holds0 = cpst.holds;
+        fpsl.holdUs0 = cpst.holdUs;
+        fpsl.undrawn0 = cpst.undrawn;
+        fpsl.underruns0 = u;
+    }
+#if defined(PICO_DEFAULT_UART)
+    uart_inst_t *const uu = uart_get_instance(PICO_DEFAULT_UART);
+    while (fplAt < fplLen && uart_is_writable(uu))
+        uart_get_hw(uu)->dr = (uint8_t)fplLine[fplAt++];
+#endif
+}
+#endif
 
 // the pages read handed to the pager, and pages to read given to the reader
 static void __not_in_flash_func(cpagerService)()
@@ -2624,10 +2694,16 @@ static void __not_in_flash_func(pushSoundPart)(const int16_t *audio, int part)
 //
 // The display frame's start is known from the moments the counter is seen to
 // advance while core0 waits (a wait spans the start of most frames); between
-// them it is counted on, DISPLAY_FRAME_US apart (59.94 Hz, as measured on the
-// Fruit Jam).
+// them it is counted on, a display frame apart: 800 x 525 pixels at 25.2 MHz
+// (the HSTX clock's 126 MHz / 5 at both clocks), 16666.67 us, checked against
+// the starts seen (frameNs). It was taken as 16683 us (59.94 Hz), 16 us a frame
+// too long: in heavy play with the music on, where no core sees a frame start
+// for seconds, the start counted on was late by up to milliseconds, so rows
+// were drawn as the display sent them (thin lines across the picture) while
+// the checks, counting on the same start, saw them in time.
 // ---------------------------------------------------------------------------
-#define DISPLAY_FRAME_US 16683u
+#define DISPLAY_FRAME_NS 16666667u
+#define DISPLAY_FRAME_US 16667u
 #define DISPLAY_LINE_NS ((DISPLAY_FRAME_US * 1000u) / 525u)
 static inline uint32_t rowSentUs(int y) // canvas row y starts being sent, after the frame's start
 {
@@ -2651,6 +2727,57 @@ static inline uint32_t displayFrameCounter()
 
 static uint32_t syncCount = 0, syncUs = 0; // a display frame start seen as it happened
 static bool synced = false;
+static uint32_t frameNs = DISPLAY_FRAME_NS; // the display frame's length, measured
+static uint32_t refCount = 0, refUs = 0;    // the first start seen, for frameNs
+static bool refSet = false;
+
+static inline uint32_t __not_in_flash_func(displayStartUs)(uint32_t frame)
+{
+    const int32_t d = (int32_t)(frame - syncCount); // (core1's start seen can be the next frame's)
+    return syncUs + (uint32_t)(int32_t)(((int64_t)d * frameNs) / 1000);
+}
+
+#if NG_FPS_LOG && !NG_FRAME_STATS
+static uint32_t displayFrameNs()
+{
+    return frameNs;
+}
+#endif
+
+// a display frame start seen as it happened (frame c's, at us)
+static void __not_in_flash_func(noteSync)(uint32_t c, uint32_t us)
+{
+#if NG_FPS_LOG && !NG_FRAME_STATS
+    if (synced)
+    {
+        const uint32_t age = c - syncCount;
+        int32_t e = (int32_t)(displayStartUs(c) - us), eo = (int32_t)(syncUs + age * 16683u - us);
+        e = e < 0 ? -e : e;
+        eo = eo < 0 ? -eo : eo;
+        if (age > syncAgeMax)
+            syncAgeMax = age;
+        if ((uint32_t)e > syncErrMax)
+            syncErrMax = (uint32_t)e;
+        if ((uint32_t)eo > syncErrOldMax)
+            syncErrOldMax = (uint32_t)eo;
+    }
+#endif
+    if (!refSet || c - refCount > 100000u)
+    {
+        refSet = true;
+        refCount = c;
+        refUs = us;
+    }
+    else if (c - refCount >= 600u)
+    {
+        const uint32_t ns = (uint32_t)(((uint64_t)(us - refUs) * 1000u) / (c - refCount));
+        if (ns > 16500000u && ns < 16900000u)
+            frameNs = ns;
+    }
+    syncCount = c;
+    syncUs = us;
+    synced = true;
+}
 static uint32_t seenCount = 0, seenUs = 0; // the counter at the last look, and when
 static uint32_t target = 0;               // the display frame of the game frame running
 static volatile uint32_t frameStartUs = 0; // its start (core1 draws by it)
@@ -2665,11 +2792,7 @@ static inline void __not_in_flash_func(watchDisplay)()
     if (c != seenCount)
     {
         if (now - seenUs < 8)
-        {
-            syncCount = c;
-            syncUs = now;
-            synced = true;
-        }
+            noteSync(c, now);
         seenCount = c;
     }
     seenUs = now;
@@ -2692,14 +2815,7 @@ static void takeCore1Sync()
     if (q == seen || q == 0)
         return;
     seen = q;
-    syncCount = cnt;
-    syncUs = us;
-    synced = true;
-}
-
-static inline uint32_t displayStartUs(uint32_t frame)
-{
-    return syncUs + (frame - syncCount) * DISPLAY_FRAME_US;
+    noteSync(cnt, us);
 }
 
 #if NG_FRAME_STATS
@@ -2717,7 +2833,7 @@ struct Stats
     // layer, cache accesses and misses (XIP: flash and PSRAM), sprite rows
     uint32_t k_n[2], k_work[2], k_rest[2], k_fix[2], k_acc[2], k_miss[2], k_rows[2], k_listed[2];
     uint32_t prof_frame[4], rows_frame, listed_frame;
-    uint32_t m68k_spins, z80_spins, fetch_waits, vlog_full;
+    uint32_t m68k_spins, z80_spins, fetch_waits, vlog_full, vram_same;
     // the late frames: when their pace was decided (after their display
     // frame began), and the frame before them: its run's end (after its
     // display frame began), its sound's push, and the time to the pace
@@ -2787,6 +2903,10 @@ static void __not_in_flash_func(rowDrawn)(int row)
 // The row hook on core1 (rowDue() was waited for): the stats.
 static void __not_in_flash_func(rowHookCore1)(int row)
 {
+#if NG_FPS_LOG && !NG_FRAME_STATS
+    if ((int32_t)(frameStartUs + DISPLAY_FRAME_US + rowSentUs(PIC_Y + row) - ROW_DEADLINE_US - time_us_32()) < 0)
+        tornRowsLog = tornRowsLog + 1;
+#endif
 #if NG_FRAME_STATS
     {
         const int32_t slack = (int32_t)(frameStartUs + DISPLAY_FRAME_US + rowSentUs(PIC_Y + row) - ROW_DEADLINE_US -
@@ -2873,6 +2993,10 @@ static void __not_in_flash_func(rowHook)(int row)
         }
         rowWaitUs += now - w0;
     }
+#if NG_FPS_LOG && !NG_FRAME_STATS
+    if ((int32_t)(frameStartUs + DISPLAY_FRAME_US + rowSentUs(PIC_Y + row) - ROW_DEADLINE_US - now) < 0)
+        tornRowsLog = tornRowsLog + 1;
+#endif
 #if NG_FRAME_STATS
     {
         const int32_t slack = (int32_t)(frameStartUs + DISPLAY_FRAME_US + rowSentUs(PIC_Y + row) - ROW_DEADLINE_US -
@@ -2937,9 +3061,9 @@ static void paceFrame(bool init)
         const uint32_t c = displayFrameCounter();
         while (displayFrameCounter() == c)
             tight_loop_contents();
-        syncUs = seenUs = time_us_32();
-        syncCount = seenCount = displayFrameCounter();
-        synced = true;
+        seenUs = time_us_32();
+        seenCount = displayFrameCounter();
+        noteSync(seenCount, seenUs);
         target = syncCount - 1; // the next frame (paceFrame(false)) takes this display frame
         frameStartUs = syncUs;
         drawing = true;
@@ -2958,6 +3082,9 @@ static void paceFrame(bool init)
 #if NG_FRAME_STATS
         stats.late++;
         stats.dropped += (uint32_t)lag;
+#elif NG_FPS_LOG
+        fpsl.late++;
+        fpsl.dropped += (uint32_t)lag;
 #endif
     }
     else if (lag == 0)
@@ -2966,6 +3093,9 @@ static void paceFrame(bool init)
         // start as estimated may still be a few us ahead)
         const int32_t since = (int32_t)(time_us_32() - displayStartUs(target));
         drawing = synced && since < (int32_t)DRAW_START_LIMIT_US;
+#if NG_FPS_LOG && !NG_FRAME_STATS
+        fpsl.late += !drawing;
+#endif
 #if NG_FRAME_STATS
         if (!drawing)
         {
@@ -3035,6 +3165,7 @@ static void statsWindowStart()
     stats.m68k_spins = s->m68k_spins;
     stats.fetch_waits = s->fetch_waits;
     stats.vlog_full = s->vlog_full;
+    stats.vram_same = s->vram_same;
     stats.z80_spins = s->z80_spins;
     synthUsSum = synthUsMax = synthFrames = 0;
 }
@@ -3280,7 +3411,7 @@ static struct
     Stats st;
     uint64_t us;
     uint32_t underrunsEnd, disp, mhz, prof[4], m68kSpins, z80Spins, pc68k, pcZ80;
-    uint32_t synthAvg, synthMax, synthN, nDry, dryDrops, topUpGapMax, fetchWaits, vlogFull, vlogMax;
+    uint32_t synthAvg, synthMax, synthN, nDry, dryDrops, topUpGapMax, fetchWaits, vlogFull, vlogMax, vramSame;
     DryEv dry[6];
     uint32_t pushed, cushion, bufMin, bufMax, bufAvg, lenAvg100, diMin, diMax, rms, logDropped;
     ng_vcache_stats_t vc;  // the samples streamed: the window's
@@ -3368,6 +3499,7 @@ static void statsFrame(uint32_t work)
         rep.fetchWaits = s->fetch_waits - stats.fetch_waits;
         rep.vlogFull = s->vlog_full - stats.vlog_full;
         rep.vlogMax = s->vlog_max;
+        rep.vramSame = s->vram_same - stats.vram_same;
         rep.z80Spins = s->z80_spins - stats.z80_spins;
     }
     rep.pc68k = ng_m68k_pc();
@@ -3531,11 +3663,11 @@ static void reportStep()
     }
     case 6:
         sout("  core1 synthesis us a frame: avg %lu, max %lu (%lu frames); spins 68000 %lu Z80 %lu; pc %06lx/%04lx; "
-             "fetch waits %lu; vram log max %lu, full %lu\n",
+             "fetch waits %lu; vram log max %lu, full %lu, unchanged writes left out %lu\n",
              (unsigned long)rep.synthAvg, (unsigned long)rep.synthMax, (unsigned long)rep.synthN,
              (unsigned long)rep.m68kSpins, (unsigned long)rep.z80Spins, (unsigned long)rep.pc68k,
              (unsigned long)rep.pcZ80, (unsigned long)rep.fetchWaits, (unsigned long)rep.vlogMax,
-             (unsigned long)rep.vlogFull);
+             (unsigned long)rep.vlogFull, (unsigned long)rep.vramSame);
         break;
     case 7:
         for (uint32_t i = 0; i < st.nLate; i++)
@@ -3716,7 +3848,7 @@ static bool selectUsed = false, selectUsed2 = false;
 static int selectHold = 0, selectHold2 = 0;
 static bool padsWaitRelease = false;
 
-#if NG_FRAME_STATS && NG_AUTOPLAY
+#if (NG_FRAME_STATS || NG_FPS_LOG) && NG_AUTOPLAY
 // The buttons hosttest/ng_host --start 1800 --play 1900 presses in frame f
 // (its state CRCs are then the board's).
 static uint32_t autoplayKeys(uint32_t f)
@@ -3910,7 +4042,7 @@ static void processPerFrame()
     readPads(wii, &a, &b);
     int settingsCombo = 0, fpsToggle = 0;
     uint32_t in = mapPads(a, b, &settingsCombo, &fpsToggle);
-#if NG_FRAME_STATS && NG_AUTOPLAY
+#if (NG_FRAME_STATS || NG_FPS_LOG) && NG_AUTOPLAY
     in |= autoplayKeys(frameCount);
 #endif
     if (fpsToggle)
@@ -3990,6 +4122,8 @@ static void processPerFrame()
         statsFrame(time_us_32() - t0 - rowWaitUs);
         statsDrain();
         lastEndUs = time_us_32();
+#elif NG_FPS_LOG
+        fpsLogFrame(time_us_32() - t0 - rowWaitUs, drawing);
 #else
         (void)t0;
 #endif

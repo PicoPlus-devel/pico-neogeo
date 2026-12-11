@@ -54,8 +54,25 @@ static void map_vectors(void)
     ng_rd[0].span = 0x10000u - ng_rd[0].lo;
 }
 
-static void map_bank(void)
+/* on every switch of the program's bank (Metal Slug 2 switches several
+ * times a frame), so in SRAM, and without a division when the bank lies
+ * whole in the program (always, but for a size that is no multiple of 1 MB) */
+static void NG_HOT(map_bank)(void)
 {
+    if (ng.bank_base + 0x100000u <= ng.rom.p_size)
+    {
+        const uint16_t *base = &ng.rom.p[ng.bank_base >> 1];
+        for (int i = 0; i < 16; i++)
+        {
+            ng_rd[0x20 + i].ptr = base + ((uint32_t)i << 15);
+            ng_rd[0x20 + i].mask = 0xffff;
+            ng_rd[0x20 + i].lo = 0;
+            ng_rd[0x20 + i].span = 0x10000u;
+        }
+        for (int i = 0; i < 0x100; i++)
+            ng_fetch_page[0x200 + i] = base + ((uint32_t)i << 11);
+        return;
+    }
     for (int i = 0; i < 16; i++)
     {
         const uint32_t off = ng.bank_base + ((uint32_t)i << 16);
@@ -480,7 +497,7 @@ static void sound_command(uint8_t v)
     ng.stats.sound_cmds++;
 }
 
-static void bank_select(unsigned v)
+static void NG_HOT(bank_select)(unsigned v)
 {
     if (ng.rom.p_size <= 0x100000u)
         return;
@@ -563,6 +580,13 @@ static void NG_HOT(video_w)(unsigned reg, unsigned v)
 void NG_HOT(ng_m68k_write16_slow)(unsigned a, unsigned v)
 {
     ng_m68k_changes++;
+    /* REG_VRAMRW first: the games write their sprite tables through it,
+     * 2000 words a frame in Metal Slug 2's play */
+    if ((a & 0xfe000e) == 0x3c0002)
+    {
+        ng_vram_data_w((uint16_t)v);
+        return;
+    }
     const unsigned pg = a >> 16;
     if (pg >= 0x40 && pg < 0x80)
     {

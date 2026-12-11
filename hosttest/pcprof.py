@@ -24,5 +24,5 @@ for line in open(log, errors='replace'):
         by[name] += n
 shown = sum(by.values())
 print('samples %d, in buckets shown %d (%.1f%%)' % (total, shown, 100.0 * shown / max(total, 1)))
-for name, n in by.most_common(45):
+for name, n in by.most_common(int(sys.argv[3]) if len(sys.argv) > 3 else 45):
     print('%6.2f%%  %s' % (100.0 * n / max(total, 1), name))

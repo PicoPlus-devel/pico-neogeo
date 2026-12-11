@@ -174,7 +174,7 @@ static void m68k_op_abcd_8_mm(void)
 }
 
 
-static void m68k_op_add_8_er_d(void)
+static void NG_M68K_HOT(m68k_op_add_8_er_d)(void)
 {
 	uint* r_dst = &DX;
 	uint src = MASK_OUT_ABOVE_8(DY);
@@ -206,7 +206,7 @@ static void m68k_op_add_8_er_ai(void)
 }
 
 
-static void m68k_op_add_8_er_pi(void)
+static void NG_M68K_HOT(m68k_op_add_8_er_pi)(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_AY_PI_8();
@@ -414,7 +414,7 @@ static void m68k_op_add_16_er_a(void)
 }
 
 
-static void m68k_op_add_16_er_ai(void)
+static void NG_M68K_HOT(m68k_op_add_16_er_ai)(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_AY_AI_16();
@@ -430,7 +430,7 @@ static void m68k_op_add_16_er_ai(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_add_16_er_pi)(void)
+static void m68k_op_add_16_er_pi(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_AY_PI_16();
@@ -574,7 +574,7 @@ static void m68k_op_add_16_er_i(void)
 }
 
 
-static void m68k_op_add_32_er_d(void)
+static void NG_M68K_HOT(m68k_op_add_32_er_d)(void)
 {
 	uint* r_dst = &DX;
 	uint src = DY;
@@ -926,7 +926,7 @@ static void m68k_op_add_16_re_ai(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_add_16_re_pi)(void)
+static void m68k_op_add_16_re_pi(void)
 {
 	uint ea = EA_AY_PI_16();
 	uint src = MASK_OUT_ABOVE_16(DX);
@@ -1070,7 +1070,7 @@ static void m68k_op_add_32_re_pd(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_add_32_re_di)(void)
+static void m68k_op_add_32_re_di(void)
 {
 	uint ea = EA_AY_DI_32();
 	uint src = DX;
@@ -1134,7 +1134,7 @@ static void m68k_op_add_32_re_al(void)
 }
 
 
-static void m68k_op_adda_16_d(void)
+static void NG_M68K_HOT(m68k_op_adda_16_d)(void)
 {
 	uint* r_dst = &AX;
 
@@ -1231,7 +1231,7 @@ static void m68k_op_adda_16_pcix(void)
 }
 
 
-static void m68k_op_adda_16_i(void)
+static void NG_M68K_HOT(m68k_op_adda_16_i)(void)
 {
 	uint* r_dst = &AX;
 	uint src = MAKE_INT_16(OPER_I_16());
@@ -1240,7 +1240,7 @@ static void m68k_op_adda_16_i(void)
 }
 
 
-static void m68k_op_adda_32_d(void)
+static void NG_M68K_HOT(m68k_op_adda_32_d)(void)
 {
 	uint* r_dst = &AX;
 
@@ -1248,7 +1248,7 @@ static void m68k_op_adda_32_d(void)
 }
 
 
-static void m68k_op_adda_32_a(void)
+static void NG_M68K_HOT(m68k_op_adda_32_a)(void)
 {
 	uint* r_dst = &AX;
 
@@ -1570,7 +1570,7 @@ static void m68k_op_addi_16_pd(void)
 }
 
 
-static void m68k_op_addi_16_di(void)
+static void NG_M68K_HOT(m68k_op_addi_16_di)(void)
 {
 	uint src = OPER_I_16();
 	uint ea = EA_AY_DI_16();
@@ -1762,7 +1762,7 @@ static void m68k_op_addi_32_al(void)
 }
 
 
-static void m68k_op_addq_8_d(void)
+static void NG_M68K_HOT(m68k_op_addq_8_d)(void)
 {
 	uint* r_dst = &DY;
 	uint src = (((REG_IR >> 9) - 1) & 7) + 1;
@@ -1858,7 +1858,7 @@ static void m68k_op_addq_8_pd7(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_addq_8_di)(void)
+static void m68k_op_addq_8_di(void)
 {
 	uint src = (((REG_IR >> 9) - 1) & 7) + 1;
 	uint ea = EA_AY_DI_8();
@@ -2074,7 +2074,7 @@ static void m68k_op_addq_32_d(void)
 }
 
 
-static void m68k_op_addq_32_a(void)
+static void NG_M68K_HOT(m68k_op_addq_32_a)(void)
 {
 	uint* r_dst = &AY;
 
@@ -2363,7 +2363,7 @@ static void m68k_op_addx_32_mm(void)
 }
 
 
-static void m68k_op_and_8_er_d(void)
+static void NG_M68K_HOT(m68k_op_and_8_er_d)(void)
 {
 	FLAG_Z = MASK_OUT_ABOVE_8(DX &= (DY | 0xffffff00));
 
@@ -4066,7 +4066,7 @@ static void m68k_op_asl_16_al(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_bhi_8)(void)
+static void m68k_op_bhi_8(void)
 {
 	if(COND_HI())
 	{
@@ -4078,7 +4078,7 @@ static void NG_M68K_HOT(m68k_op_bhi_8)(void)
 }
 
 
-static void m68k_op_bls_8(void)
+static void NG_M68K_HOT(m68k_op_bls_8)(void)
 {
 	if(COND_LS())
 	{
@@ -4174,7 +4174,7 @@ static void NG_M68K_HOT(m68k_op_bpl_8)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_bmi_8)(void)
+static void m68k_op_bmi_8(void)
 {
 	if(COND_MI())
 	{
@@ -4186,7 +4186,7 @@ static void NG_M68K_HOT(m68k_op_bmi_8)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_bge_8)(void)
+static void m68k_op_bge_8(void)
 {
 	if(COND_GE())
 	{
@@ -4222,7 +4222,7 @@ static void m68k_op_bgt_8(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_ble_8)(void)
+static void m68k_op_ble_8(void)
 {
 	if(COND_LE())
 	{
@@ -4234,7 +4234,7 @@ static void NG_M68K_HOT(m68k_op_ble_8)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_bhi_16)(void)
+static void m68k_op_bhi_16(void)
 {
 	if(COND_HI())
 	{
@@ -4354,7 +4354,7 @@ static void m68k_op_bvs_16(void)
 }
 
 
-static void m68k_op_bpl_16(void)
+static void NG_M68K_HOT(m68k_op_bpl_16)(void)
 {
 	if(COND_PL())
 	{
@@ -4429,7 +4429,7 @@ static void m68k_op_bgt_16(void)
 }
 
 
-static void m68k_op_ble_16(void)
+static void NG_M68K_HOT(m68k_op_ble_16)(void)
 {
 	if(COND_LE())
 	{
@@ -5228,7 +5228,7 @@ static void m68k_op_bclr_8_s_pd7(void)
 }
 
 
-static void m68k_op_bclr_8_s_di(void)
+static void NG_M68K_HOT(m68k_op_bclr_8_s_di)(void)
 {
 	uint mask = 1 << (OPER_I_8() & 7);
 	uint ea = EA_AY_DI_8();
@@ -8005,7 +8005,7 @@ static void m68k_op_bset_8_s_al(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_bsr_8)(void)
+static void m68k_op_bsr_8(void)
 {
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
 	m68ki_push_32(REG_PC);
@@ -8175,7 +8175,7 @@ static void NG_M68K_HOT(m68k_op_btst_8_s_di)(void)
 }
 
 
-static void m68k_op_btst_8_s_ix(void)
+static void NG_M68K_HOT(m68k_op_btst_8_s_ix)(void)
 {
 	uint bit = OPER_I_8() & 7;
 
@@ -8191,7 +8191,7 @@ static void m68k_op_btst_8_s_aw(void)
 }
 
 
-static void m68k_op_btst_8_s_al(void)
+static void NG_M68K_HOT(m68k_op_btst_8_s_al)(void)
 {
 	uint bit = OPER_I_8() & 7;
 
@@ -10170,7 +10170,7 @@ static void m68k_op_clr_8_al(void)
 }
 
 
-static void m68k_op_clr_16_d(void)
+static void NG_M68K_HOT(m68k_op_clr_16_d)(void)
 {
 	DY &= 0xffff0000;
 
@@ -10424,7 +10424,7 @@ static void m68k_op_cmp_8_pd7(void)
 }
 
 
-static void m68k_op_cmp_8_di(void)
+static void NG_M68K_HOT(m68k_op_cmp_8_di)(void)
 {
 	uint src = OPER_AY_DI_8();
 	uint dst = MASK_OUT_ABOVE_8(DX);
@@ -10541,7 +10541,7 @@ static void m68k_op_cmp_16_a(void)
 }
 
 
-static void m68k_op_cmp_16_ai(void)
+static void NG_M68K_HOT(m68k_op_cmp_16_ai)(void)
 {
 	uint src = OPER_AY_AI_16();
 	uint dst = MASK_OUT_ABOVE_16(DX);
@@ -10970,7 +10970,7 @@ static void m68k_op_cmpa_16_pcix(void)
 }
 
 
-static void m68k_op_cmpa_16_i(void)
+static void NG_M68K_HOT(m68k_op_cmpa_16_i)(void)
 {
 	uint src = MAKE_INT_16(OPER_I_16());
 	uint dst = AX;
@@ -10996,7 +10996,7 @@ static void m68k_op_cmpa_32_d(void)
 }
 
 
-static void m68k_op_cmpa_32_a(void)
+static void NG_M68K_HOT(m68k_op_cmpa_32_a)(void)
 {
 	uint src = AY;
 	uint dst = AX;
@@ -11126,7 +11126,7 @@ static void m68k_op_cmpa_32_pcix(void)
 }
 
 
-static void m68k_op_cmpa_32_i(void)
+static void NG_M68K_HOT(m68k_op_cmpa_32_i)(void)
 {
 	uint src = OPER_I_32();
 	uint dst = AX;
@@ -11256,7 +11256,7 @@ static void m68k_op_cmpi_8_aw(void)
 }
 
 
-static void m68k_op_cmpi_8_al(void)
+static void NG_M68K_HOT(m68k_op_cmpi_8_al)(void)
 {
 	uint src = OPER_I_8();
 	uint dst = OPER_AL_8();
@@ -11748,7 +11748,7 @@ static void NG_M68K_HOT(m68k_op_dbf_16)(void)
 		uint offset = OPER_I_16();
 		REG_PC -= 2;
 		m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-		m68ki_branch_16(offset);
+		m68ki_call_16(offset);
 		USE_CYCLES(CYC_DBCC_F_NOEXP);
 		return;
 	}
@@ -11770,7 +11770,7 @@ static void m68k_op_dbhi_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11795,7 +11795,7 @@ static void m68k_op_dbls_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11820,7 +11820,7 @@ static void m68k_op_dbcc_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11845,7 +11845,7 @@ static void m68k_op_dbcs_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11870,7 +11870,7 @@ static void m68k_op_dbne_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11895,7 +11895,7 @@ static void m68k_op_dbeq_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11920,7 +11920,7 @@ static void m68k_op_dbvc_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11945,7 +11945,7 @@ static void m68k_op_dbvs_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11970,7 +11970,7 @@ static void m68k_op_dbpl_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -11995,7 +11995,7 @@ static void m68k_op_dbmi_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -12020,7 +12020,7 @@ static void m68k_op_dbge_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -12045,7 +12045,7 @@ static void m68k_op_dblt_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -12070,7 +12070,7 @@ static void m68k_op_dbgt_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -12095,7 +12095,7 @@ static void m68k_op_dble_16(void)
 			uint offset = OPER_I_16();
 			REG_PC -= 2;
 			m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
-			m68ki_branch_16(offset);
+			m68ki_call_16(offset);
 			USE_CYCLES(CYC_DBCC_F_NOEXP);
 			return;
 		}
@@ -15964,7 +15964,7 @@ static void m68k_op_illegal(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_jmp_32_ai)(void)
+static void m68k_op_jmp_32_ai(void)
 {
 	m68ki_jump(EA_AY_AI_32());
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -15991,7 +15991,7 @@ static void m68k_op_jmp_32_ix(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_jmp_32_aw)(void)
+static void m68k_op_jmp_32_aw(void)
 {
 	m68ki_jump(EA_AW_32());
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -16000,7 +16000,7 @@ static void NG_M68K_HOT(m68k_op_jmp_32_aw)(void)
 }
 
 
-static void m68k_op_jmp_32_al(void)
+static void NG_M68K_HOT(m68k_op_jmp_32_al)(void)
 {
 	m68ki_jump(EA_AL_32());
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -16054,7 +16054,7 @@ static void m68k_op_jsr_32_ix(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_jsr_32_aw)(void)
+static void m68k_op_jsr_32_aw(void)
 {
 	uint ea = EA_AW_32();
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -16072,7 +16072,7 @@ static void NG_M68K_HOT(m68k_op_jsr_32_al)(void)
 }
 
 
-static void m68k_op_jsr_32_pcdi(void)
+static void NG_M68K_HOT(m68k_op_jsr_32_pcdi)(void)
 {
 	uint ea = EA_PCDI_32();
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -16081,7 +16081,7 @@ static void m68k_op_jsr_32_pcdi(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_jsr_32_pcix)(void)
+static void m68k_op_jsr_32_pcix(void)
 {
 	uint ea = EA_PCIX_32();
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -16090,7 +16090,7 @@ static void NG_M68K_HOT(m68k_op_jsr_32_pcix)(void)
 }
 
 
-static void m68k_op_lea_32_ai(void)
+static void NG_M68K_HOT(m68k_op_lea_32_ai)(void)
 {
 	AX = EA_AY_AI_32();
 }
@@ -16178,7 +16178,7 @@ static void m68k_op_link_32(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_lsr_8_s)(void)
+static void m68k_op_lsr_8_s(void)
 {
 	uint* r_dst = &DY;
 	uint shift = (((REG_IR >> 9) - 1) & 7) + 1;
@@ -16728,7 +16728,7 @@ static void m68k_op_lsl_16_al(void)
 }
 
 
-static void m68k_op_move_8_d_d(void)
+static void NG_M68K_HOT(m68k_op_move_8_d_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_8(DY);
 	uint* r_dst = &DX;
@@ -16826,7 +16826,7 @@ static void NG_M68K_HOT(m68k_op_move_8_d_di)(void)
 }
 
 
-static void m68k_op_move_8_d_ix(void)
+static void NG_M68K_HOT(m68k_op_move_8_d_ix)(void)
 {
 	uint res = OPER_AY_IX_8();
 	uint* r_dst = &DX;
@@ -17904,7 +17904,7 @@ static void m68k_op_move_8_di_pd7(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_8_di_di)(void)
+static void m68k_op_move_8_di_di(void)
 {
 	uint res = OPER_AY_DI_8();
 	uint ea = EA_AX_DI_8();
@@ -17988,7 +17988,7 @@ static void m68k_op_move_8_di_pcix(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_8_di_i)(void)
+static void m68k_op_move_8_di_i(void)
 {
 	uint res = OPER_I_8();
 	uint ea = EA_AX_DI_8();
@@ -18366,7 +18366,7 @@ static void m68k_op_move_8_aw_i(void)
 }
 
 
-static void m68k_op_move_8_al_d(void)
+static void NG_M68K_HOT(m68k_op_move_8_al_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_8(DY);
 	uint ea = EA_AL_8();
@@ -18632,7 +18632,7 @@ static void NG_M68K_HOT(m68k_op_move_16_d_di)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_d_ix)(void)
+static void m68k_op_move_16_d_ix(void)
 {
 	uint res = OPER_AY_IX_16();
 	uint* r_dst = &DX;
@@ -18660,7 +18660,7 @@ static void m68k_op_move_16_d_aw(void)
 }
 
 
-static void m68k_op_move_16_d_al(void)
+static void NG_M68K_HOT(m68k_op_move_16_d_al)(void)
 {
 	uint res = OPER_AL_16();
 	uint* r_dst = &DX;
@@ -18688,7 +18688,7 @@ static void m68k_op_move_16_d_pcdi(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_d_pcix)(void)
+static void m68k_op_move_16_d_pcix(void)
 {
 	uint res = OPER_PCIX_16();
 	uint* r_dst = &DX;
@@ -18758,7 +18758,7 @@ static void m68k_op_move_16_ai_ai(void)
 }
 
 
-static void m68k_op_move_16_ai_pi(void)
+static void NG_M68K_HOT(m68k_op_move_16_ai_pi)(void)
 {
 	uint res = OPER_AY_PI_16();
 	uint ea = EA_AX_AI_16();
@@ -18786,7 +18786,7 @@ static void m68k_op_move_16_ai_pd(void)
 }
 
 
-static void m68k_op_move_16_ai_di(void)
+static void NG_M68K_HOT(m68k_op_move_16_ai_di)(void)
 {
 	uint res = OPER_AY_DI_16();
 	uint ea = EA_AX_AI_16();
@@ -18870,7 +18870,7 @@ static void m68k_op_move_16_ai_pcix(void)
 }
 
 
-static void m68k_op_move_16_ai_i(void)
+static void NG_M68K_HOT(m68k_op_move_16_ai_i)(void)
 {
 	uint res = OPER_I_16();
 	uint ea = EA_AX_AI_16();
@@ -18926,7 +18926,7 @@ static void m68k_op_move_16_pi_ai(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_pi_pi)(void)
+static void m68k_op_move_16_pi_pi(void)
 {
 	uint res = OPER_AY_PI_16();
 	uint ea = EA_AX_PI_16();
@@ -19038,7 +19038,7 @@ static void m68k_op_move_16_pi_pcix(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_pi_i)(void)
+static void m68k_op_move_16_pi_i(void)
 {
 	uint res = OPER_I_16();
 	uint ea = EA_AX_PI_16();
@@ -19052,7 +19052,7 @@ static void NG_M68K_HOT(m68k_op_move_16_pi_i)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_pd_d)(void)
+static void m68k_op_move_16_pd_d(void)
 {
 	uint res = MASK_OUT_ABOVE_16(DY);
 	uint ea = EA_AX_PD_16();
@@ -19122,7 +19122,7 @@ static void m68k_op_move_16_pd_pd(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_pd_di)(void)
+static void m68k_op_move_16_pd_di(void)
 {
 	uint res = OPER_AY_DI_16();
 	uint ea = EA_AX_PD_16();
@@ -19234,7 +19234,7 @@ static void NG_M68K_HOT(m68k_op_move_16_di_d)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_di_a)(void)
+static void m68k_op_move_16_di_a(void)
 {
 	uint res = MASK_OUT_ABOVE_16(AY);
 	uint ea = EA_AX_DI_16();
@@ -19724,7 +19724,7 @@ static void m68k_op_move_16_aw_i(void)
 }
 
 
-static void m68k_op_move_16_al_d(void)
+static void NG_M68K_HOT(m68k_op_move_16_al_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_16(DY);
 	uint ea = EA_AL_16();
@@ -19766,7 +19766,7 @@ static void m68k_op_move_16_al_ai(void)
 }
 
 
-static void m68k_op_move_16_al_pi(void)
+static void NG_M68K_HOT(m68k_op_move_16_al_pi)(void)
 {
 	uint res = OPER_AY_PI_16();
 	uint ea = EA_AL_16();
@@ -19794,7 +19794,7 @@ static void m68k_op_move_16_al_pd(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_al_di)(void)
+static void m68k_op_move_16_al_di(void)
 {
 	uint res = OPER_AY_DI_16();
 	uint ea = EA_AL_16();
@@ -19878,7 +19878,7 @@ static void m68k_op_move_16_al_pcix(void)
 }
 
 
-static void m68k_op_move_16_al_i(void)
+static void NG_M68K_HOT(m68k_op_move_16_al_i)(void)
 {
 	uint res = OPER_I_16();
 	uint ea = EA_AL_16();
@@ -19892,7 +19892,7 @@ static void m68k_op_move_16_al_i(void)
 }
 
 
-static void m68k_op_move_32_d_d(void)
+static void NG_M68K_HOT(m68k_op_move_32_d_d)(void)
 {
 	uint res = DY;
 	uint* r_dst = &DX;
@@ -19934,7 +19934,7 @@ static void m68k_op_move_32_d_ai(void)
 }
 
 
-static void m68k_op_move_32_d_pi(void)
+static void NG_M68K_HOT(m68k_op_move_32_d_pi)(void)
 {
 	uint res = OPER_AY_PI_32();
 	uint* r_dst = &DX;
@@ -19962,7 +19962,7 @@ static void m68k_op_move_32_d_pd(void)
 }
 
 
-static void m68k_op_move_32_d_di(void)
+static void NG_M68K_HOT(m68k_op_move_32_d_di)(void)
 {
 	uint res = OPER_AY_DI_32();
 	uint* r_dst = &DX;
@@ -20046,7 +20046,7 @@ static void m68k_op_move_32_d_pcix(void)
 }
 
 
-static void m68k_op_move_32_d_i(void)
+static void NG_M68K_HOT(m68k_op_move_32_d_i)(void)
 {
 	uint res = OPER_I_32();
 	uint* r_dst = &DX;
@@ -20060,7 +20060,7 @@ static void m68k_op_move_32_d_i(void)
 }
 
 
-static void m68k_op_move_32_ai_d(void)
+static void NG_M68K_HOT(m68k_op_move_32_ai_d)(void)
 {
 	uint res = DY;
 	uint ea = EA_AX_AI_32();
@@ -20270,7 +20270,7 @@ static void m68k_op_move_32_pi_ai(void)
 }
 
 
-static void m68k_op_move_32_pi_pi(void)
+static void NG_M68K_HOT(m68k_op_move_32_pi_pi)(void)
 {
 	uint res = OPER_AY_PI_32();
 	uint ea = EA_AX_PI_32();
@@ -20411,7 +20411,7 @@ static void m68k_op_move_32_pd_d(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_32_pd_a)(void)
+static void m68k_op_move_32_pd_a(void)
 {
 	uint res = AY;
 	uint ea = EA_AX_PD_32();
@@ -20471,7 +20471,7 @@ static void m68k_op_move_32_pd_pd(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_32_pd_di)(void)
+static void m68k_op_move_32_pd_di(void)
 {
 	uint res = OPER_AY_DI_32();
 	uint ea = EA_AX_PD_32();
@@ -20590,7 +20590,7 @@ static void m68k_op_move_32_di_d(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_32_di_a)(void)
+static void m68k_op_move_32_di_a(void)
 {
 	uint res = AY;
 	uint ea = EA_AX_DI_32();
@@ -20618,7 +20618,7 @@ static void m68k_op_move_32_di_ai(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_32_di_pi)(void)
+static void m68k_op_move_32_di_pi(void)
 {
 	uint res = OPER_AY_PI_32();
 	uint ea = EA_AX_DI_32();
@@ -21080,7 +21080,7 @@ static void m68k_op_move_32_aw_i(void)
 }
 
 
-static void m68k_op_move_32_al_d(void)
+static void NG_M68K_HOT(m68k_op_move_32_al_d)(void)
 {
 	uint res = DY;
 	uint ea = EA_AL_32();
@@ -21266,7 +21266,7 @@ static void m68k_op_movea_16_ai(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_movea_16_pi)(void)
+static void m68k_op_movea_16_pi(void)
 {
 	AX = MAKE_INT_16(OPER_AY_PI_16());
 }
@@ -21278,7 +21278,7 @@ static void m68k_op_movea_16_pd(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_movea_16_di)(void)
+static void m68k_op_movea_16_di(void)
 {
 	AX = MAKE_INT_16(OPER_AY_DI_16());
 }
@@ -21320,25 +21320,25 @@ static void m68k_op_movea_16_i(void)
 }
 
 
-static void m68k_op_movea_32_d(void)
+static void NG_M68K_HOT(m68k_op_movea_32_d)(void)
 {
 	AX = DY;
 }
 
 
-static void m68k_op_movea_32_a(void)
+static void NG_M68K_HOT(m68k_op_movea_32_a)(void)
 {
 	AX = AY;
 }
 
 
-static void m68k_op_movea_32_ai(void)
+static void NG_M68K_HOT(m68k_op_movea_32_ai)(void)
 {
 	AX = OPER_AY_AI_32();
 }
 
 
-static void NG_M68K_HOT(m68k_op_movea_32_pi)(void)
+static void m68k_op_movea_32_pi(void)
 {
 	AX = OPER_AY_PI_32();
 }
@@ -21356,7 +21356,7 @@ static void NG_M68K_HOT(m68k_op_movea_32_di)(void)
 }
 
 
-static void m68k_op_movea_32_ix(void)
+static void NG_M68K_HOT(m68k_op_movea_32_ix)(void)
 {
 	AX = OPER_AY_IX_32();
 }
@@ -21368,7 +21368,7 @@ static void m68k_op_movea_32_aw(void)
 }
 
 
-static void m68k_op_movea_32_al(void)
+static void NG_M68K_HOT(m68k_op_movea_32_al)(void)
 {
 	AX = OPER_AL_32();
 }
@@ -21386,7 +21386,7 @@ static void NG_M68K_HOT(m68k_op_movea_32_pcix)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_movea_32_i)(void)
+static void m68k_op_movea_32_i(void)
 {
 	AX = OPER_I_32();
 }
@@ -21769,7 +21769,7 @@ static void m68k_op_move_16_tos_pcix(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_16_tos_i)(void)
+static void m68k_op_move_16_tos_i(void)
 {
 	if(FLAG_S)
 	{
@@ -21782,7 +21782,7 @@ static void NG_M68K_HOT(m68k_op_move_16_tos_i)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_32_fru)(void)
+static void m68k_op_move_32_fru(void)
 {
 	if(FLAG_S)
 	{
@@ -21793,7 +21793,7 @@ static void NG_M68K_HOT(m68k_op_move_32_fru)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_move_32_tou)(void)
+static void m68k_op_move_32_tou(void)
 {
 	if(FLAG_S)
 	{
@@ -22205,7 +22205,7 @@ static void m68k_op_movem_16_re_al(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_movem_32_re_pd)(void)
+static void m68k_op_movem_32_re_pd(void)
 {
 	uint i = 0;
 	uint register_list = OPER_I_16();
@@ -22474,7 +22474,7 @@ static void m68k_op_movem_16_er_al(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_movem_32_er_pi)(void)
+static void m68k_op_movem_32_er_pi(void)
 {
 	uint i = 0;
 	uint register_list = OPER_I_16();
@@ -25857,7 +25857,7 @@ static void m68k_op_neg_8_al(void)
 }
 
 
-static void m68k_op_neg_16_d(void)
+static void NG_M68K_HOT(m68k_op_neg_16_d)(void)
 {
 	uint* r_dst = &DY;
 	uint res = 0 - MASK_OUT_ABOVE_16(*r_dst);
@@ -26534,13 +26534,13 @@ static void m68k_op_negx_32_al(void)
 }
 
 
-static void m68k_op_nop(void)
+static void NG_M68K_HOT(m68k_op_nop)(void)
 {
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
 }
 
 
-static void NG_M68K_HOT(m68k_op_not_8_d)(void)
+static void m68k_op_not_8_d(void)
 {
 	uint* r_dst = &DY;
 	uint res = MASK_OUT_ABOVE_8(~*r_dst);
@@ -26902,7 +26902,7 @@ static void m68k_op_not_32_al(void)
 }
 
 
-static void m68k_op_or_8_er_d(void)
+static void NG_M68K_HOT(m68k_op_or_8_er_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_8((DX |= MASK_OUT_ABOVE_8(DY)));
 
@@ -28128,7 +28128,7 @@ static void m68k_op_pea_32_al(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_pea_32_pcdi)(void)
+static void m68k_op_pea_32_pcdi(void)
 {
 	uint ea = EA_PCDI_32();
 
@@ -28444,7 +28444,7 @@ static void m68k_op_rol_8_s(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_rol_16_s)(void)
+static void m68k_op_rol_16_s(void)
 {
 	uint* r_dst = &DY;
 	uint shift = (((REG_IR >> 9) - 1) & 7) + 1;
@@ -29353,7 +29353,7 @@ static void m68k_op_rtd_32(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_rte_32)(void)
+static void m68k_op_rte_32(void)
 {
 	if(FLAG_S)
 	{
@@ -29792,7 +29792,7 @@ static void m68k_op_scs_8_d(void)
 }
 
 
-static void m68k_op_sne_8_d(void)
+static void NG_M68K_HOT(m68k_op_sne_8_d)(void)
 {
 	if(COND_NE())
 	{
@@ -30942,7 +30942,7 @@ static void m68k_op_sub_16_er_ai(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_sub_16_er_pi)(void)
+static void m68k_op_sub_16_er_pi(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_AY_PI_16();
@@ -30974,7 +30974,7 @@ static void m68k_op_sub_16_er_pd(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_sub_16_er_di)(void)
+static void m68k_op_sub_16_er_di(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_AY_DI_16();
@@ -32506,7 +32506,7 @@ static void m68k_op_subq_16_pd(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_subq_16_di)(void)
+static void m68k_op_subq_16_di(void)
 {
 	uint src = (((REG_IR >> 9) - 1) & 7) + 1;
 	uint ea = EA_AY_DI_16();
@@ -32554,7 +32554,7 @@ static void m68k_op_subq_16_aw(void)
 }
 
 
-static void m68k_op_subq_16_al(void)
+static void NG_M68K_HOT(m68k_op_subq_16_al)(void)
 {
 	uint src = (((REG_IR >> 9) - 1) & 7) + 1;
 	uint ea = EA_AL_16();
@@ -33083,7 +33083,7 @@ static void m68k_op_tas_8_al(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_trap)(void)
+static void m68k_op_trap(void)
 {
 	/* Trap#n stacks exception frame type 0 */
 	m68ki_exception_trapN(EXCEPTION_TRAP_BASE + (REG_IR & 0xf));	/* HJB 990403 */
@@ -33808,7 +33808,7 @@ static void NG_M68K_HOT(m68k_op_tst_8_d)(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_tst_8_ai)(void)
+static void m68k_op_tst_8_ai(void)
 {
 	uint res = OPER_AY_AI_8();
 
@@ -33819,7 +33819,7 @@ static void NG_M68K_HOT(m68k_op_tst_8_ai)(void)
 }
 
 
-static void m68k_op_tst_8_pi(void)
+static void NG_M68K_HOT(m68k_op_tst_8_pi)(void)
 {
 	uint res = OPER_AY_PI_8();
 
@@ -33896,7 +33896,7 @@ static void m68k_op_tst_8_aw(void)
 }
 
 
-static void m68k_op_tst_8_al(void)
+static void NG_M68K_HOT(m68k_op_tst_8_al)(void)
 {
 	uint res = OPER_AL_8();
 
@@ -33955,7 +33955,7 @@ static void m68k_op_tst_8_i(void)
 }
 
 
-static void m68k_op_tst_16_d(void)
+static void NG_M68K_HOT(m68k_op_tst_16_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_16(DY);
 
@@ -33982,7 +33982,7 @@ static void m68k_op_tst_16_a(void)
 }
 
 
-static void m68k_op_tst_16_ai(void)
+static void NG_M68K_HOT(m68k_op_tst_16_ai)(void)
 {
 	uint res = OPER_AY_AI_16();
 
@@ -34048,7 +34048,7 @@ static void m68k_op_tst_16_aw(void)
 }
 
 
-static void m68k_op_tst_16_al(void)
+static void NG_M68K_HOT(m68k_op_tst_16_al)(void)
 {
 	uint res = OPER_AL_16();
 
@@ -34107,7 +34107,7 @@ static void m68k_op_tst_16_i(void)
 }
 
 
-static void NG_M68K_HOT(m68k_op_tst_32_d)(void)
+static void m68k_op_tst_32_d(void)
 {
 	uint res = DY;
 

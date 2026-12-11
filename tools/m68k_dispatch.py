@@ -57,6 +57,12 @@ def main():
     # m68kcpu.h; the other branches backwards do)
     src = re.sub(r"(static void m68k_op_bsr_(?:8|16)\(void\)\s*\{.*?)m68ki_branch_(8|16)\(", r"\1m68ki_call_\2(",
                  src, flags=re.S)
+    # pico-neogeo: neither is DBcc's: its counter changes every turn, so the
+    # turn never repeats the state; the checks only cost time (Metal Slug 2's
+    # 68000 never waits and runs DBF loops all frame) and, past 32 turns,
+    # dropped the state kept at an outer loop's branch
+    src = re.sub(r"(static void m68k_op_db[a-z]+_16\(void\)\s*\{.*?)m68ki_branch_16\(", r"\1m68ki_call_16(",
+                 src, flags=re.S)
     outdir = args[1]
 
     # the handler table

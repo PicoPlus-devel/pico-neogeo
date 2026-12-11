@@ -16,6 +16,7 @@
  */
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "ng_cpager.h"
 #include "ng_internal.h"
@@ -248,14 +249,24 @@ static inline void NG_HOT(vram_put)(uint16_t a, uint16_t v)
 }
 
 static bool NG_HOT(vlog_write)(uint16_t a, uint16_t v);
+static bool NG_HOT(vlog_pending)(uint16_t a);
 
+/* A write of the value the word holds already changes nothing, so it is
+ * neither logged nor waited for: where no write to the word is logged still
+ * (vlog_pending()), the 68000's view of it is the video RAM's. Games write
+ * their sprite tables whole each frame: during the picture 92% of Metal
+ * Slug 2's sprite writes store the value there already (Metal Slug, KOF '98
+ * and Blazing Star 81-90%), and each would wait for the drawing with the log
+ * full. */
 void NG_HOT(ng_vram_data_w)(uint16_t v)
 {
     const uint16_t a = ng.vram_addr;
     const int k = ng_video_next_k();
     if (k > 40 && k <= 264)
         ng.stats.vram_writes_mid++;
-    if (!vlog_write(a, v))
+    if (!vlog_pending(a) && *vram_word(a) == v)
+        ng.stats.vram_same++;
+    else if (!vlog_write(a, v))
     {
         ng_video_sync();
         vram_put(a, v);
@@ -951,18 +962,66 @@ static volatile uint8_t fb_busy[FBUF];
  * layer (D reads it), the line lists (L writes them) and the rest are
  * written as before, once the rows handed over are drawn; so is a write
  * with the log full. */
+#ifndef VLOG_MAX
 #define VLOG_MAX 512u /* entries */
+#endif
 #define VLOG_MIN 64u
 #define VLOG_ENTRY (sizeof(uint32_t) + sizeof(uint16_t))
+/* the words with a write in the log, a bit for eight words of SCB1 and
+ * SCB2-SCB4: set as the write is logged, cleared once the log is seen empty
+ * (vlog_forget()); both by the 68000's core, the log's only writer, so a set
+ * bit can be stale (the write applied), a clear one cannot */
+#ifndef VLOG_GROUP
+#define VLOG_GROUP 3 /* log2 of the words a bit stands for: 8 (as good as 2 or 1) */
+#endif
+#define VLOG_BITS ((0x7000u + 0x600u) >> VLOG_GROUP)
+#define VLOG_BITS_BYTES (VLOG_BITS / 8u)
 static uint32_t vlog_cap; /* entries, VLOG_MIN .. VLOG_MAX (ng_set_sprite_fetch()) */
 static volatile uint32_t list_lock; /* L and F, the chains, the log: one holder at a time */
 static uint32_t *vlog_w;  /* address << 16 | value */
 static uint16_t *vlog_st; /* the line start (count, low 16 bits) it shows from */
 static volatile uint32_t vlog_head, vlog_tail;
+static uint32_t *vlog_bits;
+static uint32_t vlog_known; /* the log's head when the bits were last cleared */
 
 static inline int vlog_logged(uint16_t a)
 {
     return a < 0x7000 || (a >= 0x8000 && a < 0x8600); /* SCB1, SCB2-SCB4 */
+}
+
+/* a logged word's bit */
+static inline unsigned vlog_bit(uint16_t a)
+{
+    return (a < 0x7000 ? a : 0x7000u + (a - 0x8000u)) >> VLOG_GROUP;
+}
+
+/* the log applied up to its head h (seen by its writer): no bit is set */
+static void NG_HOT(vlog_forget)(uint32_t h)
+{
+    if (h - vlog_known > vlog_cap)
+        memset(vlog_bits, 0, VLOG_BITS_BYTES); /* the slots written over since */
+    else
+        for (uint32_t i = vlog_known; i != h; i++)
+        {
+            const unsigned b = vlog_bit((uint16_t)(vlog_w[i % vlog_cap] >> 16));
+            vlog_bits[b >> 5] &= ~(1u << (b & 31));
+        }
+    vlog_known = h;
+}
+
+/* a write to a may be in the log still (the 68000's core) */
+static bool NG_HOT(vlog_pending)(uint16_t a)
+{
+    if (!vlog_bits || !vlog_logged(a))
+        return false;
+    const unsigned b = vlog_bit(a);
+    if (!(vlog_bits[b >> 5] & (1u << (b & 31))))
+        return false;
+    const uint32_t h = vlog_head;
+    if (__atomic_load_n(&vlog_tail, __ATOMIC_ACQUIRE) != h)
+        return true;
+    vlog_forget(h);
+    return false;
 }
 
 /* the next write logged shows from line start m on or before (L or F of m
@@ -1012,6 +1071,8 @@ static bool NG_HOT(vlog_write)(uint16_t a, uint16_t v)
     const uint32_t post = ng.vid_post;
     const uint32_t h = vlog_head;
     const uint32_t used = h - __atomic_load_n(&vlog_tail, __ATOMIC_ACQUIRE);
+    if (!used && vlog_known != h)
+        vlog_forget(h);
     if (!used && __atomic_load_n(&ng.vid_listed, __ATOMIC_ACQUIRE) == post &&
         __atomic_load_n(&ng.vid_fetched, __ATOMIC_ACQUIRE) == post)
     {
@@ -1023,6 +1084,8 @@ static bool NG_HOT(vlog_write)(uint16_t a, uint16_t v)
         ng.stats.vlog_full++;
         return false;
     }
+    const unsigned b = vlog_bit(a);
+    vlog_bits[b >> 5] |= 1u << (b & 31);
     vlog_w[h % vlog_cap] = (uint32_t)a << 16 | v;
     vlog_st[h % vlog_cap] = (uint16_t)post;
     __atomic_store_n(&vlog_head, h + 1, __ATOMIC_RELEASE);
@@ -1033,12 +1096,12 @@ static bool NG_HOT(vlog_write)(uint16_t a, uint16_t v)
 
 uint32_t ng_sprite_fetch_bytes(void)
 {
-    return (uint32_t)(sizeof(fbuf_t) * FBUF + VLOG_MAX * VLOG_ENTRY);
+    return (uint32_t)(sizeof(fbuf_t) * FBUF + VLOG_BITS_BYTES + VLOG_MAX * VLOG_ENTRY);
 }
 
 uint32_t ng_sprite_fetch_min_bytes(void)
 {
-    return (uint32_t)(sizeof(fbuf_t) * FBUF + VLOG_MIN * VLOG_ENTRY);
+    return (uint32_t)(sizeof(fbuf_t) * FBUF + VLOG_BITS_BYTES + VLOG_MIN * VLOG_ENTRY);
 }
 
 /* F of line start n, which draws row `row` (false: its buffer is in use) */
@@ -1661,7 +1724,7 @@ void ng_video_frame_end(void)
 }
 
 /* the next line start not handed over yet, K_FIRST .. NG_LINES + 1 */
-int ng_video_next_k(void)
+int NG_HOT(ng_video_next_k)(void)
 {
     return (int)(ng.vid_post - ng.vid_base) + K_FIRST;
 }
@@ -1679,9 +1742,12 @@ int ng_set_sprite_fetch(void *mem, uint32_t bytes)
         fb_busy[i] = 0;
     ng.vid_fetched = ng.fetch_kicked = ng.vid_listed;
     ng.fetch_chain = ng.vid_listed - 1;
-    vlog_head = vlog_tail = 0;
-    vlog_w = mem ? (uint32_t *)(void *)((uint8_t *)mem + sizeof(fbuf_t) * FBUF) : NULL;
-    vlog_cap = mem ? (bytes - (uint32_t)(sizeof(fbuf_t) * FBUF)) / VLOG_ENTRY : 0;
+    vlog_head = vlog_tail = vlog_known = 0;
+    vlog_bits = mem ? (uint32_t *)(void *)((uint8_t *)mem + sizeof(fbuf_t) * FBUF) : NULL;
+    if (vlog_bits)
+        memset(vlog_bits, 0, VLOG_BITS_BYTES);
+    vlog_w = mem ? (uint32_t *)(void *)((uint8_t *)vlog_bits + VLOG_BITS_BYTES) : NULL;
+    vlog_cap = mem ? (bytes - (uint32_t)(sizeof(fbuf_t) * FBUF) - VLOG_BITS_BYTES) / VLOG_ENTRY : 0;
     if (vlog_cap > VLOG_MAX)
         vlog_cap = VLOG_MAX;
     vlog_st = mem ? (uint16_t *)(void *)(vlog_w + vlog_cap) : NULL;
