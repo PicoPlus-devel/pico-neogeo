@@ -150,7 +150,7 @@ static const char *const ng_machine_names[NG_M_COUNT] = {
 
 typedef struct
 {
-    const char *name;   // MAME set name = Darksoft folder name
+    const char *name;   // MAME set name = Darksoft folder name (see ng_game_aliases)
     const char *title;
     const char *maker;
     uint16_t year;
@@ -159,7 +159,7 @@ typedef struct
     uint8_t not_working;
 } ng_game_t;
 
-#define NG_GAME_COUNT 282
+#define NG_GAME_COUNT 295
 
 static const ng_game_t ng_games[NG_GAME_COUNT] = {
     {"nam1975", "NAM-1975", "SNK", 1990, -1, NG_M_NEOBASE, 0},
@@ -444,6 +444,49 @@ static const ng_game_t ng_games[NG_GAME_COUNT] = {
     {"diggerma", "Digger Man (prototype)", "Kyle Hodgetts", 2000, -1, NG_M_NEOBASE, 0},
     {"sbp", "Super Bubble Pop", "Vektorlogic", 2004, -1, NG_M_SBP, 0},
     {"lasthope", "Last Hope (bootleg AES to MVS conversion, no coin support)", "NG:DEV.TEAM", 2005, -1, NG_M_NEOBASE, 0},
+    {"columnsn", "Columns", "Sega", 0, -1, NG_M_NEOBASE, 0},
+    {"frogfest", "Frog Feast", "RasterSoft", 2005, -1, NG_M_NEOBASE, 0},
+    {"MonitorTest", "Monitor Test ROM", "", 0, -1, NG_M_NEOBASE, 0},
+    {"neofight", "Neo Fight", "", 0, -1, NG_M_NEOBASE, 0},
+    {"neothund", "Neo Thunder", "", 0, -1, NG_M_NEOBASE, 0},
+    {"smsho2k2", "Samurai Shodown II", "SNK", 1994, -1, NG_M_NEOBASE, 0},
+    {"tetrismn", "Tetris", "", 0, -1, NG_M_NEOBASE, 0},
+    {"totc", "Treasure of the Caribbean", "", 0, -1, NG_M_NEOBASE, 0},
+    {"ms5pcb", "Metal Slug 5", "?", 2003, -1, NG_M_NEOBASE, 0},
+    {"samsho5x", "Samurai Shodown V", "SNK", 2002, -1, NG_M_NEOBASE, 0},
+    {"svccpru", "SNK vs Capcom Remix Ultra", "Hack", 2003, -1, NG_M_NEOBASE, 0},
+    {"kof2003ps2", "King of Fighters 2003, The (PS2)", "", 2003, -1, NG_M_NEOBASE, 0},
+    {"badapple", "Bad Apple Demo", "", 0, -1, NG_M_NEOBASE, 0},
+};
+
+// Darksoft folder names for longer MAME names (from MiSTer's romsets.xml)
+typedef struct
+{
+    const char *folder;
+    int16_t game; // ng_games[]
+} ng_alias_t;
+
+#define NG_ALIAS_COUNT 18
+
+static const ng_alias_t ng_game_aliases[NG_ALIAS_COUNT ? NG_ALIAS_COUNT : 1] = {
+    {"brningfh", 17},
+    {"brningfp", 20},
+    {"brnngfpa", 18},
+    {"ftfurspa", 59},
+    {"fghtfeva", 246},
+    {"irnclado", 227},
+    {"pbbblenb", 236},
+    {"quizdask", 27},
+    {"roboarma", 39},
+    {"scbrawlh", 36},
+    {"tphuntrh", 52},
+    {"tws96", 244},
+    {"lstbladh", 96},
+    {"rbffspck", 88},
+    {"shcktroa", 230},
+    {"mslug6", 126},
+    {"smsh5sph", 167},
+    {"smsh5spo", 168},
 };
 
 #endif

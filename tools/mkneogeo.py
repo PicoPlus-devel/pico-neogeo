@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
 """Generates the Neo-Geo game table and the L0 shrink table.
 
-    tools/mkneogeo.py <mame-dir> <out-dir>
+    tools/mkneogeo.py <mame-dir> <out-dir> [romsets.xml]
 
 <mame-dir> holds MAME's src/mame/snk/neogeo.cpp (commit in MAME_COMMIT).
 Writes <out-dir>/ng_games.h (every GAME() line: set name, parent, year,
 maker, title without the NGM/NGH codes, machine) and <out-dir>/ng_l0.h (the
 first 64 KB of the 000-lo.lo vertical shrink table, generated as ares does).
+
+romsets.xml, MiSTer's list of the Darksoft pack's folders (it lies in the
+pack's NeoGeo folder), adds what MAME's names miss:
+  - Darksoft's names of at most 8 letters for longer MAME names (brningfh
+    for burningfh): ng_game_aliases[], a folder name and the set it is. A
+    name is taken as a MAME set's when it is that name with letters left out,
+    the first and last kept, at most three, a set of the same romset line
+    first.
+  - the games MAME does not have (homebrew): appended to ng_games[] with the
+    list's title, publisher and year, as plain cartridges.
 """
 import os
 import re
@@ -43,8 +53,39 @@ def l0_table():
     return bytes(out)
 
 
+def is_short_for(alias, name):
+    """alias is name with up to three letters left out, the first and last kept"""
+    if not (alias[0] == name[0] and alias[-1] == name[-1] and 0 < len(name) - len(alias) <= 3):
+        return False
+    it = iter(name)
+    return all(c in it for c in alias)
+
+
+def darksoft_extras(path, names):
+    """(aliases [(folder, set)], extra games [dict]) from MiSTer's romsets.xml"""
+    text = re.sub(r'<!--.*?-->', '', open(path, encoding='utf-8').read(), flags=re.S)
+    aliases, extras, seen = [], [], set(names)
+    for tag in re.findall(r'<romset\s([^>]*)>', text):
+        attr = dict(re.findall(r'(\w+)="([^"]*)"', tag))
+        group = attr['name'].split(',')
+        for n in group:
+            if n in seen:
+                continue
+            seen.add(n)
+            cands = [m for m in group if m in names and is_short_for(n, m)] or \
+                    [m for m in names if is_short_for(n, m)]
+            if cands:
+                cands.sort(key=lambda m: (len(m) - len(n), m))
+                aliases.append((n, cands[0]))
+                continue
+            extras.append(dict(year=attr.get('year', '0').rstrip('?') or '0', name=n, parent='',
+                               machine='neobase', maker=attr.get('publisher', ''),
+                               title=attr.get('altname', n), not_working=False))
+    return aliases, extras
+
+
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     mame, outdir = sys.argv[1], sys.argv[2]
     src = open(os.path.join(mame, 'neogeo.cpp'), encoding='utf-8').read().splitlines()
@@ -60,6 +101,10 @@ def main():
         games.append(dict(year=year.rstrip('?'), name=name, parent=parent, machine=machine,
                           maker=maker, title=clean_title(title),
                           not_working='MACHINE_NOT_WORKING' in flags))
+    aliases = []
+    if len(sys.argv) == 4:
+        aliases, extras = darksoft_extras(sys.argv[3], [g['name'] for g in games])
+        games += extras
     names = [g['name'] for g in games]
     machines = sorted({g['machine'] for g in games}, key=lambda m: (m != 'neobase', m))
     with open(os.path.join(outdir, 'ng_games.h'), 'w') as f:
@@ -73,7 +118,7 @@ def main():
         for m in machines:
             f.write('    %s,\n' % c_str(m))
         f.write('};\n\n')
-        f.write('typedef struct\n{\n    const char *name;   // MAME set name = Darksoft folder name\n'
+        f.write('typedef struct\n{\n    const char *name;   // MAME set name = Darksoft folder name (see ng_game_aliases)\n'
                 '    const char *title;\n    const char *maker;\n    uint16_t year;\n'
                 '    int16_t parent;     // index, -1 for a parent set\n'
                 '    uint8_t machine;    // enum ng_machine\n    uint8_t not_working;\n} ng_game_t;\n\n')
@@ -84,6 +129,15 @@ def main():
             f.write('    {%s, %s, %s, %s, %d, NG_M_%s, %d},\n' % (
                 c_str(g['name']), c_str(g['title']), c_str(g['maker']), g['year'], p,
                 g['machine'].upper(), int(g['not_working'])))
+        f.write('};\n\n')
+        f.write('// Darksoft folder names for longer MAME names (from MiSTer\'s romsets.xml)\n'
+                'typedef struct\n{\n    const char *folder;\n    int16_t game; // ng_games[]\n} ng_alias_t;\n\n')
+        f.write('#define NG_ALIAS_COUNT %d\n\n' % len(aliases))
+        f.write('static const ng_alias_t ng_game_aliases[NG_ALIAS_COUNT ? NG_ALIAS_COUNT : 1] = {\n')
+        for a, m in aliases:
+            f.write('    {%s, %d},\n' % (c_str(a), names.index(m)))
+        if not aliases:
+            f.write('    {"", -1},\n')
         f.write('};\n\n#endif\n')
     l0 = l0_table()
     with open(os.path.join(outdir, 'ng_l0.h'), 'w') as f:
@@ -95,7 +149,9 @@ def main():
         for i in range(0, 65536, 32):
             f.write('    ' + ','.join('0x%02x' % b for b in l0[i:i + 32]) + ',\n')
         f.write('};\n\n#endif\n')
-    print('%d games, %d machines -> %s' % (len(games), len(machines), outdir))
+    print('%d games, %d machines, %d Darksoft names -> %s' % (len(games), len(machines), len(aliases), outdir))
+    for a, m in aliases:
+        print('  %-10s = %s' % (a, m))
 
 
 if __name__ == '__main__':

@@ -105,3 +105,67 @@ const char *ngo_make(const ngo_io_t *io, ngo_header_t *h)
         return "write";
     return NULL;
 }
+
+/* ------------------------------------------------------------------------- */
+/* .neo files                                                                 */
+/* ------------------------------------------------------------------------- */
+static uint32_t le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+int neo_parse(const uint8_t *hdr, uint32_t file_size, neo_info_t *info)
+{
+    /* the file's order P, S, M, V1, V2, C, in NGO's */
+    static const uint8_t order[6] = {NGO_P, NGO_S, NGO_M1, NGO_VA, NGO_VB, NGO_C};
+    if (memcmp(hdr, "NEO\1", 4) != 0)
+        return 0;
+    memset(info, 0, sizeof(*info));
+    uint64_t at = NEO_HEADER;
+    for (int i = 0; i < 6; i++)
+    {
+        const uint32_t n = le32(hdr + 4 + 4 * i);
+        info->ofs[order[i]] = n ? (uint32_t)at : 0;
+        info->size[order[i]] = n;
+        at += n;
+    }
+    info->year = le32(hdr + 28);
+    info->ngh = le32(hdr + 40);
+    memcpy(info->name, hdr + 44, 33);
+    memcpy(info->maker, hdr + 77, 17);
+    return at <= file_size && info->size[NGO_P] && info->size[NGO_M1] && info->size[NGO_S] &&
+           info->size[NGO_C] && info->size[NGO_C] % 128 == 0;
+}
+
+void neo_c_order(uint8_t *buf, uint32_t n)
+{
+    for (uint32_t i = 0; i + 4 <= n; i += 4)
+    {
+        const uint8_t t = buf[i + 1];
+        buf[i + 1] = buf[i + 2];
+        buf[i + 2] = t;
+    }
+}
+
+void neo_set_name(const char *file, char *set, uint32_t n)
+{
+    size_t len = strlen(file);
+    if (len > 4 && file[len - 4] == '.')
+        len -= 4; /* ".neo" */
+    const char *b = file, *e = file + len;
+    if (len && e[-1] == ')')
+    {
+        const char *o = e - 1;
+        while (o > file && o[-1] != '(')
+            o--;
+        if (o > file)
+        {
+            b = o;
+            e = e - 1;
+        }
+    }
+    if ((uint32_t)(e - b) >= n)
+        e = b; /* too long: empty */
+    memcpy(set, b, (size_t)(e - b));
+    set[e - b] = 0;
+}

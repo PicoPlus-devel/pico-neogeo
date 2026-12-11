@@ -6,7 +6,8 @@
  *   ./hosttest/ng_host <set-dir> <frames> [options]
  *
  * <set-dir> is a Darksoft folder (prom, crom0, srom, m1rom, vroma0,
- * vromb0 if the set has it), or a game's optimized copy (<set>.NGO, ngo.h).
+ * vromb0 if the set has it), a NeoSD .neo file, or a game's optimized copy
+ * (<set>.NGO, ngo.h).
  * The BIOS is UniBIOS: --bios FILE (the .rom, or a .zip holding
  * uni-bios.rom), by default uni-bios-40.zip or uni-bios.rom beside the
  * folder. See hosttest/README.md for examples.
@@ -568,11 +569,22 @@ typedef struct
 {
     const char *dir;
     FILE *src[NGO_REGIONS], *out;
+    const neo_info_t *neo; /* a .neo file (dir), else NULL */
 } mk_t;
 
 static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
 {
     mk_t *m = (mk_t *)ctx;
+    if (m->neo)
+    {
+        if (!m->src[0] && !(m->src[0] = fopen(m->dir, "rb")))
+            return 0;
+        if (fseek(m->src[0], (long)(m->neo->ofs[r] + ofs), SEEK_SET) != 0 || fread(buf, 1, n, m->src[0]) != n)
+            return 0;
+        if (r == NGO_C)
+            neo_c_order((uint8_t *)buf, n);
+        return 1;
+    }
     if (!m->src[r])
     {
         char p[4096];
@@ -589,9 +601,36 @@ static int mk_write(void *ctx, uint32_t ofs, const void *buf, uint32_t n)
     return fseek(m->out, (long)ofs, SEEK_SET) == 0 && fwrite(buf, 1, n, m->out) == n;
 }
 
+/* the FAT date and time (local) of a file, as FatFs gives them */
+static uint32_t fat_stamp(const struct stat *st)
+{
+    struct tm tm;
+    localtime_r(&st->st_mtime, &tm);
+    return ((uint32_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday) << 16) |
+           (uint32_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
+}
+
+static int is_neo(const char *path)
+{
+    const size_t n = strlen(path);
+    return n > 4 && !strcasecmp(path + n - 4, ".neo");
+}
+
+/* a .neo file's header; 0: not a cartridge's */
+static int read_neo_info(const char *path, neo_info_t *info, struct stat *st)
+{
+    uint8_t hdr[128];
+    FILE *f = fopen(path, "rb");
+    const int ok = f && fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) && stat(path, st) == 0 &&
+                   neo_parse(hdr, (uint32_t)st->st_size, info);
+    if (f)
+        fclose(f);
+    return ok;
+}
+
 static int make_ngo_file(const char *dir, const char *out)
 {
-    /* the set: the folder's name */
+    /* the set: the folder's name, or what a .neo's name gives */
     char set[64];
     const char *b = dir + strlen(dir);
     while (b > dir && b[-1] == '/')
@@ -601,31 +640,45 @@ static int make_ngo_file(const char *dir, const char *out)
         b--;
     snprintf(set, sizeof(set), "%.*s", (int)(e - b), b);
     uint32_t size[NGO_REGIONS], stamp[NGO_REGIONS];
-    for (int r = 0; r < NGO_REGIONS; r++)
+    neo_info_t neo;
+    if (is_neo(dir))
     {
-        char p[4096];
         struct stat st;
-        snprintf(p, sizeof(p), "%s/%s", dir, ngo_source[r]);
-        size[r] = stamp[r] = 0;
-        if (stat(p, &st) != 0)
+        neo_set_name(b, set, 16);
+        if (!set[0] || !read_neo_info(dir, &neo, &st))
         {
-            if (r == NGO_VB)
-                continue;
-            fprintf(stderr, "%s: no %s\n", dir, ngo_source[r]);
+            fprintf(stderr, "%s: not a cartridge's .neo file\n", dir);
             return 1;
         }
-        size[r] = (uint32_t)st.st_size;
-        /* the FAT date and time (local), as FatFs gives a file's */
-        struct tm tm;
-        localtime_r(&st.st_mtime, &tm);
-        stamp[r] = ((uint32_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday) << 16) |
-                   (uint32_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
+        for (int r = 0; r < NGO_REGIONS; r++)
+        {
+            size[r] = neo.size[r];
+            stamp[r] = size[r] ? fat_stamp(&st) : 0;
+        }
     }
+    else
+        for (int r = 0; r < NGO_REGIONS; r++)
+        {
+            char p[4096];
+            struct stat st;
+            snprintf(p, sizeof(p), "%s/%s", dir, ngo_source[r]);
+            size[r] = stamp[r] = 0;
+            if (stat(p, &st) != 0)
+            {
+                if (r == NGO_VB)
+                    continue;
+                fprintf(stderr, "%s: no %s\n", dir, ngo_source[r]);
+                return 1;
+            }
+            size[r] = (uint32_t)st.st_size;
+            stamp[r] = fat_stamp(&st);
+        }
     ngo_header_t h;
     ngo_layout(&h, set, size, stamp);
     mk_t m;
     memset(&m, 0, sizeof(m));
     m.dir = dir;
+    m.neo = is_neo(dir) ? &neo : NULL;
     if (!(m.out = fopen(out, "wb")))
     {
         perror(out);
@@ -805,14 +858,18 @@ int main(int argc, char **argv)
 
     if (make_ngo)
         return make_ngo_file(dir, make_ngo);
-    /* an optimized copy instead of a folder: the BIOS as for its folder */
-    const char *ngo_path = NULL;
+    /* an optimized copy or a .neo file instead of a folder: the BIOS as for
+     * a folder beside it */
+    const char *ngo_path = NULL, *neo_path = NULL;
     static char ngo_dir[2048];
     {
         const size_t dl = strlen(dir);
-        if (dl > 4 && !strcasecmp(dir + dl - 4, ".ngo"))
+        if (dl > 4 && (!strcasecmp(dir + dl - 4, ".ngo") || !strcasecmp(dir + dl - 4, ".neo")))
         {
-            ngo_path = dir;
+            if (is_neo(dir))
+                neo_path = dir;
+            else
+                ngo_path = dir;
             snprintf(ngo_dir, sizeof(ngo_dir), "%s", dir);
             char *slash = strrchr(ngo_dir, '/');
             if (slash)
@@ -871,6 +928,33 @@ int main(int argc, char **argv)
         rom.vb = h->size[NGO_VB] ? f + h->ofs[NGO_VB] : NULL;
         rom.vb_size = h->size[NGO_VB];
         /* already in the drawing's form */
+    }
+    else if (neo_path)
+    {
+        uint32_t n = 0;
+        uint8_t *f = read_file(neo_path, &n);
+        neo_info_t neo;
+        if (!f || n < NEO_HEADER || !neo_parse(f, n, &neo))
+        {
+            fprintf(stderr, "%s: not a cartridge's .neo file\n", neo_path);
+            return 1;
+        }
+        printf("%s: %s, %u, NGH %x\n", neo_path, neo.name, neo.year, neo.ngh);
+        rom.p = (const uint16_t *)(f + neo.ofs[NGO_P]);
+        rom.p_size = neo.size[NGO_P];
+        rom.m1 = f + neo.ofs[NGO_M1];
+        rom.m1_size = neo.size[NGO_M1];
+        rom.s = f + neo.ofs[NGO_S];
+        rom.s_size = neo.size[NGO_S];
+        ng_s_pack(f + neo.ofs[NGO_S], rom.s_size);
+        rom.c = f + neo.ofs[NGO_C];
+        rom.c_size = neo.size[NGO_C];
+        neo_c_order(f + neo.ofs[NGO_C], rom.c_size);
+        ng_c_pack(f + neo.ofs[NGO_C], rom.c_size);
+        rom.va = neo.size[NGO_VA] ? f + neo.ofs[NGO_VA] : NULL;
+        rom.va_size = neo.size[NGO_VA];
+        rom.vb = neo.size[NGO_VB] ? f + neo.ofs[NGO_VB] : NULL;
+        rom.vb_size = neo.size[NGO_VB];
     }
     else
     {

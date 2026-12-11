@@ -30,6 +30,7 @@ gcc -O2 -o hosttest/pagesim hosttest/pagesim.c      # -> hosttest/pagesim
 The first argument is the game:
 
 - **A Darksoft folder**, such as `$ROMS/mslug`, holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0` and, for some games, `vromb0`. The folder name must be the MAME set name.
+- **A NeoSD `.neo` file**, such as `"$ROMS/Metal Slug (mslug).neo"`. The set name is taken from the parentheses at the end of the file name.
 - **An optimized copy**, `<set>.NGO`, as the board writes it (see below).
 
 The BIOS is UniBIOS. By default `ng_host` looks for `uni-bios-40.zip` or `uni-bios.rom` in the folder above the game's folder. `--bios FILE` gives it explicitly.

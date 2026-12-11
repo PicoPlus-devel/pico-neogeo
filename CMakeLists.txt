@@ -110,6 +110,7 @@ add_executable(${projectname}
     ngo.c
     sdstream.c
     splash.cpp
+    pico_shared/carousel.cpp
     ${NG_CORE_SRC}
     ${NG_M68K_SRC}
     DefaultSS444.c

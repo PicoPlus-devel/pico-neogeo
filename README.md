@@ -23,8 +23,22 @@ At 504 MHz the core voltage is set to 1.70 V, far above the RP2350's rating. Thi
 No ROM or BIOS data is included in this repository or its releases.
 
 - BIOS: `uni-bios.rom`, or the archive `uni-bios-40.zip` that contains it, in `/roms/neogeo/` on the SD card.
-- Games: one folder per game in `/roms/neogeo/`, named after the MAME set (for example `/roms/neogeo/mslug/`), holding the game in Darksoft format: `prom`, `crom0`, `srom`, `m1rom`, `vroma0`, optionally `vromb0`, and `fpga`.
-- The first time a game is started, the board writes an optimized copy of it into the same folder, `<set>.NGO` (for example `/roms/neogeo/mslug/mslug.NGO`), and starts the game from that copy from then on. This needs as much free space on the card as the game's files take, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
+- Games, in either of two formats in `/roms/neogeo/`:
+  - Darksoft format: one folder per game, named after the MAME set (for example `/roms/neogeo/mslug/`), holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0`, optionally `vromb0`, and `fpga`. Darksoft's shortened folder names (such as `brningfh` for `burningfh`) are recognised.
+  - NeoSD format: one `.neo` file per game, with the MAME set name in parentheses at the end of the file name, as NeoSD names them (for example `/roms/neogeo/Metal Slug (mslug).neo`). Neo Geo CD `.neo` files are not supported.
+  - When a game is present in both formats, the Darksoft folder is used.
+- The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a Darksoft folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file beside it (`/roms/neogeo/mslug.NGO`). This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
+
+## Game list
+
+The games are listed in a carousel with the title screen of each game. The pictures are not included; they are made from your own games on a Linux host and copied to the card's metadata folder, where the other emulators keep their artwork:
+
+```sh
+OPT="-O2" OUT=hosttest/ng_host_o2 hosttest/build.sh   # once: the host test program (hosttest/README.md)
+tools/mkpictures.py /path/to/roms/neogeo /path/to/roms/neogeo/uni-bios-40.zip neogeo
+```
+
+Copy the resulting `neogeo` folder to `/metadata/neogeo` on the SD card. It holds one file per game, `images/128/<first letter>/<set>.555`. `tools/mkpictures.py` runs each game's attract mode on the host up to the frame listed for it in `tools/pictures.txt`, usually its title screen, and stores that frame at 128 x 96 pixels. It takes Darksoft folders and `.neo` files; `--sheet FILE.ppm` also writes all pictures to one image for checking. A game without a picture, or whose frame shows nothing because its copy protection is not emulated yet, is shown with a placeholder. Without the `/metadata/neogeo/images/128` folder the list shows titles only.
 
 ## Building
 

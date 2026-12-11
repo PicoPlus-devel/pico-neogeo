@@ -81,6 +81,35 @@ typedef struct
  * header last. NULL when done, else what went wrong. */
 const char *ngo_make(const ngo_io_t *io, ngo_header_t *h);
 
+/* A NeoSD .neo file (TerraOnion's format, also Geolith's and MiSTer's): a
+ * 4 KB header, then P, S, M, V1, V2 and C back to back. The data is
+ * Darksoft's but for the graphics' byte order, which neo_c_order() turns
+ * into Darksoft's before the copy is made. */
+#define NEO_HEADER 4096u
+
+typedef struct
+{
+    uint32_t ofs[NGO_REGIONS];  /* in the .neo file, the regions in NGO's order */
+    uint32_t size[NGO_REGIONS]; /* 0: none */
+    uint32_t year;
+    uint32_t ngh;               /* its hex digits are the NGH number: 0x242 is NGH 242 */
+    char name[34], maker[18];
+} neo_info_t;
+
+/* 1: hdr (the file's first 128 bytes) is a cartridge's .neo header whose
+ * regions lie within file_size bytes. A Neo Geo CD's .neo (no program in
+ * it) is not one. */
+int neo_parse(const uint8_t *hdr, uint32_t file_size, neo_info_t *info);
+
+/* n bytes of a .neo's graphics, from a multiple of 4, into Darksoft's order:
+ * the middle two bytes of every four swapped */
+void neo_c_order(uint8_t *buf, uint32_t n);
+
+/* The MAME set's name of a .neo file's name: what its last (parentheses)
+ * hold, as NeoSD names them ("Metal Slug 2 (mslug2).neo"), else the name
+ * without ".neo". Empty when it does not fit n. */
+void neo_set_name(const char *file, char *set, uint32_t n);
+
 #ifdef __cplusplus
 }
 #endif
