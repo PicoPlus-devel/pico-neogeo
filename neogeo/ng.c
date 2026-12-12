@@ -440,6 +440,39 @@ int ng_memcard_written(void)
     return w;
 }
 
+/* The card as UniBIOS 4.0 leaves a blank one it has formatted, worked out
+ * from its writes on the host (hosttest/ng_host --memcard): first the
+ * pattern of its test of the card (each pair of bytes the big-endian value
+ * of twice its offset), which only bytes 0x04-0x05 and 0x18-0x1f keep from
+ * before (zero here), then what formatting writes: the header with
+ * "NEO-GEO" in every other byte, 0xff in every fourth byte of 0x40-0xbf, and
+ * two 64-byte blocks from 0xc0 that start with five 0x02. The BIOS takes it
+ * as formatted and leaves it alone at boot. */
+void ng_memcard_format(uint8_t *card)
+{
+    static const uint8_t header[][2] = {
+        {0x00, 0x56}, {0x01, 0x32}, {0x02, 0x02}, {0x03, 0x32}, {0x0a, 0x10}, {0x0d, 0x0a}, {0x0e, 0x0a},
+        {0x20, 'N'},  {0x22, 'E'},  {0x24, 'O'},  {0x26, '-'},  {0x28, 'G'},  {0x2a, 'E'},  {0x2c, 'O'},
+        {0x2e, 0x80}, {0x30, 0x02},
+    };
+    for (unsigned b = 0; b < NG_MEMCARD_BYTES; b += 2)
+    {
+        card[b] = (uint8_t)((2 * b) >> 8);
+        card[b + 1] = (uint8_t)(2 * b);
+    }
+    memset(card, 0, 0x20);         /* the header: 0, but for */
+    memset(&card[0x10], ' ', 8);   /* the user name: blank */
+    for (unsigned i = 0; i < sizeof(header) / sizeof(header[0]); i++)
+        card[header[i][0]] = header[i][1];
+    for (unsigned b = 0x40; b < 0xc0; b += 4)
+        card[b] = 0xff;
+    for (unsigned b = 0xc0; b < 0x140; b += 0x40)
+    {
+        memset(&card[b], 0, 0x40);
+        memset(&card[b], 0x02, 5);
+    }
+}
+
 /* what an unmapped read gives: the next word of the program (prefetch) */
 static unsigned unmapped(void)
 {

@@ -201,7 +201,7 @@ The following options reproduce a board's limits, and do change the output:
 |---|---|
 | `--make-ngo FILE` | Writes the game's optimized copy to FILE and stops. |
 | `--bios FILE` | The BIOS: `uni-bios.rom`, or a zip that contains it. |
-| `--memcard FILE` | Puts an AES memory card (2 KB) in the slot: FILE if it exists, else a blank card. The card is saved back to FILE at the end if the game changed it. Holding A+B+C+D during the boot opens the UniBIOS memory card manager. |
+| `--memcard FILE` | Puts an AES memory card (2 KB) in the slot: FILE if it exists, else a new, formatted card. The card is saved to FILE at the end if it is new or the game changed it. Holding A+B+C+D during the boot opens the UniBIOS memory card manager. |
 
 ## Comparing two builds
 

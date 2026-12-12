@@ -973,8 +973,8 @@ static void writeLastGame(int g)
 
 // ---------------------------------------------------------------------------
 // The AES memory card: one per game, /SAVES/NEOGEO/<SET>.MC, 2 KB as MAME
-// keeps them (SNK's NEO-IC8), a blank one until the game's first save. It is
-// in the slot whenever a game runs. Saved once the game has changed it and
+// keeps them (SNK's NEO-IC8); a new one formatted (ng_memcard_format()), so
+// the game can save to it at once. It is in the slot whenever a game runs. Saved once the game has changed it and
 // then left it alone for a second (the BIOS writes a save over a few
 // frames), and when the settings menu opens; the card's reader for the
 // samples and the graphics gives the card back for that (sdstream_run()).
@@ -1039,7 +1039,6 @@ static void memcardLoad(int g)
     ng_set_memcard(nullptr);
     if (!memcard)
         return;
-    memset(memcard, 0, NG_MEMCARD_BYTES);
     char path[48];
     memcardPath(g, path, sizeof(path));
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
@@ -1051,13 +1050,16 @@ static void memcardLoad(int g)
             printf("  memory card: %s\n", path);
         else
         {
-            printf("  memory card: %s is not a 2 KB card; a blank one instead\n", path);
-            memset(memcard, 0, NG_MEMCARD_BYTES);
+            printf("  memory card: %s is not a 2 KB card; a new one instead\n", path);
+            ng_memcard_format(memcard);
         }
         f_close(fil);
     }
     else
-        printf("  memory card: blank (%s from its first save)\n", path);
+    {
+        ng_memcard_format(memcard);
+        printf("  memory card: new (%s from its first save)\n", path);
+    }
     Frens::f_free(fil);
     memcardGame = g;
     ng_set_memcard(memcard);

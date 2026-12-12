@@ -89,6 +89,11 @@ void ng_run_frame(uint32_t inputs);
 #define NG_MEMCARD_BYTES 0x800u
 void ng_set_memcard(uint8_t *card);
 int ng_memcard_written(void);
+/* A new card: as the BIOS (UniBIOS 4.0) leaves a blank card it has
+ * formatted, so a game can save to it at once (SNK sold its cards
+ * formatted). A blank card - all zeros - has to be formatted in the BIOS's
+ * memory card manager first. */
+void ng_memcard_format(uint8_t *card);
 
 /* Drawing in step with a display (the board). With a hook, ng_run_frame()
  * draws each row of the picture as the 68000 passes its line (it runs in

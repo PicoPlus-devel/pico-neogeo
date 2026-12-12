@@ -63,8 +63,9 @@
  *                  window is closed. The other options still apply.
  *   --scale N      with --live: the window N times the picture (default 3)
  *   --memcard FILE an AES memory card in the slot (2 KB), from FILE if it
- *                  is there (else a blank card), saved to FILE at the end
- *                  if the game changed it
+ *                  is there, else a new one, formatted (ng_memcard_format());
+ *                  saved to FILE at the end if it is new or the game changed
+ *                  it
  *   --dumpram F    write the 68000's RAM (big-endian, as the 68000 sees it)
  *                  and the video RAM at the end of frame F as DIR/ram_F.bin
  *                  and DIR/vram_F.bin
@@ -1057,7 +1058,7 @@ int main(int argc, char **argv)
     static uint16_t palette_ram[NG_PALETTE_WORDS];
     ng_set_palette_ram(palette_ram);
     static uint8_t memcard[NG_MEMCARD_BYTES];
-    int memcard_frames = 0, memcard_first = -1, memcard_last = -1;
+    int memcard_frames = 0, memcard_first = -1, memcard_last = -1, memcard_new = 0;
     if (memcard_path)
     {
         FILE *mf = fopen(memcard_path, "rb");
@@ -1069,7 +1070,10 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s: not a 2 KB memory card\n", memcard_path);
             return 2;
         }
-        printf("memory card: %s\n", mf ? memcard_path : "blank");
+        if (!mf)
+            ng_memcard_format(memcard);
+        memcard_new = !mf;
+        printf("memory card: %s\n", mf ? memcard_path : "new, formatted");
         ng_set_memcard(memcard);
     }
     if (cp_mem)
@@ -1665,8 +1669,9 @@ int main(int argc, char **argv)
     {
         printf("memory card: written in %d frames", memcard_frames);
         if (memcard_frames)
-        {
             printf(" (%d-%d)", memcard_first, memcard_last);
+        if (memcard_frames || memcard_new)
+        {
             FILE *mf = fopen(memcard_path, "wb");
             if (!mf || fwrite(memcard, 1, sizeof(memcard), mf) != sizeof(memcard))
                 printf(", cannot save to %s", memcard_path);

@@ -31,7 +31,7 @@ No ROM or BIOS data is included in this repository or its releases.
 
 ## Memory card
 
-Each game has its own AES memory card, `/SAVES/NEOGEO/<set>.MC` on the SD card (2 KB, the format MAME uses). A game without one starts with a blank card; the file is created shortly after the game starts, when the BIOS has tested the card. The card is saved about a second after the game last wrote to it, and again when the settings menu is opened. Holding A+B+C+D while the board starts a game opens the UniBIOS memory card manager, which can format the card and list or delete its saves.
+Each game has its own AES memory card, `/SAVES/NEOGEO/<set>.MC` on the SD card (2 KB, the format MAME uses). A game without one gets a new card, already formatted as SNK's cards were when sold, so it can save at once; the file is created the first time the game writes to the card. The card is saved about a second after the game last wrote to it, and again when the settings menu is opened. Holding A+B+C+D while the board starts a game opens the UniBIOS memory card manager, which can format the card, list or delete its saves, and set a user name.
 
 ## Game list
 
