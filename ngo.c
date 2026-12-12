@@ -4,7 +4,10 @@
 #include "ngo.h"
 
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "miniz.h"
 #include "neogeo/ng.h"
@@ -168,4 +171,88 @@ void neo_set_name(const char *file, char *set, uint32_t n)
         e = b; /* too long: empty */
     memcpy(set, b, (size_t)(e - b));
     set[e - b] = 0;
+}
+
+/* the value of attribute key in the tag text t..end, "" when it has none */
+static void romset_attr(const char *t, const char *end, const char *key, char *out, size_t n)
+{
+    const size_t kl = strlen(key);
+    out[0] = 0;
+    for (const char *p = t; p + kl + 2 <= end; p++)
+        if ((p == t || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == '\r') && !strncmp(p, key, kl) &&
+            p[kl] == '=' && p[kl + 1] == '"')
+        {
+            const char *v = p + kl + 2, *q = v;
+            while (q < end && *q != '"')
+                q++;
+            const size_t l = (size_t)(q - v) < n - 1 ? (size_t)(q - v) : n - 1;
+            memcpy(out, v, l);
+            out[l] = 0;
+            if (*key != 'v') /* not vromb_offset: the first is it; vromb_offset: the last */
+                return;
+        }
+}
+
+int ngo_romset(const char *xml, const char *set, ngo_romset_t *rs)
+{
+    memset(rs, 0, sizeof(*rs));
+    for (const char *t = xml;;)
+    {
+        /* the next tag, past comments */
+        const char *r = strstr(t, "<romset"), *c = strstr(t, "<!--");
+        if (!r)
+            return 0;
+        if (c && c < r)
+        {
+            const char *e = strstr(c + 4, "-->");
+            if (!e)
+                return 0;
+            t = e + 3;
+            continue;
+        }
+        t = r + 7;
+        if (*t != ' ' && *t != '\t' && *t != '\n' && *t != '\r')
+            continue; /* <romsets> */
+        const char *end = strchr(t, '>');
+        if (!end)
+            return 0;
+        char names[256];
+        romset_attr(t, end, "name", names, sizeof(names));
+        int hit = !set;
+        for (char *n = names; *n && !hit;)
+        {
+            char *comma = strchr(n, ',');
+            const size_t l = comma ? (size_t)(comma - n) : strlen(n);
+            hit = strlen(set) == l && !strncasecmp(n, set, l);
+            n = comma ? comma + 1 : n + l;
+        }
+        if (!hit)
+            continue;
+        char *comma = strchr(names, ',');
+        if (comma)
+            *comma = 0;
+        snprintf(rs->name, sizeof(rs->name), "%.23s", names);
+        romset_attr(t, end, "altname", rs->title, sizeof(rs->title));
+        romset_attr(t, end, "publisher", rs->maker, sizeof(rs->maker));
+        romset_attr(t, end, "year", rs->year, sizeof(rs->year));
+        char off[24];
+        romset_attr(t, end, "vromb_offset", off, sizeof(off));
+        rs->vromb_offset = (uint32_t)strtoul(off, NULL, 0);
+        return 1;
+    }
+    return 0;
+}
+
+uint32_t ngo_vb_split(uint32_t *size, uint32_t table_kb, const ngo_romset_t *own, const ngo_romset_t *list)
+{
+    uint32_t split = table_kb * 1024u;
+    if (!split && own)
+        split = own->vromb_offset;
+    if (!split && list)
+        split = list->vromb_offset;
+    if (size[NGO_VB] || !split || split >= size[NGO_VA] || split % 4096u)
+        return 0;
+    size[NGO_VB] = size[NGO_VA] - split;
+    size[NGO_VA] = split;
+    return split;
 }

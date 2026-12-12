@@ -29,7 +29,7 @@ gcc -O2 -o hosttest/pagesim hosttest/pagesim.c      # -> hosttest/pagesim
 
 The first argument is the game:
 
-- **A Darksoft folder**, such as `$ROMS/mslug`, holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0` and, for some games, `vromb0`. The folder name must be the MAME set name.
+- **A Darksoft folder**, such as `$ROMS/mslug`, holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0` and, for some games, `vromb0`. The folder name must be the MAME set name. A MiSTer folder is a Darksoft folder with a `romset.xml`. For the games whose `vroma0` holds both sample ROMs, the ADPCM-B samples are taken from their offset in it, as on the board (built-in table, the folder's `romset.xml`, or MiSTer's `romsets.xml` beside the folder).
 - **A NeoSD `.neo` file**, such as `"$ROMS/Metal Slug (mslug).neo"`. The set name is taken from the parentheses at the end of the file name.
 - **An optimized copy**, `<set>.NGO`, as the board writes it (see below).
 - **A MAME set**: its zip, such as `$ROMS/mslug.zip`, or its files unpacked into a folder named after the set. `ng_host` first makes the game's optimized copy from it (`ngmame.c`, as the board does), in the `--out` folder as `mame.NGO`, and then runs that copy.

@@ -177,6 +177,60 @@ static uint8_t *read_in(const char *dir, const char *name, uint32_t *size)
     return read_file(path, size);
 }
 
+/* A Darksoft (or MiSTer) folder without vromb0 whose vroma0 holds V-B too
+ * (ngo_vb_split()): the split by the table, the folder's own romset.xml or
+ * MiSTer's romsets.xml beside the folder. size: the regions' (V-A on entry
+ * vroma0's), V-A and V-B set when split. own: the folder's romset entry, if
+ * it has one (its title for a set the table lacks). */
+static uint32_t darksoft_split(const char *dir, uint32_t *size, ngo_romset_t *own)
+{
+    char set[256], path[4096];
+    const char *e = dir + strlen(dir);
+    while (e > dir && e[-1] == '/')
+        e--;
+    const char *b = e;
+    while (b > dir && b[-1] != '/')
+        b--;
+    snprintf(set, sizeof(set), "%.*s", (int)(e - b), b);
+    int g = -1;
+    for (int i = 0; i < NG_GAME_COUNT && g < 0; i++)
+        if (!strcasecmp(ng_games[i].name, set))
+            g = i;
+    for (int i = 0; i < NG_ALIAS_COUNT && g < 0; i++)
+        if (!strcasecmp(ng_game_aliases[i].folder, set))
+            g = ng_game_aliases[i].game;
+    const uint32_t kb = g >= 0 ? ng_games[g].vb_kb : 0;
+    ngo_romset_t list;
+    int has_own = 0, has_list = 0;
+    uint32_t n;
+    snprintf(path, sizeof(path), "%s/romset.xml", dir);
+    char *x = (char *)read_file(path, &n);
+    if (x)
+    {
+        x = (char *)realloc(x, n + 1);
+        x[n] = 0;
+        has_own = ngo_romset(x, NULL, own);
+        free(x);
+    }
+    if (!has_own)
+        memset(own, 0, sizeof(*own));
+    snprintf(path, sizeof(path), "%.*sromsets.xml", (int)(b - dir), dir);
+    if (b == dir)
+        snprintf(path, sizeof(path), "romsets.xml");
+    if (g < 0 && !has_own && (x = (char *)read_file(path, &n))) /* the table has the pack's own */
+    {
+        x = (char *)realloc(x, n + 1);
+        x[n] = 0;
+        has_list = ngo_romset(x, set, &list);
+        free(x);
+    }
+    const uint32_t split = ngo_vb_split(size, kb, has_own ? own : NULL, has_list ? &list : NULL);
+    if (split)
+        printf("%s: V-B from %#x in vroma0 (%s)\n", dir, split,
+               kb ? "the table" : has_own ? "its romset.xml" : "MiSTer's romsets.xml");
+    return split;
+}
+
 static uint8_t *read_bios(const char *path)
 {
     uint32_t size = 0;
@@ -601,6 +655,7 @@ typedef struct
     const char *dir;
     FILE *src[NGO_REGIONS], *out;
     const neo_info_t *neo; /* a .neo file (dir), else NULL */
+    uint32_t vb_split;     /* V-B from here in vroma0 (darksoft_split()), 0: none */
 } mk_t;
 
 static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
@@ -615,6 +670,11 @@ static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
         if (r == NGO_C)
             neo_c_order((uint8_t *)buf, n);
         return 1;
+    }
+    if (r == NGO_VB && m->vb_split)
+    {
+        r = NGO_VA;
+        ofs += m->vb_split;
     }
     if (!m->src[r])
     {
@@ -704,12 +764,20 @@ static int make_ngo_file(const char *dir, const char *out)
             size[r] = (uint32_t)st.st_size;
             stamp[r] = fat_stamp(&st);
         }
+    uint32_t vb_split = 0;
+    if (!is_neo(dir))
+    {
+        ngo_romset_t own;
+        if ((vb_split = darksoft_split(dir, size, &own)))
+            stamp[NGO_VB] = stamp[NGO_VA];
+    }
     ngo_header_t h;
     ngo_layout(&h, set, size, stamp);
     mk_t m;
     memset(&m, 0, sizeof(m));
     m.dir = dir;
     m.neo = is_neo(dir) ? &neo : NULL;
+    m.vb_split = vb_split;
     if (!(m.out = fopen(out, "wb")))
     {
         perror(out);
@@ -1284,6 +1352,21 @@ int main(int argc, char **argv)
         rom.m1 = read_in(dir, "m1rom", &rom.m1_size);
         rom.va = read_in(dir, "vroma0", &rom.va_size);
         rom.vb = read_in(dir, "vromb0", &rom.vb_size);
+        if (rom.va)
+        {
+            uint32_t size[NGO_REGIONS] = {0};
+            size[NGO_VA] = rom.va_size;
+            size[NGO_VB] = rom.vb ? rom.vb_size : 0;
+            ngo_romset_t own;
+            if (darksoft_split(dir, size, &own))
+            {
+                rom.vb = rom.va + size[NGO_VA];
+                rom.vb_size = size[NGO_VB];
+                rom.va_size = size[NGO_VA];
+            }
+            if (own.name[0])
+                printf("%s: romset.xml: %s, %s %s\n", dir, own.title, own.year, own.maker);
+        }
     }
     if (!rom.p || !rom.c || !rom.s || !rom.m1 || !rom.va)
     {

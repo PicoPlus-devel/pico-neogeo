@@ -92,6 +92,34 @@ def darksoft_extras(path, names):
     return aliases, extras
 
 
+# Blues Journey: MAME's V-A holds 022-v22 at 1 MB and V-B reads V-A, where the
+# game plays its ADPCM-B samples from 1.25 MB on; Darksoft's vroma0 has 022-v22
+# at 2 MB. V-B from 1 MB on reaches it at the addresses the game uses; from
+# MiSTer's 2 MB V-B would be 1 MB long, and they would play silence.
+SPLIT_FIX = {'bjourney': 0x100000}
+
+
+def darksoft_splits(path, names, aliases):
+    """{set: offset}: where V-B starts in vroma0 for the Darksoft folders whose
+    vroma0 holds both sample ROMs (MiSTer's romsets.xml, vromb_offset)"""
+    text = re.sub(r'<!--.*?-->', '', open(path, encoding='utf-8').read(), flags=re.S)
+    to_set = dict(aliases)
+    out = {}
+    for tag in re.findall(r'<romset\s([^>]*)>', text):
+        offs = re.findall(r'vromb_offset="([^"]*)"', tag)
+        if not offs:
+            continue
+        off = int(offs[-1], 0)  # bstars gives it twice, the same
+        for n in re.search(r'name="([^"]*)"', tag).group(1).split(','):
+            n = to_set.get(n, n)
+            if n in names:
+                out[n] = SPLIT_FIX.get(n, off)
+    for n, off in out.items():
+        if off % 0x10000:
+            sys.exit('%s: vromb_offset %#x is not a multiple of 64 KB' % (n, off))
+    return out
+
+
 # MAME's software list: its areas as the regions (ngo.h's order), the slot
 # types (the cartridge's chip) as what loading its files takes.
 AREA_REGION = {'maincpu': 'P', 'audiocpu': 'M1', 'fixed': 'S', 'sprites': 'C',
@@ -273,9 +301,11 @@ def main():
     games += [dict(year=g['year'], name=g['name'], parent=g['parent'], machine='neobase', maker=g['maker'],
                    title=g['title'], not_working=g['not_working']) for g in soft_list if g['name'] not in driver]
     aliases = []
+    splits = {}
     if len(sys.argv) == 4:
         aliases, extras = darksoft_extras(sys.argv[3], [g['name'] for g in games])
         games += extras
+        splits = darksoft_splits(sys.argv[3], [g['name'] for g in games], aliases)
     names = [g['name'] for g in games]
     machines = sorted({g['machine'] for g in games}, key=lambda m: (m != 'neobase', m))
     steps, pool = write_mame(os.path.join(outdir, 'ng_mame.h'), commit, games, soft)
@@ -296,16 +326,18 @@ def main():
                 '    int16_t parent;     // index, -1 for a parent set\n'
                 '    uint8_t machine;    // enum ng_machine\n    uint8_t not_working;\n'
                 '    uint16_t mame_first; // its steps in ng_mame_steps (ng_mame.h)\n'
-                '    uint8_t mame_count;\n    uint8_t mame;       // enum ng_mame_kind\n} ng_game_t;\n\n')
+                '    uint8_t mame_count;\n    uint8_t mame;       // enum ng_mame_kind\n'
+                '    uint16_t vb_kb;     // a Darksoft folder without vromb0: V-B from here in vroma0\n'
+                '                        // (KB; MiSTer\'s vromb_offset), 0: none\n} ng_game_t;\n\n')
         f.write('#define NG_GAME_COUNT %d\n\n' % len(games))
         f.write('static const ng_game_t ng_games[NG_GAME_COUNT] = {\n')
         for g in games:
             p = names.index(g['parent']) if g['parent'] in names else -1
             sl = soft.get(g['name'])
-            f.write('    {%s, %s, %s, %s, %d, NG_M_%s, %d, %d, %d, NG_MAME_%s},\n' % (
+            f.write('    {%s, %s, %s, %s, %d, NG_M_%s, %d, %d, %d, NG_MAME_%s, %d},\n' % (
                 c_str(g['name']), c_str(g['title']), c_str(g['maker']), g['year'], p,
                 g['machine'].upper(), int(g['not_working']), g['mame_first'], g['mame_count'],
-                sl['kind'] if sl else 'NONE'))
+                sl['kind'] if sl else 'NONE', splits.get(g['name'], 0) // 1024))
         f.write('};\n\n')
         f.write('// Darksoft folder names for longer MAME names (from MiSTer\'s romsets.xml)\n'
                 'typedef struct\n{\n    const char *folder;\n    int16_t game; // ng_games[]\n} ng_alias_t;\n\n')
@@ -326,8 +358,9 @@ def main():
         for i in range(0, 65536, 32):
             f.write('    ' + ','.join('0x%02x' % b for b in l0[i:i + 32]) + ',\n')
         f.write('};\n\n#endif\n')
-    print('%d games (%d from the software list only), %d machines, %d Darksoft names -> %s' % (
-        len(games), len([g for g in soft_list if g['name'] not in driver]), len(machines), len(aliases), outdir))
+    print('%d games (%d from the software list only), %d machines, %d Darksoft names, %d sample splits -> %s' % (
+        len(games), len([g for g in soft_list if g['name'] not in driver]), len(machines), len(aliases),
+        len(splits), outdir))
     kinds = {}
     for g in soft_list:
         kinds[g['kind']] = kinds.get(g['kind'], 0) + 1

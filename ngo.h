@@ -110,6 +110,28 @@ void neo_c_order(uint8_t *buf, uint32_t n);
  * without ".neo". Empty when it does not fit n. */
 void neo_set_name(const char *file, char *set, uint32_t n);
 
+/* MiSTer's romsets.xml (its list of the Darksoft pack's folders) or a
+ * game's own romset.xml (homebrew comes with one): a game's entry. */
+typedef struct
+{
+    uint32_t vromb_offset; /* V-B from here in vroma0, 0: not given */
+    char name[24];         /* its first name */
+    char title[61];        /* altname */
+    char maker[48];        /* publisher */
+    char year[8];
+} ngo_romset_t;
+
+/* The <romset> of xml (NUL-terminated) that names set among its names, or
+ * with set NULL the first one (a game's own romset.xml). 1: found. */
+int ngo_romset(const char *xml, const char *set, ngo_romset_t *rs);
+
+/* A Darksoft folder without vromb0 whose vroma0 (va bytes) holds V-B too,
+ * from split on: the regions' sizes, size[NGO_VA] = va on entry. The split
+ * is the table's (ng_games[].vb_kb, in KB), else the folder's romset.xml,
+ * else MiSTer's romsets.xml; 0 or none within vroma0 leaves V-B empty
+ * (the machine then plays B from A). Returns the split, 0: none. */
+uint32_t ngo_vb_split(uint32_t *size, uint32_t table_kb, const ngo_romset_t *own, const ngo_romset_t *list);
+
 #ifdef __cplusplus
 }
 #endif

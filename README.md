@@ -27,6 +27,11 @@ No ROM or BIOS data is included in this repository or its releases.
   - For arcade mode on the MVS hardware only (see below): `sfix.sfix` and `sm1.sm1` (128 KB each), as loose files or in MAME's `neogeo.zip`. Each is taken from the first place that has it: a loose file in `/bios/`, `neogeo.zip` in `/bios/`, a loose file in `/roms/neogeo/`, `neogeo.zip` in `/roms/neogeo/`. The other files of `neogeo.zip` are not used.
 - Games, in any of these formats in `/roms/neogeo/`:
   - Darksoft format: one folder per game, named after the MAME set (for example `/roms/neogeo/mslug/`), holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0`, optionally `vromb0`, and `fpga`. Darksoft's shortened folder names (such as `brningfh` for `burningfh`) are recognised.
+    - **Both sample ROMs in `vroma0`:** in Darksoft's pack, 14 early games (among them NAM-1975, Magician Lord, Ninja Combat, Riding Hero and Blues Journey) and their clones keep both sample ROMs in `vroma0`, the second (ADPCM-B) from a fixed offset on. The offsets are built in, taken from MiSTer's `romsets.xml`.
+    - **Blues Journey:** its offset is 1 MB instead of MiSTer's 2 MB, so that its ADPCM-B samples play from the addresses the game uses, as in MAME.
+  - MiSTer format: a Darksoft folder, as above, that may also hold a `romset.xml`, as homebrew releases for MiSTer do (for example the MiSTer release of Xeno Crisis).
+    - **`romset.xml`:** gives the offset of the ADPCM-B samples in `vroma0`, and, for a game MAME's list lacks, its title, publisher and year.
+    - **MiSTer's full list:** a `romsets.xml` placed in `/roms/neogeo/` is used in the same way, for folders that are not in the built-in list and have no `romset.xml` of their own.
   - NeoSD format: one `.neo` file per game, with the MAME set name in parentheses at the end of the file name, as NeoSD names them (for example `/roms/neogeo/Metal Slug (mslug).neo`). Neo Geo CD `.neo` files are not supported.
   - MAME format: the set's zip, named after the set (for example `/roms/neogeo/mslug.zip`), or its files unpacked into a folder named after the set (`/roms/neogeo/mslug/`).
     - **Supported sets:** non-merged, split and merged. A split clone's zip needs its parent's zip, or its parent's unpacked folder, in the same folder. The clones in a merged zip are listed as games of their own.
@@ -37,7 +42,7 @@ No ROM or BIOS data is included in this repository or its releases.
     - **Not supported yet:**
       - sets that MAME stores encrypted, such as the later KOF and Metal Slug games: use their Darksoft or NeoSD version;
       - Fatal Fury 2 and Super Sidekicks, which check a protection chip that is not emulated yet.
-  - When a game is present in more than one format, the first of these is used: Darksoft folder, unpacked MAME folder, `.neo` file, MAME zip.
+  - When a game is present in more than one format, the first of these is used: Darksoft or MiSTer folder, unpacked MAME folder, `.neo` file, MAME zip.
 - The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file or a zip beside it (`/roms/neogeo/mslug.NGO`). Over the Fruit Jam's SD card interface this takes about 0.75 MB a second from Darksoft's files, and about 20% longer from MAME's: Metal Slug from its MAME zip about 42 seconds, The King of Fighters '98 about 2 minutes 20 seconds. This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
 
 ## Memory card

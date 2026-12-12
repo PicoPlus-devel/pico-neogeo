@@ -349,6 +349,7 @@ struct Game
     char sub[19];            // year and maker, or for another version the folder
     char neo[80];            // a .neo file or a zip in ROMROOT instead of a folder; "": a folder
     GameSrc src;
+    uint32_t vbSplit; // a Darksoft folder without vromb0: V-B from here in vroma0 (ngo_vb_split()), 0: none
     uint32_t neoOfs[R_COUNT]; // its regions in that file
 };
 static Game *games = nullptr; // MAX_GAMES of them, in PSRAM
@@ -454,6 +455,73 @@ static bool probeNgo(const char *set, Game *g)
     return ok;
 }
 
+// A small text file whole, NUL-terminated (f_malloc'd), or nullptr
+static char *readText(const char *path, uint32_t max)
+{
+    FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
+    char *t = nullptr;
+    if (f && f_open(f, path, FA_READ) == FR_OK)
+    {
+        const uint32_t n = (uint32_t)f_size(f);
+        UINT br = 0;
+        if (n <= max && (t = (char *)Frens::f_malloc(n + 1)) != nullptr)
+        {
+            if (f_read(f, t, n, &br) == FR_OK && br == n)
+                t[n] = 0;
+            else
+            {
+                Frens::f_free(t);
+                t = nullptr;
+            }
+        }
+        f_close(f);
+    }
+    Frens::f_free(f);
+    return t;
+}
+
+// MiSTer's romsets.xml in ROMROOT, for folders the table does not know:
+// read once a scan, when one is met (freed at the scan's end)
+static char *romsetsList;
+static bool romsetsTried;
+
+// A Darksoft (or MiSTer) folder without vromb0 whose vroma0 holds V-B too:
+// the split (ngo_vb_split()) by the table, the folder's own romset.xml, or
+// MiSTer's romsets.xml. A folder the table does not know takes its title,
+// year and maker from either.
+static void darksoftSplit(const char *set, Game *g)
+{
+    char path[64];
+    snprintf(path, sizeof(path), ROMROOT "/%s/romset.xml", set);
+    ngo_romset_t *own = (ngo_romset_t *)Frens::f_malloc(sizeof(ngo_romset_t) * 2);
+    if (!own)
+        return;
+    ngo_romset_t *list = own + 1;
+    char *x = readText(path, 16 * 1024);
+    const bool hasOwn = x && ngo_romset(x, nullptr, own);
+    Frens::f_free(x);
+    bool hasList = false;
+    if (g->id < 0 && !hasOwn)
+    {
+        if (!romsetsTried)
+        {
+            romsetsTried = true;
+            romsetsList = readText(ROMROOT "/romsets.xml", 256 * 1024);
+        }
+        hasList = romsetsList && ngo_romset(romsetsList, set, list);
+    }
+    const uint32_t kb = g->id >= 0 ? ng_games[g->id].vb_kb : 0;
+    if ((g->vbSplit = ngo_vb_split(g->size, kb, hasOwn ? own : nullptr, hasList ? list : nullptr)) != 0)
+        g->stamp[R_VB] = g->stamp[R_VA];
+    const ngo_romset_t *rs = hasOwn ? own : hasList ? list : nullptr;
+    if (g->id < 0 && rs && rs->title[0])
+    {
+        snprintf(g->title, sizeof(g->title), "%s", rs->title);
+        snprintf(g->sub, sizeof(g->sub), "%s %s", rs->year, rs->maker);
+    }
+    Frens::f_free(own);
+}
+
 // A folder's files: all there, the sizes as the machine takes them.
 static bool probeGame(const char *set, Game *g)
 {
@@ -474,6 +542,8 @@ static bool probeGame(const char *set, Game *g)
         g->stamp[r] = ((uint32_t)fno->fdate << 16) | fno->ftime;
     }
     Frens::f_free(fno);
+    if (ok && !g->size[R_VB])
+        darksoftSplit(set, g);
     return ok && sizesOk(g->size);
 }
 
@@ -886,6 +956,9 @@ static void scanGames()
     Frens::f_free(rootList);
     rootList = nullptr;
     rootCount = 0;
+    Frens::f_free(romsetsList);
+    romsetsList = nullptr;
+    romsetsTried = false;
     Frens::f_free(fno);
     Frens::f_free(d);
     // by title, A to Z
@@ -897,6 +970,20 @@ static void scanGames()
             games[j] = games[j - 1];
             games[j - 1] = t;
         }
+    // two games of one title whose lines read alike (one game in two sets:
+    // xenocris and xenocrisis): the year and the set's name under each
+    for (int i = 1; i < ngames; i++)
+        if (strcasecmp(gameTitle(i - 1), gameTitle(i)) == 0 && strcmp(games[i - 1].sub, games[i].sub) == 0)
+            for (int k = i - 1; k <= i; k++)
+            {
+                Game &g = games[k];
+                const bool year = isdigit((unsigned char)g.sub[0]) && isdigit((unsigned char)g.sub[3]) &&
+                                  (g.sub[4] == ' ' || g.sub[4] == 0);
+                char y[5] = "";
+                if (year)
+                    memcpy(y, g.sub, 4);
+                snprintf(g.sub, sizeof(g.sub), "%s%s%s", y, year ? " " : "", g.folder);
+            }
     static const char *const srcName[] = {"Darksoft", "MAME folder", ".neo", "zip"};
     for (int i = 0; i < ngames; i++)
         printf("%-10s %-40s %6lu KB  %s\n", gameSet(i), gameTitle(i), (unsigned long)(gameBytes(i) / 1024),
@@ -1956,6 +2043,11 @@ static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
     if (m->mame)
         return ngm_read(m->mame, r, ofs, buf, n);
     const Game &g = games[m->g];
+    if (!g.neo[0] && r == R_VB && g.vbSplit)
+    {
+        r = R_VA; // V-B in vroma0, after V-A
+        ofs += g.vbSplit;
+    }
     const int file = g.neo[0] ? 0 : r; // a .neo file holds all the regions
     if (m->srcRegion != file)
     {
