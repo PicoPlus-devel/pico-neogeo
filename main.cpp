@@ -81,8 +81,8 @@
 #include "ngo.h"
 #include "sdstream.h"
 
-#if !HSTX
-#error "picoNeoGeo needs a board with HSTX video output"
+#if !FRENS_VIDEO_FB_ALWAYS
+#error "picoNeoGeo needs a display with a framebuffer: HDMI through HSTX, or the Touch Deck LCD"
 #endif
 
 // The clock: 384 MHz, or 504 MHz with Overclock on in the settings (as in
@@ -250,12 +250,12 @@ const uint8_t g_available_screen_modes_ct[] = {
 // ---------------------------------------------------------------------------
 static inline uint16_t *fbLine(int line)
 {
-    return hstx_getlineFromFramebuffer(line);
+    return Frens::Video::fbLine(line);
 }
 
 static inline uint16_t rgb(uint8_t r, uint8_t g, uint8_t b)
 {
-    return (uint16_t)(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+    return FRENS_RGB(r, g, b);
 }
 
 // ---------------------------------------------------------------------------
@@ -2866,7 +2866,7 @@ static int takeRestartStart()
 
 // While core0 erases or programs flash the QMI reads neither flash nor
 // PSRAM, and core1 goes on (the display): its loop (soundTask()) calls into
-// flash (hstx_getframecounter()), so it is held at its start meanwhile. It is
+// flash (Frens::Video::frameCount()), so it is held at its start meanwhile. It is
 // held too while a game is set up (startGame()): out of the drawing and the
 // samples' reader, whose state that resets.
 static volatile bool core1Hold = false, core1Held = false;
@@ -4038,7 +4038,7 @@ static void __not_in_flash_func(pushHdmi)(const int16_t *buf, int n)
         if (settings.flags.enableVUMeter)
             addSampleToVUMeter((int16_t)((l + r) / 2));
 #endif
-        hstx_push_audio_sample(applyGain(l, DVI_AUDIO_GAIN_Q8), applyGain(r, DVI_AUDIO_GAIN_Q8));
+        Frens::Video::audioPush(applyGain(l, DVI_AUDIO_GAIN_Q8), applyGain(r, DVI_AUDIO_GAIN_Q8));
     }
 }
 
@@ -4102,7 +4102,7 @@ static void __not_in_flash_func(hdmiTopUp)()
     if (hstx_di_queue_get_level() == 0)
     {
         for (int i = 0; i < HDMI_DRY_CUSHION; i++)
-            hstx_push_audio_sample(0, 0);
+            Frens::Video::audioPush(0, 0);
 #if NG_FRAME_STATS
         cushionSamples = cushionSamples + HDMI_DRY_CUSHION;
 #endif
@@ -4231,7 +4231,7 @@ static volatile uint32_t c1Seq = 0, c1SyncCount = 0, c1SyncUs = 0;
 static void __not_in_flash_func(core1WatchDisplay)()
 {
     static uint32_t lastCount = 0, lastLookUs = 0;
-    const uint32_t now = time_us_32(), c = hstx_getframecounter();
+    const uint32_t now = time_us_32(), c = Frens::Video::frameCount();
     if (c != lastCount)
     {
         if (now - lastLookUs < 8)
@@ -4645,7 +4645,7 @@ static inline uint32_t rowSentUs(int y) // canvas row y starts being sent, after
 
 static inline uint32_t displayFrameCounter()
 {
-    return hstx_getframecounter();
+    return Frens::Video::frameCount();
 }
 
 static uint32_t syncCount = 0, syncUs = 0; // a display frame start seen as it happened
