@@ -126,7 +126,7 @@ AREA_REGION = {'maincpu': 'P', 'audiocpu': 'M1', 'fixed': 'S', 'sprites': 'C',
                'ymsnd:adpcma': 'VA', 'ymsnd:adpcmb': 'VB'}
 REGIONS = ['P', 'M1', 'S', 'C', 'VA', 'VB']
 SKIP_AREAS = {'mcu'}  # ridhero, lbowling, trally: the MCU, which the machine does not run
-KINDS = ['NONE', 'PLAIN', 'KOF98', 'MSLUGX', 'PROT', 'LATER']
+KINDS = ['NONE', 'PLAIN', 'KOF98', 'MSLUGX', 'LATER']
 LOADS = ['FILE', 'BYTE16', 'BYTE32', 'CONTINUE', 'IGNORE', 'FILL']
 
 
@@ -139,7 +139,7 @@ def slot_kind(slot):
     if slot == 'rom_mslugx':
         return 'MSLUGX'  # plain files, a run-time protection Darksoft patches out
     if slot == 'rom_fatfur2':
-        return 'PROT'   # plain files, a run-time protection
+        return 'PLAIN'  # plain files; its PRO-CT0 runs in the machine (ng_prot.c)
     return 'LATER'      # encrypted: CMC, SMA, PCM2, PVC, KOF 2002, bootlegs
 
 
@@ -209,8 +209,6 @@ def kind_enum():
             '//   KOF98  the program scrambled; Darksoft\'s patch for its protection\n'
             '//   MSLUGX as they are; Darksoft\'s patch for its protection (older\n'
             '//          MAME\'s, and the chip\'s address moved)\n'
-            '//   PROT   as they are, but the game checks a run-time protection the\n'
-            '//          machine does not have (fatfury2, ssideki)\n'
             '//   LATER  encrypted (CMC, SMA, PCM2, PVC, KOF 2002, bootlegs): no steps\n'
             '#ifndef NG_MAME_KIND_DEFINED\n#define NG_MAME_KIND_DEFINED\n'
             'enum ng_mame_kind\n{\n' + ''.join('    NG_MAME_%s,\n' % k for k in KINDS) + '};\n#endif\n\n')

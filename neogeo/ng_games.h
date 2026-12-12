@@ -84,8 +84,6 @@ enum ng_machine
 //   KOF98  the program scrambled; Darksoft's patch for its protection
 //   MSLUGX as they are; Darksoft's patch for its protection (older
 //          MAME's, and the chip's address moved)
-//   PROT   as they are, but the game checks a run-time protection the
-//          machine does not have (fatfury2, ssideki)
 //   LATER  encrypted (CMC, SMA, PCM2, PVC, KOF 2002, bootlegs): no steps
 #ifndef NG_MAME_KIND_DEFINED
 #define NG_MAME_KIND_DEFINED
@@ -95,7 +93,6 @@ enum ng_mame_kind
     NG_MAME_PLAIN,
     NG_MAME_KOF98,
     NG_MAME_MSLUGX,
-    NG_MAME_PROT,
     NG_MAME_LATER,
 };
 #endif
@@ -242,8 +239,8 @@ static const ng_game_t ng_games[NG_GAME_COUNT] = {
     {"samshoh", "Samurai Shodown / Samurai Spirits", "SNK", 1993, 49, NG_M_NEOBASE, 0, 561, 12, NG_MAME_PLAIN, 0},
     {"tophuntr", "Top Hunter - Roddy & Cathy", "SNK", 1994, -1, NG_M_NEOBASE, 0, 573, 16, NG_MAME_PLAIN, 0},
     {"tophuntrh", "Top Hunter - Roddy & Cathy", "SNK", 1994, 51, NG_M_NEOBASE, 0, 589, 16, NG_MAME_PLAIN, 0},
-    {"fatfury2", "Fatal Fury 2 / Garou Densetsu 2 - Arata-naru Tatakai", "SNK", 1992, -1, NG_M_FATFUR2, 0, 605, 13, NG_MAME_PROT, 0},
-    {"ssideki", "Super Sidekicks / Tokuten Ou", "SNK", 1992, -1, NG_M_FATFUR2, 0, 618, 8, NG_MAME_PROT, 0},
+    {"fatfury2", "Fatal Fury 2 / Garou Densetsu 2 - Arata-naru Tatakai", "SNK", 1992, -1, NG_M_FATFUR2, 0, 605, 13, NG_MAME_PLAIN, 0},
+    {"ssideki", "Super Sidekicks / Tokuten Ou", "SNK", 1992, -1, NG_M_FATFUR2, 0, 618, 8, NG_MAME_PLAIN, 0},
     {"kof94", "The King of Fighters '94", "SNK", 1994, -1, NG_M_NEOBASE, 0, 626, 15, NG_MAME_PLAIN, 0},
     {"aof2", "Art of Fighting 2 / Ryuuko no Ken 2", "SNK", 1994, -1, NG_M_NEOBASE, 0, 641, 14, NG_MAME_PLAIN, 0},
     {"aof2a", "Art of Fighting 2 / Ryuuko no Ken 2", "SNK", 1994, 56, NG_M_NEOBASE, 0, 655, 15, NG_MAME_PLAIN, 0},

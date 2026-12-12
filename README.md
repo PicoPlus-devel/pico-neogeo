@@ -2,7 +2,7 @@
 
 **pico-neogeo** is an emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with PSRAM, with video and audio over HDMI. It is in development; there is no release yet.
 
-It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switching, the YM2610 sound chip (FM, SSG, ADPCM-A and ADPCM-B), and the LSPC video chip with its sprites, shrinking, sprite chains, the 96-sprites-per-line limit and the fix layer. The emulation is based on the neogeo driver of [MAME](https://www.mamedev.org/), the 68000 core [Musashi](https://github.com/kstenerud/Musashi), and MAME's Z80 and YM2610 emulations.
+It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switching, the YM2610 sound chip (FM, SSG, ADPCM-A and ADPCM-B), and the LSPC video chip with its sprites, shrinking, sprite chains, the 96-sprites-per-line limit and the fix layer, and the protection chips some cartridges use while the game runs (see Protection chips below). The emulation is based on the neogeo driver of [MAME](https://www.mamedev.org/), the 68000 core [Musashi](https://github.com/kstenerud/Musashi), and MAME's Z80 and YM2610 emulations.
 
 ## Status
 
@@ -10,7 +10,7 @@ It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switchin
 - Tested games: Andro Dunos, Art of Fighting and Metal Slug, at 60 frames per second at 384 MHz. Metal Slug 2 drops frames in busy scenes at 384 MHz and runs at nearly 60 frames per second at 504 MHz.
 - A game runs when its program and graphics fit in the flash memory left by the firmware and in the 8 MB of PSRAM. The first start of a game copies its graphics into flash, which takes up to about a minute and a half; the board then restarts. ADPCM sample data that does not fit is read from the SD card while the game plays.
 - Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has been tested on the board with Metal Slug, Metal Slug 2 and The King of Fighters '98.
-- Not yet implemented: the run-time protections of some later games, and start from pico-bootLoader.
+- Not yet implemented: start from pico-bootLoader.
 
 ## Overclock
 
@@ -39,11 +39,21 @@ No ROM or BIOS data is included in this repository or its releases.
     - **Checks:** each file's CRC is checked while the copy is made. A missing or damaged file is named on the screen.
     - **Sets MAME's list lacks,** such as new homebrew releases, are read from the `neogeo.xml` file their zip carries, or else from their files' usual names (`.p1`, `.s1`, `.m1`, `.v1`, `.c1` and so on).
     - **The BIOS:** `neogeo.zip` and zips with "bios" in their name are not games.
-    - **Not supported yet:**
-      - sets that MAME stores encrypted, such as the later KOF and Metal Slug games: use their Darksoft or NeoSD version;
-      - Fatal Fury 2 and Super Sidekicks, which check a protection chip that is not emulated yet.
+    - **Not supported yet:** sets that MAME stores encrypted, such as the later KOF and Metal Slug games. Use their Darksoft or NeoSD version.
   - When a game is present in more than one format, the first of these is used: Darksoft or MiSTer folder, unpacked MAME folder, `.neo` file, MAME zip.
 - The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file or a zip beside it (`/roms/neogeo/mslug.NGO`). Over the Fruit Jam's SD card interface this takes about 0.75 MB a second from Darksoft's files, and about 20% longer from MAME's: Metal Slug from its MAME zip about 42 seconds, The King of Fighters '98 about 2 minutes 20 seconds. This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
+
+## Protection chips
+
+Some cartridges carry a chip that the game uses while it runs. The encryption of the later games is not one of these: Darksoft's files are already decrypted. The following chips are emulated, after MAME:
+
+- **PRO-CT0** (Fatal Fury 2, Super Sidekicks): a shift register that the game loads and reads back as a check.
+- **SMA** (The King of Fighters '99 and 2000, Garou - Mark of the Wolves, Metal Slug 3): its own bank switching of the program, a random number generator and a fixed value. The last megabyte of these games' program is in Darksoft's `prom1` file, which is read after `prom`.
+- **PVC** (Metal Slug 5, SNK vs. Capcom - SVC Chaos, The King of Fighters 2003): 8 KB of RAM on the cartridge, which also converts colours and switches the program's bank.
+
+The NEO-CMC cartridges with more than 128 KB of fix layer tiles, such as The King of Fighters 2000 and 2003, Garou, Metal Slug 3 to 5 and SNK vs. Capcom, switch the fix layer between 128 KB banks for each row of the screen, or for groups of columns in each row. This banking is emulated as well, after MAME.
+
+Not emulated: the protections of bootleg sets, and the cartridge RAM of V-Liner and Jockey Grand Prix.
 
 ## Memory card
 

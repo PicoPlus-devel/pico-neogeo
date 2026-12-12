@@ -38,6 +38,8 @@ enum
 
 /* the Darksoft files the regions come from */
 extern const char *const ngo_source[NGO_REGIONS];
+/* the program's rest in Darksoft's SMA and PVC games: after prom */
+#define NGO_PROM1 "prom1"
 
 typedef struct
 {

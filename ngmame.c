@@ -1053,9 +1053,7 @@ ngm_t *ngm_open(const ngm_fs_t *fs, int first, int count, int kind, const char *
     for (int i = 0; i < NGM_STREAMS; i++)
         m->st[i].file = -1;
     int ok = 1;
-    if (kind == NG_MAME_PROT)
-        ok = fail(m, "the game needs its protection chip, which the machine does not have yet", NULL);
-    else if (kind == NG_MAME_LATER)
+    if (kind == NG_MAME_LATER)
         ok = fail(m, "an encrypted set: use its Darksoft, MiSTer or NeoSD version", NULL);
     for (int i = 0; ok && i < nwhere && m->nwhere < MAX_WHERE; i++)
     {

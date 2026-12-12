@@ -75,15 +75,33 @@ static void NG_HOT(map_bank)(void)
         }
         for (int i = 0; i < 0x100; i++)
             ng_fetch_page[0x200 + i] = base + ((uint32_t)i << 11);
-        return;
     }
-    for (int i = 0; i < 16; i++)
+    else
     {
-        const uint32_t off = ng.bank_base + ((uint32_t)i << 16);
-        map_rd(0x20 + i, p_at(off, ng.rom.p_size) - 0, 0xffff, 0);
+        for (int i = 0; i < 16; i++)
+        {
+            const uint32_t off = ng.bank_base + ((uint32_t)i << 16);
+            map_rd(0x20 + i, p_at(off, ng.rom.p_size) - 0, 0xffff, 0);
+        }
+        for (int i = 0x200; i < 0x300; i++)
+            ng_fetch_page[i] = p_at(ng.bank_base + ((uint32_t)(i - 0x200) << 12), ng.rom.p_size);
     }
-    for (int i = 0x200; i < 0x300; i++)
-        ng_fetch_page[i] = p_at(ng.bank_base + ((uint32_t)(i - 0x200) << 12), ng.rom.p_size);
+    if (ng.rom.prot)
+        ng_prot_pages();
+}
+
+/* A protection chip's bank: any even offset (the SMA's are 2 KB steps),
+ * the window kept inside the program */
+void ng_set_bank_base(uint32_t base)
+{
+    base &= ~1u;
+    if (base + 0x100000u > ng.rom.p_size)
+        base = ng.rom.p_size > 0x100000u ? ng.rom.p_size - 0x100000u : 0;
+    if (base != ng.bank_base)
+    {
+        ng.bank_base = base;
+        map_bank();
+    }
 }
 
 static void map_palette(void)
@@ -635,6 +653,8 @@ unsigned NG_HOT(ng_m68k_read16_slow)(unsigned a)
     default:
         if ((a >> 16) >= 0x80 && (a >> 16) < 0xc0)
             return memcard_r(a);
+        if ((a >> 16) >= 0x20 && (a >> 16) < 0x30)
+            return ng_prot_r16(a); /* a protection chip's pages */
         break;
     }
     return unmapped();
@@ -794,6 +814,8 @@ void NG_HOT(ng_m68k_write16_slow)(unsigned a, unsigned v)
         ng_palette_w(((ng.latch & NG_LATCH_PALBANK) ? 0x1000 : 0) + ((a >> 1) & 0xfff), (uint16_t)v, 0xffff);
         return;
     }
+    if (pg >= 0x20 && pg < 0x30 && ng.rom.prot && ng_prot_w16(a, v, 0xffff))
+        return;
     switch (pg)
     {
     case 0x2f:
@@ -843,6 +865,9 @@ void NG_HOT(ng_m68k_write8_slow)(unsigned a, unsigned v)
             ng_palette_w(o, (uint16_t)(v << 8), 0xff00);
         return;
     }
+    if (pg >= 0x20 && pg < 0x30 && ng.rom.prot &&
+        ng_prot_w16(a & ~1u, (a & 1) ? v : v << 8, (a & 1) ? 0x00ffu : 0xff00u))
+        return;
     switch (pg)
     {
     case 0x2f:
@@ -1042,6 +1067,7 @@ static void machine_reset(void)
     ng.wd_kick = ng.tcur;
     ng.bank_base = ng.rom.p_size > 0x100000u ? 0x100000u : 0;
     ng.card_bank = 0;
+    ng_prot_reset();
     ng.irq1 = ng.irq2 = 0;
     ng.irq2ctrl = 0;
     ng.display_counter = 0;
@@ -1060,7 +1086,8 @@ int ng_start(const ng_rom_t *rom)
 {
     if (!rom->bios || !rom->p || rom->p_size < 0x10000 || (rom->p_size & 0xffff) || !rom->m1 ||
         rom->m1_size < 0x10000 || (rom->m1_size & (rom->m1_size - 1)) || !rom->s || !rom->s_size || !rom->c ||
-        rom->c_size < 0x80 || !rom->va || !ng.vram_cold || !ng.pal || (rom->mvs && !ng.backup))
+        rom->c_size < 0x80 || !rom->va || !ng.vram_cold || !ng.pal || (rom->mvs && !ng.backup) ||
+        (rom->prot == NG_PROT_PVC && !rom->cart_ram))
         return 0;
     ng.rom = *rom;
     memset(&ng.zhot, 0, sizeof(ng.zhot)); /* a new game: ng_set_z80_hot() again */
@@ -1083,6 +1110,7 @@ int ng_start(const ng_rom_t *rom)
     memset(ng.pal, 0, NG_PALETTE_WORDS * sizeof(uint16_t));
     ng.irq3 = 1; /* at power on, not at a reset */
     ng_rtc_power_on();
+    ng_prot_power_on();
     machine_reset();
     return 1;
 }
@@ -1101,6 +1129,7 @@ void ng_power_cycle(void)
     ng_vram_clear();
     memset(ng.pal, 0, NG_PALETTE_WORDS * sizeof(uint16_t));
     ng.irq3 = 1;
+    ng_prot_power_on();
     machine_reset();
     ng.tcur = t;
 }

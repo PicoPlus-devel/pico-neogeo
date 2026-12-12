@@ -84,7 +84,42 @@ typedef struct
      * ROM). */
     int mvs;
     const uint8_t *sfix, *sm1;
+    /* The cartridge's protection chip that works while the game runs
+     * (NG_PROT_*, from ng_protection()); the data is decrypted already, as
+     * Darksoft's is. cart_ram: the PVC's RAM, NG_CART_RAM_WORDS the front end
+     * keeps (for NG_PROT_PVC only; cleared at power on). */
+    int prot;
+    uint16_t *cart_ram;
+    /* The fix layer's banks: the NEO-CMC cartridges with more than 128 KB of
+     * fix tiles pick a 128 KB bank per row (or per row and 6 columns) from
+     * video RAM 0x7500-0x75ff (NG_FIX_BANK_*, from ng_fix_banking()). */
+    int fix_bank;
 } ng_rom_t;
+
+enum
+{
+    NG_PROT_NONE,
+    NG_PROT_CT0,         /* Fatal Fury 2, Super Sidekicks */
+    NG_PROT_SMA_KOF99,   /* the SMA chip's bank offsets and registers: */
+    NG_PROT_SMA_GAROU,
+    NG_PROT_SMA_GAROUH,
+    NG_PROT_SMA_MSLUG3,
+    NG_PROT_SMA_MSLUG3A,
+    NG_PROT_SMA_KOF2000,
+    NG_PROT_PVC          /* Metal Slug 5, SNK vs. Capcom, King of Fighters 2003 */
+};
+#define NG_CART_RAM_WORDS 0x1000u
+/* the protection of MAME's machine (ng_games.h's ng_machine_names[]) */
+int ng_protection(const char *machine);
+
+enum
+{
+    NG_FIX_BANK_NONE,
+    NG_FIX_BANK_GAROU,  /* a bank per row, set by markers (MAME's FIX_BANKTYPE_GAROU) */
+    NG_FIX_BANK_KOF2000 /* a bank per row and 6 columns (FIX_BANKTYPE_KOF2000) */
+};
+/* the fix layer's banking of MAME's machine */
+int ng_fix_banking(const char *machine);
 
 /* the machine's state, cleared; the tables the drawing uses */
 void ng_init(void);

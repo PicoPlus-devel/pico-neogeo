@@ -177,6 +177,39 @@ static uint8_t *read_in(const char *dir, const char *name, uint32_t *size)
     return read_file(path, size);
 }
 
+/* the table's game of a set or of Darksoft's name for its folder; -1: none */
+static int table_game(const char *set)
+{
+    for (int i = 0; i < NG_GAME_COUNT; i++)
+        if (!strcasecmp(ng_games[i].name, set))
+            return i;
+    for (int i = 0; i < NG_ALIAS_COUNT; i++)
+        if (!strcasecmp(ng_game_aliases[i].folder, set))
+            return ng_game_aliases[i].game;
+    return -1;
+}
+
+/* the set's protection chip and fix banks (ng_rom_t.prot, .fix_bank) */
+static void set_cartridge(const char *set, ng_rom_t *rom)
+{
+    const int g = table_game(set);
+    const char *machine = g >= 0 ? ng_machine_names[ng_games[g].machine] : NULL;
+    rom->prot = ng_protection(machine);
+    rom->fix_bank = ng_fix_banking(machine);
+}
+
+/* the last name of a path, without trailing slashes */
+static void path_name(const char *path, char *name, size_t len)
+{
+    const char *e = path + strlen(path);
+    while (e > path && e[-1] == '/')
+        e--;
+    const char *b = e;
+    while (b > path && b[-1] != '/')
+        b--;
+    snprintf(name, len, "%.*s", (int)(e - b), b);
+}
+
 /* A Darksoft (or MiSTer) folder without vromb0 whose vroma0 holds V-B too
  * (ngo_vb_split()): the split by the table, the folder's own romset.xml or
  * MiSTer's romsets.xml beside the folder. size: the regions' (V-A on entry
@@ -192,13 +225,7 @@ static uint32_t darksoft_split(const char *dir, uint32_t *size, ngo_romset_t *ow
     while (b > dir && b[-1] != '/')
         b--;
     snprintf(set, sizeof(set), "%.*s", (int)(e - b), b);
-    int g = -1;
-    for (int i = 0; i < NG_GAME_COUNT && g < 0; i++)
-        if (!strcasecmp(ng_games[i].name, set))
-            g = i;
-    for (int i = 0; i < NG_ALIAS_COUNT && g < 0; i++)
-        if (!strcasecmp(ng_game_aliases[i].folder, set))
-            g = ng_game_aliases[i].game;
+    const int g = table_game(set);
     const uint32_t kb = g >= 0 ? ng_games[g].vb_kb : 0;
     ngo_romset_t list;
     int has_own = 0, has_list = 0;
@@ -653,9 +680,10 @@ static void trace_delta(FILE *f, int s, const uint32_t *tiles, int n)
 typedef struct
 {
     const char *dir;
-    FILE *src[NGO_REGIONS], *out;
+    FILE *src[NGO_REGIONS + 1], *out; /* + 1: prom1 */
     const neo_info_t *neo; /* a .neo file (dir), else NULL */
     uint32_t vb_split;     /* V-B from here in vroma0 (darksoft_split()), 0: none */
+    uint32_t p1_ofs;       /* the program's from here in prom1 (its prom's size), 0: none */
 } mk_t;
 
 static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
@@ -676,10 +704,22 @@ static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
         r = NGO_VA;
         ofs += m->vb_split;
     }
+    if (r == NGO_P && m->p1_ofs && ofs < m->p1_ofs && ofs + n > m->p1_ofs)
+    {
+        const uint32_t k = m->p1_ofs - ofs; /* across prom's end */
+        return mk_read(ctx, r, ofs, buf, k) && mk_read(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
+    }
+    const char *name = ngo_source[r];
+    if (r == NGO_P && m->p1_ofs && ofs >= m->p1_ofs)
+    {
+        r = NGO_REGIONS;
+        ofs -= m->p1_ofs;
+        name = NGO_PROM1;
+    }
     if (!m->src[r])
     {
         char p[4096];
-        snprintf(p, sizeof(p), "%s/%s", m->dir, ngo_source[r]);
+        snprintf(p, sizeof(p), "%s/%s", m->dir, name);
         if (!(m->src[r] = fopen(p, "rb")))
             return 0;
     }
@@ -764,12 +804,22 @@ static int make_ngo_file(const char *dir, const char *out)
             size[r] = (uint32_t)st.st_size;
             stamp[r] = fat_stamp(&st);
         }
-    uint32_t vb_split = 0;
+    uint32_t vb_split = 0, p1_ofs = 0;
     if (!is_neo(dir))
     {
         ngo_romset_t own;
         if ((vb_split = darksoft_split(dir, size, &own)))
             stamp[NGO_VB] = stamp[NGO_VA];
+        char p[4096];
+        struct stat st;
+        snprintf(p, sizeof(p), "%s/" NGO_PROM1, dir);
+        if (stat(p, &st) == 0 && st.st_size > 0)
+        {
+            /* the program's rest (Darksoft's SMA and PVC games), after prom */
+            p1_ofs = size[NGO_P];
+            size[NGO_P] += (uint32_t)st.st_size;
+            stamp[NGO_P] ^= fat_stamp(&st);
+        }
     }
     ngo_header_t h;
     ngo_layout(&h, set, size, stamp);
@@ -778,6 +828,7 @@ static int make_ngo_file(const char *dir, const char *out)
     m.dir = dir;
     m.neo = is_neo(dir) ? &neo : NULL;
     m.vb_split = vb_split;
+    m.p1_ofs = p1_ofs;
     if (!(m.out = fopen(out, "wb")))
     {
         perror(out);
@@ -787,7 +838,7 @@ static int make_ngo_file(const char *dir, const char *out)
     const ngo_io_t io = {&m, mk_read, mk_write, NULL, buf, sizeof(buf)};
     const double t0 = now_s();
     const char *err = ngo_make(&io, &h);
-    for (int r = 0; r < NGO_REGIONS; r++)
+    for (int r = 0; r <= NGO_REGIONS; r++)
         if (m.src[r])
             fclose(m.src[r]);
     if (fclose(m.out) != 0 && !err)
@@ -1299,6 +1350,7 @@ int main(int argc, char **argv)
         }
         const uint32_t crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, f + NGO_HEADER, n - NGO_HEADER);
         printf("%s: %s, data CRC %08x (%s)\n", ngo_path, h->set, crc, crc == h->data_crc ? "as written" : "DIFFERS");
+        set_cartridge(h->set, &rom);
         rom.p = (const uint16_t *)(f + h->ofs[NGO_P]);
         rom.p_size = h->size[NGO_P];
         rom.m1 = f + h->ofs[NGO_M1];
@@ -1324,6 +1376,10 @@ int main(int argc, char **argv)
             return 1;
         }
         printf("%s: %s, %u, NGH %x\n", neo_path, neo.name, neo.year, neo.ngh);
+        char set[16], file[256];
+        path_name(neo_path, file, sizeof(file));
+        neo_set_name(file, set, sizeof(set));
+        set_cartridge(set, &rom);
         rom.p = (const uint16_t *)(f + neo.ofs[NGO_P]);
         rom.p_size = neo.size[NGO_P];
         rom.m1 = f + neo.ofs[NGO_M1];
@@ -1342,7 +1398,21 @@ int main(int argc, char **argv)
     }
     else
     {
+        char set[256];
+        path_name(dir, set, sizeof(set));
+        set_cartridge(set, &rom);
         rom.p = (const uint16_t *)read_in(dir, "prom", &rom.p_size);
+        uint32_t p1_size = 0;
+        uint8_t *p1 = read_in(dir, NGO_PROM1, &p1_size);
+        if (rom.p && p1 && p1_size)
+        {
+            /* the program's rest (Darksoft's SMA and PVC games), after prom */
+            uint8_t *p = (uint8_t *)realloc((void *)rom.p, rom.p_size + p1_size);
+            memcpy(p + rom.p_size, p1, p1_size);
+            rom.p = (const uint16_t *)p;
+            rom.p_size += p1_size;
+        }
+        free(p1);
         rom.c = read_in(dir, "crom0", &rom.c_size);
         if (rom.c)
             ng_c_pack((uint8_t *)rom.c, rom.c_size);
@@ -1523,6 +1593,17 @@ int main(int argc, char **argv)
         ng_rtc_set_time(y, mo, d, wd, h, mi, s);
         printf("MVS: DIP switches on %02x, the calendar from %04d-%02d-%02d %02d:%02d:%02d\n", dips, y, mo, d, h,
                mi, s);
+    }
+    if (rom.fix_bank)
+        printf("fix layer: banked (%s)\n", rom.fix_bank == NG_FIX_BANK_GAROU ? "Garou's" : "KOF 2000's");
+    if (rom.prot)
+    {
+        static const char *const prot_name[] = {"", "PRO-CT0", "SMA (KOF '99)", "SMA (Garou)", "SMA (Garou, AES)",
+                                                "SMA (Metal Slug 3)", "SMA (Metal Slug 3, earlier)",
+                                                "SMA (KOF 2000)", "PVC"};
+        printf("protection: %s\n", prot_name[rom.prot]);
+        if (rom.prot == NG_PROT_PVC)
+            rom.cart_ram = (uint16_t *)calloc(NG_CART_RAM_WORDS, sizeof(uint16_t));
     }
     if (!ng_start(&rom))
     {

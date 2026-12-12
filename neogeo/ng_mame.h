@@ -11,8 +11,6 @@
 //   KOF98  the program scrambled; Darksoft's patch for its protection
 //   MSLUGX as they are; Darksoft's patch for its protection (older
 //          MAME's, and the chip's address moved)
-//   PROT   as they are, but the game checks a run-time protection the
-//          machine does not have (fatfury2, ssideki)
 //   LATER  encrypted (CMC, SMA, PCM2, PVC, KOF 2002, bootlegs): no steps
 #ifndef NG_MAME_KIND_DEFINED
 #define NG_MAME_KIND_DEFINED
@@ -22,7 +20,6 @@ enum ng_mame_kind
     NG_MAME_PLAIN,
     NG_MAME_KOF98,
     NG_MAME_MSLUGX,
-    NG_MAME_PROT,
     NG_MAME_LATER,
 };
 #endif

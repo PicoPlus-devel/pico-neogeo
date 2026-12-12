@@ -1225,15 +1225,43 @@ void ng_s_pack(uint8_t *s, uint32_t size)
     }
 }
 
+/* NG_FIX_BANK_GAROU: row y's bank. Rows take the bank of the last marker
+ * (0x7500 + k: 0x0200, 0x7580 + k: 0xffnn, bank nn & 3) in 0x7500-0x753f,
+ * a marker's row twice (MAME's garouoffsets, thanks to Mr K). */
+static unsigned NG_HOT(fix_bank_garou)(int y)
+{
+    const uint16_t *v = &ng.vram[NG_VR_FIX_AT(0x7500)];
+    const int want = (y - 2) & 31;
+    unsigned bank = 0;
+    for (int k = 0, n = 0; n < 32; k += 2)
+    {
+        if (v[k] == 0x0200 && (v[0x80 + k] & 0xff00) == 0xff00)
+        {
+            bank = v[0x80 + k] & 3;
+            if (n++ == want)
+                break;
+        }
+        if (n++ == want)
+            break;
+    }
+    return bank ^ 3;
+}
+
 static void NG_HOT(draw_fix)(int line, uint16_t *dst, const uint16_t *pens)
 {
     const uint16_t *vd = &ng.vram[NG_VR_FIX_AT(0x7000 | (line >> 3))];
     const uint32_t mask = ng.fix_mask;
     const uint8_t *const fix = ng.fix; /* the cartridge's, or the MVS BIOS's */
+    /* the cartridge's fix banks (more than 128 KB of its tiles) */
+    const int banked = ng.rom.fix_bank && fix == ng.rom.s && mask > 0x1ffffu ? ng.rom.fix_bank : 0;
+    const uint32_t garou = banked == NG_FIX_BANK_GAROU ? fix_bank_garou(line >> 3) << 12 : 0;
+    const uint16_t *kof = &ng.vram[NG_VR_FIX_AT(0x7500 + (((line >> 3) - 1) & 31))];
     for (int x = 0; x < 40; x++, vd += 0x20)
     {
         const uint16_t cp = *vd;
-        const uint32_t code = cp & 0x0fff;
+        uint32_t code = (cp & 0x0fff) + garou;
+        if (banked == NG_FIX_BANK_KOF2000)
+            code += (((kof[32 * (x / 6)] >> ((5 - x % 6) * 2)) & 3u) ^ 3u) << 12;
         /* the row's 8 pixels, packed (ng_s_pack): one aligned 4-byte read */
         uint32_t v = *(const uint32_t *)(const void *)&fix[((code << 5) | ((uint32_t)(line & 7) << 2)) & mask];
         if (!v)

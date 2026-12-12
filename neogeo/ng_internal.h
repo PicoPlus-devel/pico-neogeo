@@ -75,6 +75,16 @@ void ng_rtc_write(unsigned v); /* bit 0 DATA IN, 1 CLK, 2 STB */
 unsigned ng_rtc_read(void);    /* bit 6 TP, 7 DATA OUT */
 void ng_rtc_power_on(void);
 
+/* ng_prot.c: the protection chips (ng_rom_t.prot), on the slow side of the
+ * bus in 0x200000-0x2fffff */
+void ng_prot_power_on(void);
+void ng_prot_reset(void);
+void ng_prot_pages(void);
+unsigned ng_prot_r16(unsigned a);
+int ng_prot_w16(unsigned a, unsigned v, unsigned mask); /* 0: not the chip's */
+/* ng.c: the bank window from byte base of the program (a chip's) */
+void ng_set_bank_base(uint32_t base);
+
 /* The video RAM's layout (see ng_t.vram): word addresses */
 #define NG_VR_SCB1_END 0x5f40u /* 381 sprites x 64 */
 #define NG_VR_FIX 0x7000u
@@ -93,6 +103,8 @@ typedef struct
     /* --- the 68000 */
     uint16_t ram[0x8000]; /* 0x100000-0x10ffff */
     uint32_t bank_base;   /* the program's bank at 0x200000 */
+    uint32_t ct0_sr;      /* ng_prot.c: PRO-CT0's shift register */
+    uint16_t sma_rng;     /* the SMA's random numbers */
     uint8_t latch;        /* NG_LATCH_* */
     uint8_t card_bank;
     uint8_t *memcard;        /* NG_MEMCARD_BYTES, NULL: no card (ng_set_memcard) */

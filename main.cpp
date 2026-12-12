@@ -350,6 +350,7 @@ struct Game
     char neo[80];            // a .neo file or a zip in ROMROOT instead of a folder; "": a folder
     GameSrc src;
     uint32_t vbSplit; // a Darksoft folder without vromb0: V-B from here in vroma0 (ngo_vb_split()), 0: none
+    uint32_t p1Ofs;   // a Darksoft folder with prom1: the program from here in it (prom's size), 0: none
     uint32_t neoOfs[R_COUNT]; // its regions in that file
 };
 static Game *games = nullptr; // MAX_GAMES of them, in PSRAM
@@ -540,6 +541,19 @@ static bool probeGame(const char *set, Game *g)
         }
         g->size[r] = (uint32_t)fno->fsize;
         g->stamp[r] = ((uint32_t)fno->fdate << 16) | fno->ftime;
+    }
+    // the program's rest in prom1, after prom (Darksoft's SMA and PVC games;
+    // only looked for there, each lookup reads the folder)
+    const int prot = g->id >= 0 ? ng_protection(ng_machine_names[ng_games[g->id].machine]) : NG_PROT_NONE;
+    if (ok && prot >= NG_PROT_SMA_KOF99)
+    {
+        snprintf(path, sizeof(path), ROMROOT "/%s/" NGO_PROM1, set);
+        if (f_stat(path, fno) == FR_OK && fno->fsize > 0)
+        {
+            g->p1Ofs = g->size[R_P];
+            g->size[R_P] += (uint32_t)fno->fsize;
+            g->stamp[R_P] ^= ((uint32_t)fno->fdate << 16) | fno->ftime;
+        }
     }
     Frens::f_free(fno);
     if (ok && !g->size[R_VB])
@@ -2048,7 +2062,15 @@ static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
         r = R_VA; // V-B in vroma0, after V-A
         ofs += g.vbSplit;
     }
-    const int file = g.neo[0] ? 0 : r; // a .neo file holds all the regions
+    if (!g.neo[0] && r == R_P && g.p1Ofs && ofs < g.p1Ofs && ofs + n > g.p1Ofs)
+    {
+        const uint32_t k = g.p1Ofs - ofs; // across prom's end
+        return ngoRead(ctx, r, ofs, buf, k) && ngoRead(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
+    }
+    const bool p1 = !g.neo[0] && r == R_P && g.p1Ofs && ofs >= g.p1Ofs;
+    if (p1)
+        ofs -= g.p1Ofs; // in prom1
+    const int file = g.neo[0] ? 0 : p1 ? R_COUNT : r; // a .neo file holds all the regions
     if (m->srcRegion != file)
     {
         if (m->srcRegion >= 0)
@@ -2058,7 +2080,7 @@ static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
         if (g.neo[0])
             snprintf(path, sizeof(path), ROMROOT "/%s", g.neo);
         else
-            snprintf(path, sizeof(path), ROMROOT "/%s/%s", gameSet(m->g), regionFile[r]);
+            snprintf(path, sizeof(path), ROMROOT "/%s/%s", gameSet(m->g), p1 ? NGO_PROM1 : regionFile[r]);
         if (f_open(m->src, path, FA_READ) != FR_OK)
             return 0;
         m->srcRegion = file;
@@ -2501,6 +2523,8 @@ static void *cpagerTables; // the graphics' pager's (Plan::ccache)
 // the card read while the game runs (the samples streamed, the graphics paged)
 static bool cardOn = false;
 
+static uint16_t *cartRam; // the PVC's RAM (NG_CART_RAM_WORDS), PSRAM, while its game is loaded
+
 static void freePsramRegions()
 {
     for (int r = 0; r < R_COUNT; r++)
@@ -2508,6 +2532,8 @@ static void freePsramRegions()
         psramFree(psramRegion[r]);
         psramRegion[r] = nullptr;
     }
+    psramFree(cartRam);
+    cartRam = nullptr;
     psramFree(vcacheTables);
     vcacheTables = nullptr;
     psramFree(cpagerTables);
@@ -3064,6 +3090,12 @@ static void startGame(int g)
     rom.va_size = pl.flash[R_VA] + pl.psram[R_VA];
     rom.vb = data[R_VB];
     rom.vb_size = pl.flash[R_VB] + pl.psram[R_VB];
+    // the cartridge's protection chip and fix banks (ng_prot.c)
+    const int id = games[g].id;
+    rom.prot = id >= 0 ? ng_protection(ng_machine_names[ng_games[id].machine]) : NG_PROT_NONE;
+    rom.fix_bank = id >= 0 ? ng_fix_banking(ng_machine_names[ng_games[id].machine]) : NG_FIX_BANK_NONE;
+    if (rom.prot == NG_PROT_PVC)
+        rom.cart_ram = cartRam = (uint16_t *)psramAlloc(NG_CART_RAM_WORDS * sizeof(uint16_t));
     bool streamed = false, paged = false;
     if (pl.ccache)
         cpagerTables = psramAlloc(ng_cpager_table_bytes(games[g].size[R_C], pl.flash[R_C], CPAGE_SHIFT,
