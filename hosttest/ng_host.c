@@ -62,6 +62,9 @@
  *                  built when SDL2 is installed). <frames> 0 runs until the
  *                  window is closed. The other options still apply.
  *   --scale N      with --live: the window N times the picture (default 3)
+ *   --memcard FILE an AES memory card in the slot (2 KB), from FILE if it
+ *                  is there (else a blank card), saved to FILE at the end
+ *                  if the game changed it
  *   --dumpram F    write the 68000's RAM (big-endian, as the 68000 sees it)
  *                  and the video RAM at the end of frame F as DIR/ram_F.bin
  *                  and DIR/vram_F.bin
@@ -497,7 +500,7 @@ static void usage(void)
                     "       [--synth fm|ymfm] [--rate R] [--mask M] [--paced] [--async-draw] [--fetch] [--board-audio]\n"
                     "       [--vstream CACHE_KB,KB_A_FRAME] [--make-ngo FILE] [--right] [--continue N] [--poke A=V]\n"
                     "       [--ramlog FILE N] [--ymlog F G] [--state-hash FILE] [--tick N] [--c-split N] [--z80-hot N]\n"
-                    "       [--va-limit N] [--draw-every N] [--live] [--scale N]\n"
+                    "       [--va-limit N] [--draw-every N] [--live] [--scale N] [--memcard FILE]\n"
                     "       [--cpager CACHE_KB,PAGE_KB[,STATIC_KB]] [--card spi|sdio12|sdio20] [--slack MS]\n"
                     "       [--popins FILE]\n"
                     "<set-dir> may also be a game's optimized copy, <set>.NGO\n"
@@ -714,7 +717,7 @@ int main(int argc, char **argv)
     double cp_slack = 6.0;
     const char *outdir = "hosttest/out", *wav_path = NULL, *hash_path = NULL, *trace_path = NULL;
     const char *state_hash_path = NULL;
-    const char *profile_path = NULL, *bios_path = NULL;
+    const char *profile_path = NULL, *bios_path = NULL, *memcard_path = NULL;
     int async_draw = 0, fetch = 0;
     uint32_t vs_cache_kb = 0, vs_kb_frame = 0; /* the samples streamed (--vstream) */
     uint32_t c_split = 0, va_limit = 0; /* as a board that cannot hold them all */
@@ -852,6 +855,8 @@ int main(int argc, char **argv)
             live_scale = atoi(argv[++i]);
         else if (!strcmp(a, "--bios") && more)
             bios_path = argv[++i];
+        else if (!strcmp(a, "--memcard") && more)
+            memcard_path = argv[++i];
         else
             usage();
     }
@@ -1051,6 +1056,22 @@ int main(int argc, char **argv)
     ng_set_vram_cold(vram_cold);
     static uint16_t palette_ram[NG_PALETTE_WORDS];
     ng_set_palette_ram(palette_ram);
+    static uint8_t memcard[NG_MEMCARD_BYTES];
+    int memcard_frames = 0, memcard_first = -1, memcard_last = -1;
+    if (memcard_path)
+    {
+        FILE *mf = fopen(memcard_path, "rb");
+        const size_t got = mf ? fread(memcard, 1, sizeof(memcard), mf) : 0;
+        if (mf)
+            fclose(mf);
+        if (mf && got != sizeof(memcard))
+        {
+            fprintf(stderr, "%s: not a 2 KB memory card\n", memcard_path);
+            return 2;
+        }
+        printf("memory card: %s\n", mf ? memcard_path : "blank");
+        ng_set_memcard(memcard);
+    }
     if (cp_mem)
     {
         ng_cpager_init(rom.c_size, cp_split, cp_shift, cp_mem, cp_slots, cp_tables);
@@ -1239,6 +1260,13 @@ int main(int argc, char **argv)
         cp.mid_before = ng_stats()->vram_writes_mid;
         ng_run_frame(in);
         frames_run = f + 1;
+        if (memcard_path && ng_memcard_written())
+        {
+            memcard_frames++;
+            if (memcard_first < 0)
+                memcard_first = f;
+            memcard_last = f;
+        }
         if (ng_cpager_active)
         {
             if (cp.popins && ng_cpager_frame_popins())
@@ -1632,6 +1660,22 @@ int main(int argc, char **argv)
                    (double)pages4_sum / frames, pages4_max, pages4_sum * 4.0 / frames, pages4_max * 4,
                    (double)pages32_sum / frames, pages32_max, pages32_sum * 32.0 / frames, pages32_max * 32);
         }
+    }
+    if (memcard_path)
+    {
+        printf("memory card: written in %d frames", memcard_frames);
+        if (memcard_frames)
+        {
+            printf(" (%d-%d)", memcard_first, memcard_last);
+            FILE *mf = fopen(memcard_path, "wb");
+            if (!mf || fwrite(memcard, 1, sizeof(memcard), mf) != sizeof(memcard))
+                printf(", cannot save to %s", memcard_path);
+            else
+                printf(", saved to %s", memcard_path);
+            if (mf)
+                fclose(mf);
+        }
+        printf("\n");
     }
     if (paced)
         printf("paced: %d rows out of order\n", paced_bad);

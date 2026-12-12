@@ -45,6 +45,9 @@ static inline int ng_vpos_of(int k)
 /* the hc259 system latch's outputs (0x3a0000) */
 #define NG_LATCH_SHADOW 0x01
 #define NG_LATCH_CART_VECTORS 0x02
+#define NG_LATCH_CARD_LOCK1 0x04   /* set: the memory card is write protected */
+#define NG_LATCH_CARD_UNLOCK2 0x08 /* clear: the memory card is write protected */
+#define NG_LATCH_CARD_REGSEL 0x10  /* clear: the card's attribute area (none: 0xff) */
 #define NG_LATCH_PALBANK 0x80
 
 /* The video RAM's layout (see ng_t.vram): word addresses */
@@ -67,6 +70,8 @@ typedef struct
     uint32_t bank_base;   /* the program's bank at 0x200000 */
     uint8_t latch;        /* NG_LATCH_* */
     uint8_t card_bank;
+    uint8_t *memcard;        /* NG_MEMCARD_BYTES, NULL: no card (ng_set_memcard) */
+    uint8_t memcard_written; /* changed since ng_memcard_written() */
     uint8_t irq1, irq2, irq3; /* pending: vblank, raster, at start */
     uint8_t irq2ctrl;         /* bits 4-7 of REG_LSPCMODE */
     uint32_t display_counter;

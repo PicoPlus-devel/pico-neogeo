@@ -10,7 +10,7 @@ It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switchin
 - Tested games: Andro Dunos, Art of Fighting and Metal Slug, at 60 frames per second at 384 MHz. Metal Slug 2 drops frames in busy scenes at 384 MHz and runs at nearly 60 frames per second at 504 MHz.
 - A game runs when its program and graphics fit in the flash memory left by the firmware and in the 8 MB of PSRAM. The first start of a game copies its graphics into flash, which takes up to about a minute and a half; the board then restarts. ADPCM sample data that does not fit is read from the SD card while the game plays.
 - Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has been tested on the board with Metal Slug, Metal Slug 2 and The King of Fighters '98.
-- Not yet implemented: MVS mode, the memory card, the run-time protections of some later games, and start from pico-bootLoader.
+- Not yet implemented: MVS mode, the run-time protections of some later games, and start from pico-bootLoader.
 
 ## Overclock
 
@@ -28,6 +28,10 @@ No ROM or BIOS data is included in this repository or its releases.
   - NeoSD format: one `.neo` file per game, with the MAME set name in parentheses at the end of the file name, as NeoSD names them (for example `/roms/neogeo/Metal Slug (mslug).neo`). Neo Geo CD `.neo` files are not supported.
   - When a game is present in both formats, the Darksoft folder is used.
 - The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a Darksoft folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file beside it (`/roms/neogeo/mslug.NGO`). This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
+
+## Memory card
+
+Each game has its own AES memory card, `/SAVES/NEOGEO/<set>.MC` on the SD card (2 KB, the format MAME uses). A game without one starts with a blank card; the file is created shortly after the game starts, when the BIOS has tested the card. The card is saved about a second after the game last wrote to it, and again when the settings menu is opened. Holding A+B+C+D while the board starts a game opens the UniBIOS memory card manager, which can format the card and list or delete its saves.
 
 ## Game list
 

@@ -403,6 +403,43 @@ static void sound_reset(void)
 
 /* --- The slow side of the 68000's bus --------------------------------------- */
 
+/* The memory card, at 0x800000-0xbfffff: an 8-bit 2 KB card on D0-D7 of
+ * the bus, a byte at each word address, enabled by /UDS (a word access, or
+ * a byte write to an even address: the 68000 puts a byte on both halves of
+ * the bus). The bank register (ng.card_bank) only matters for cards larger
+ * than SNK's 2 KB ones. Read and written as MAME's ng_memcard does. */
+static unsigned memcard_r(unsigned a)
+{
+    if (!ng.memcard || !(ng.latch & NG_LATCH_CARD_REGSEL))
+        return 0xffff;
+    return 0xff00u | ng.memcard[(a >> 1) & (NG_MEMCARD_BYTES - 1)];
+}
+
+static void memcard_w(unsigned a, unsigned v)
+{
+    if (!ng.memcard || (ng.latch & NG_LATCH_CARD_LOCK1) || !(ng.latch & NG_LATCH_CARD_UNLOCK2))
+        return;
+    uint8_t *b = &ng.memcard[(a >> 1) & (NG_MEMCARD_BYTES - 1)];
+    if (*b != (uint8_t)v)
+    {
+        *b = (uint8_t)v;
+        ng.memcard_written = 1;
+    }
+}
+
+void ng_set_memcard(uint8_t *card)
+{
+    ng.memcard = card;
+    ng.memcard_written = 0;
+}
+
+int ng_memcard_written(void)
+{
+    const int w = ng.memcard_written;
+    ng.memcard_written = 0;
+    return w;
+}
+
 /* what an unmapped read gives: the next word of the program (prefetch) */
 static unsigned unmapped(void)
 {
@@ -420,8 +457,9 @@ static unsigned in2(void)
     unsigned v = 0x00ff;
     v |= ((ng.inputs & NG_IN_START1) ? 0 : 0x100) | ((ng.inputs & NG_IN_SELECT1) ? 0 : 0x200);
     v |= ((ng.inputs & NG_IN_START2) ? 0 : 0x400) | ((ng.inputs & NG_IN_SELECT2) ? 0 : 0x800);
-    v |= 0x7000; /* no memory card */
-    return v;    /* bit 15: 0, an AES */
+    if (!ng.memcard)
+        v |= 0x7000; /* bits 12, 13: no card in the slot; 14: write protected */
+    return v;        /* bit 15: 0, an AES */
 }
 
 static unsigned lspc_mode(void)
@@ -471,7 +509,7 @@ unsigned NG_HOT(ng_m68k_read16_slow)(unsigned a)
         }
     default:
         if ((a >> 16) >= 0x80 && (a >> 16) < 0xc0)
-            return 0xffff; /* the memory card: none */
+            return memcard_r(a);
         break;
     }
     return unmapped();
@@ -479,6 +517,10 @@ unsigned NG_HOT(ng_m68k_read16_slow)(unsigned a)
 
 unsigned NG_HOT(ng_m68k_read8_slow)(unsigned a)
 {
+    /* the memory card: its byte is on D0-D7 but the card is enabled by /UDS,
+     * so a byte read gets nothing from it at either address (MAME) */
+    if ((a >> 16) >= 0x80 && (a >> 16) < 0xc0)
+        return 0xff;
     if ((a >> 16) == 0x3c || (a >> 16) == 0x3d)
     {
         if (a & 1)
@@ -617,6 +659,8 @@ void NG_HOT(ng_m68k_write16_slow)(unsigned a, unsigned v)
         video_w((a >> 1) & 7, v);
         break;
     default:
+        if (pg >= 0x80 && pg < 0xc0)
+            memcard_w(a, v);
         break;
     }
 }
@@ -661,6 +705,8 @@ void NG_HOT(ng_m68k_write8_slow)(unsigned a, unsigned v)
             video_w((a >> 1) & 7, (v << 8) | v); /* the MSB alone: both bytes */
         break;
     default:
+        if (pg >= 0x80 && pg < 0xc0 && !(a & 1))
+            memcard_w(a, v);
         break;
     }
 }

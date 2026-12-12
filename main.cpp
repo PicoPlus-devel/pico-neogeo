@@ -972,6 +972,98 @@ static void writeLastGame(int g)
 }
 
 // ---------------------------------------------------------------------------
+// The AES memory card: one per game, /SAVES/NEOGEO/<SET>.MC, 2 KB as MAME
+// keeps them (SNK's NEO-IC8), a blank one until the game's first save. It is
+// in the slot whenever a game runs. Saved once the game has changed it and
+// then left it alone for a second (the BIOS writes a save over a few
+// frames), and when the settings menu opens; the card's reader for the
+// samples and the graphics gives the card back for that (sdstream_run()).
+// ---------------------------------------------------------------------------
+#define MEMCARD_QUIET_FRAMES 60
+static uint8_t *memcard;      // NG_MEMCARD_BYTES, PSRAM
+static int memcardGame = -1;  // the game whose card it holds
+static bool memcardDirty;     // changed since it was saved
+static int memcardQuiet;      // frames since the game last changed it
+
+static void memcardPath(int g, char *path, size_t n)
+{
+    snprintf(path, n, SAVEDIR "/%s.MC", gameSet(g));
+}
+
+static void memcardSave()
+{
+    if (ng_memcard_written())
+        memcardDirty = true;
+    if (!memcardDirty || memcardGame < 0 || !sdOk)
+        return;
+    memcardDirty = false; // a card that cannot be written: not tried every frame
+    const uint64_t t0 = Frens::time_us();
+    if (sdstream_active())
+        sdstream_run(0); // the card FatFs's; the game's next frame gives it back
+    f_mkdir(GAMESAVEDIR);
+    f_mkdir(SAVEDIR);
+    char path[48];
+    memcardPath(memcardGame, path, sizeof(path));
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    UINT bw = 0;
+    bool ok = fil && f_open(fil, path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
+    if (ok)
+    {
+        ok = f_write(fil, memcard, NG_MEMCARD_BYTES, &bw) == FR_OK && bw == NG_MEMCARD_BYTES;
+        ok = f_close(fil) == FR_OK && ok;
+    }
+    Frens::f_free(fil);
+    printf("Memory card %s %s (%lu ms)\n", ok ? "saved to" : "NOT saved to", path,
+           (unsigned long)((Frens::time_us() - t0) / 1000));
+}
+
+// a frame of the game's: the card saved a second after its last change
+static void memcardTick()
+{
+    if (ng_memcard_written())
+    {
+        memcardDirty = true;
+        memcardQuiet = 0;
+    }
+    else if (memcardDirty && ++memcardQuiet >= MEMCARD_QUIET_FRAMES)
+        memcardSave();
+}
+
+// g's card into the slot (the card the slot held saved first)
+static void memcardLoad(int g)
+{
+    memcardSave();
+    memcardGame = -1;
+    memcardDirty = false;
+    memcardQuiet = 0;
+    ng_set_memcard(nullptr);
+    if (!memcard)
+        return;
+    memset(memcard, 0, NG_MEMCARD_BYTES);
+    char path[48];
+    memcardPath(g, path, sizeof(path));
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    UINT br = 0;
+    if (fil && f_open(fil, path, FA_READ) == FR_OK)
+    {
+        if (f_size(fil) == NG_MEMCARD_BYTES && f_read(fil, memcard, NG_MEMCARD_BYTES, &br) == FR_OK &&
+            br == NG_MEMCARD_BYTES)
+            printf("  memory card: %s\n", path);
+        else
+        {
+            printf("  memory card: %s is not a 2 KB card; a blank one instead\n", path);
+            memset(memcard, 0, NG_MEMCARD_BYTES);
+        }
+        f_close(fil);
+    }
+    else
+        printf("  memory card: blank (%s from its first save)\n", path);
+    Frens::f_free(fil);
+    memcardGame = g;
+    ng_set_memcard(memcard);
+}
+
+// ---------------------------------------------------------------------------
 // The optimized copy (ngo.h): made from the Darksoft files when the game is
 // started and it is missing, not whole (a power cut while it was made) or
 // made from other files; contiguous on the card where there is room for
@@ -2062,9 +2154,10 @@ static void startGame(int g)
     vstreamOn = streamed; // core1 idle (soundStart()): it looks at the logs from the next frame on
     cpagerOn = paged;
     cardOn = streamed || paged;
-    sdstream_run(cardOn);
     running = g;
-    writeLastGame(g);
+    writeLastGame(g); // FatFs's writes before the card is the reader's
+    memcardLoad(g);
+    sdstream_run(cardOn);
     printf("Started %s (%s) in %lu ms; SRAM heap free %lu KB\n", gameTitle(g), gameSet(g),
            (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)(sramHeapFree() / 1024));
     screenClear(SCR_BG); // the borders above and below the picture
@@ -4351,6 +4444,8 @@ static void processPerFrame()
     {
         showSettings = false;
         waitSound(); // core1 idle: Reset Game resets the machine from here
+        if (state == State::Game)
+            memcardSave(); // Quit, USB drive mode or the power off after the menu: saved
         g_settings_visibility = (state == State::Game && ngames > 1) ? g_settings_visibility_tm_quit
                                                                       : g_settings_visibility_tm;
         int rval = showSettingsMenu(true);
@@ -4413,6 +4508,7 @@ static void processPerFrame()
         pushFrameSound();
         if (cpagerOn)
             cpagerService(); // the pages read handed over, the next ones (read ahead) given to the reader
+        memcardTick();
 #if NG_FRAME_STATS
         lastEndRel = tRun - frameStartUs;
         lastSoundUs = time_us_32() - tRun;
@@ -4520,6 +4616,7 @@ int main()
     {
         uint16_t *const pal = (uint16_t *)psramAlloc(NG_PALETTE_WORDS * sizeof(uint16_t));
         ng_set_palette_ram(pal);
+        memcard = (uint8_t *)psramAlloc(NG_MEMCARD_BYTES);
 #if NG_DIAG_BLACK
         diagPal = pal;
         outRing = (char *)psramAlloc(OUT_RING); // now: a game may take the rest of PSRAM

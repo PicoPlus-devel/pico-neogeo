@@ -81,6 +81,15 @@ void ng_reset(void);
 void ng_set_framebuffer(uint16_t *fb, int stride);
 void ng_run_frame(uint32_t inputs);
 
+/* The AES memory card: a 2 KB card (SNK's NEO-IC8), NG_MEMCARD_BYTES the
+ * front end keeps - loaded from and saved to a file - and gives here, after
+ * ng_init(); NULL (the default): no card in the slot. ng_memcard_written()
+ * says whether the 68000 has changed the card since it was last asked (and
+ * clears that): the time to save it. */
+#define NG_MEMCARD_BYTES 0x800u
+void ng_set_memcard(uint8_t *card);
+int ng_memcard_written(void);
+
 /* Drawing in step with a display (the board). With a hook, ng_run_frame()
  * draws each row of the picture as the 68000 passes its line (it runs in
  * slices of a line while rows are due), and calls hook(row) just before
