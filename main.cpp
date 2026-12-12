@@ -2221,8 +2221,9 @@ static void picturesOpen()
     for (int s = 0; s < PIC_SLOTS; s++)
         pics.game[s] = -1;
     FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
-    pics.on = fno && f_stat(PICTURES_DIR, fno) == FR_OK && (fno->fattrib & AM_DIR);
+    const bool found = fno && f_stat(PICTURES_DIR, fno) == FR_OK && (fno->fattrib & AM_DIR);
     Frens::f_free(fno);
+    pics.on = found;
     if (pics.on)
     {
         pics.fil = (FIL *)Frens::f_malloc(sizeof(FIL));
@@ -2230,7 +2231,9 @@ static void picturesOpen()
         if (!pics.fil || !pics.mem)
             picturesClose();
     }
-    printf("Pictures: %s\n", pics.on ? PICTURES_DIR : "none, no " PICTURES_DIR);
+    printf("Pictures: %s\n", pics.on ? PICTURES_DIR
+                              : found ? "none, no room for them (" PICTURES_DIR ")"
+                                      : "none, no " PICTURES_DIR);
 }
 
 // The carousel asks while it draws: the picture if it is here, else nothing
@@ -4470,7 +4473,15 @@ static void processPerFrame()
         if (state == State::Game)
         {
             if (rval == 3 && ngames > 1) // Quit game: back to the list
+            {
+                // the game's data out of PSRAM, as a game's start does: the
+                // carousel's pictures need room there (Metal Slug X leaves
+                // under 200 KB); core1 held meanwhile, as there
+                holdCore1(true);
+                freePsramRegions();
+                holdCore1(false);
                 enterChooser();
+            }
             else
             {
                 if (rval == 5) // Reset Game
