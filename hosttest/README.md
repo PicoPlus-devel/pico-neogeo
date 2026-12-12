@@ -146,6 +146,7 @@ Player 2's joystick and buttons are player 1's masks shifted left by 8 bits (for
 | `--continue N` | With `--play`: also presses Start every N frames, to continue after a game over. |
 | `--poke A=V` | From the `--play` frame on, sets the RAM byte at 68000 address A to V before every frame (for example, to keep a credit counter from running out). Up to 8. |
 | `--reset F` | Presses the reset button at frame F. |
+| `--power-cycle F` | Turns the machine off and on before frame F: work RAM, video RAM and palette cleared, then a reset (the UniBIOS reads its settings at power on only). |
 
 ### Sound
 
@@ -205,6 +206,7 @@ The following options reproduce a board's limits, and do change the output:
 | `--mvs NAME` | Runs the game on the MVS, the arcade board, instead of the AES. NAME is the BIOS in `neogeo.zip` (MAME's set: `sp-s2.sp1` Europe, `sp-u2.sp1` USA, `vs-bios.rom` Japan, and others), or `uni` for the UniBIOS on the MVS. `sfix.sfix` and `sm1.sm1` come from the same zip. The emulated board is MAME's for the game sets: an MV-1 with one slot and a memory card. Coins are inputs `100000` (player 1) and `200000` (player 2) for `--keys`; in `--live` the Select key (5) inserts a coin, F2 is the test button and 9 the service coin. |
 | `--neogeo-zip FILE` | With `--mvs`: the zip with the MVS BIOS (default `neogeo.zip` in the game folder's parent). |
 | `--backup FILE` | With `--mvs`: the backup RAM (64 KB, the same bytes as MAME's `saveram` file). FILE if it exists, else a cleared one; saved to FILE at the end if it is new or the game changed it. |
+| `--backup-poke F:OFS=V` | With `--mvs`: byte OFS of the backup RAM (as its file holds it) set to V before frame F; up to 8. The board sets the UniBIOS's region this way (byte 2; byte 3 is 0x80 in arcade mode). |
 | `--dips HEX` | With `--mvs`: the DIP switches that are on, bit n for switch n+1 (1 the BIOS's setting mode, 7 free play, 8 freeze). Default 0, all off. |
 | `--rtc T` | With `--mvs`: the time the calendar starts from, as `YYYYMMDDhhmmss`, or `now`. The default, 2026-01-01 12:00:00, keeps the frames the same on every run. |
 

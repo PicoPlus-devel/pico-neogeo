@@ -92,6 +92,11 @@ void ng_init(void);
 int ng_start(const ng_rom_t *rom);
 /* the reset button */
 void ng_reset(void);
+/* Off and on again while the game runs: the work RAM, the video RAM and the
+ * palette cleared as at power on, then a reset (the time goes on, as with
+ * ng_reset()). The UniBIOS reads its settings - region and mode - at power
+ * on only. */
+void ng_power_cycle(void);
 
 void ng_set_framebuffer(uint16_t *fb, int stride);
 void ng_run_frame(uint32_t inputs);
@@ -114,8 +119,13 @@ void ng_memcard_format(uint8_t *card);
  * host's byte order (MAME's saveram file is the same bytes), which the
  * front end keeps - loaded and saved - and gives here after ng_init(), before
  * ng_start(); all zeros the first time (the BIOS sets it up).
- * ng_backup_written(): changed since it was last asked (and cleared). */
+ * ng_backup_written(): what has changed since it was last asked (and
+ * clears it): NG_BACKUP_ANY, and NG_BACKUP_GAME for a change past the
+ * first 256 bytes - the BIOS's own, where it counts the frames and the play
+ * time every frame - such as a high score or the soft DIP switches. */
 #define NG_BACKUP_WORDS 0x8000u
+#define NG_BACKUP_ANY 1
+#define NG_BACKUP_GAME 2
 void ng_set_backup_ram(uint16_t *words);
 int ng_backup_written(void);
 /* The MVS's DIP switches on, bit n switch n + 1 (1 the BIOS's setting mode,

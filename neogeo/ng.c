@@ -525,7 +525,7 @@ static void backup_w(unsigned a, uint16_t v, uint16_t mask)
     if (n != *w)
     {
         *w = n;
-        ng.backup_written = 1;
+        ng.backup_written |= (a & 0xff00) ? NG_BACKUP_ANY | NG_BACKUP_GAME : NG_BACKUP_ANY;
     }
 }
 
@@ -1090,6 +1090,17 @@ int ng_start(const ng_rom_t *rom)
 void ng_reset(void)
 {
     const uint64_t t = ng.tcur;
+    machine_reset();
+    ng.tcur = t;
+}
+
+void ng_power_cycle(void)
+{
+    const uint64_t t = ng.tcur;
+    memset(ng.ram, 0, sizeof(ng.ram));
+    ng_vram_clear();
+    memset(ng.pal, 0, NG_PALETTE_WORDS * sizeof(uint16_t));
+    ng.irq3 = 1;
     machine_reset();
     ng.tcur = t;
 }

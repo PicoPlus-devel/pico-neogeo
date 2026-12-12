@@ -114,6 +114,7 @@
 #define SAMPLES_PER_FRAME (SAMPLERATE / 60) // 735
 
 #define ROMROOT "/roms/neogeo"
+#define BIOSDIR "/bios" // the BIOSes, looked for here first
 // pico_shared's settings are shared by the arcade games, and with them
 // settings.currentDir, which they keep at /roms/arcade
 #define ARCADEROOT "/roms/arcade"
@@ -167,6 +168,9 @@ static State state = State::NoGames;
 
 static bool sdOk = false;
 static bool biosOk = false;
+static bool arcadeMode = false; // the UniBIOS's mode chosen in the settings: arcade, else console
+static int uniRegion = 2;       // and its region, in its codes: 0 Japan, 1 USA, 2 Europe
+static bool mvsLoaded = false;  // the MVS runs (arcade mode with sfix and sm1), else the AES
 static int running = -1; // the game running: an index into games[]
 static bool showSettings = false;
 static uint32_t fps = 0;
@@ -697,11 +701,12 @@ static void startZ80Hot()
 
 // ---------------------------------------------------------------------------
 // The BIOS: the UniBIOS, 128 KB, as uni-bios.rom or inside its zip (the
-// release's uni-bios-40.zip), in ROMROOT. Kept in PSRAM.
+// release's uni-bios-40.zip), in BIOSDIR - the folder the other emulators
+// keep their BIOSes in - or else in ROMROOT. Kept in PSRAM.
 // ---------------------------------------------------------------------------
 #define BIOS_SIZE 0x20000u
 static uint8_t *bios = nullptr;
-static char biosFrom[24];
+static char biosFrom[80]; // its path
 
 static bool readFileAt(FIL *f, uint32_t ofs, void *buf, uint32_t n)
 {
@@ -719,18 +724,32 @@ static inline uint32_t le32(const uint8_t *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-// The 128 KB *.rom of a zip whose name holds "bios", stored or deflated.
-static bool biosFromZip(FIL *f, uint8_t *out)
+// A file of a zip, stored or deflated, checked against its CRC: `member`
+// (any case), or without one the first *.rom; `size` bytes, of which the
+// first `keep` go to out.
+static bool zipRead(FIL *f, const char *member, uint8_t *out, uint32_t keep, uint32_t size)
 {
-    const uint32_t size = (uint32_t)f_size(f);
-    if (size < 22)
+    const uint32_t zipSize = (uint32_t)f_size(f);
+    if (zipSize < 22)
         return false;
-    // the end of the central directory, without a comment
+    // the end of the central directory, after which a comment of up to 1 KB
+    // (MAME's sets carry TorrentZip's, 22 bytes)
+    const uint32_t tail = zipSize < 22 + 1024 ? zipSize : 22 + 1024;
+    uint8_t *end = (uint8_t *)Frens::f_malloc(tail);
     uint8_t eocd[22];
-    if (!readFileAt(f, size - 22, eocd, 22) || le32(eocd) != 0x06054b50)
+    bool found = false;
+    if (end && readFileAt(f, zipSize - tail, end, tail))
+        for (int i = (int)tail - 22; i >= 0 && !found; i--)
+            if (le32(end + i) == 0x06054b50 && (uint32_t)i + 22 + le16(end + i + 20) == tail)
+            {
+                memcpy(eocd, end + i, 22);
+                found = true;
+            }
+    Frens::f_free(end);
+    if (!found)
         return false;
     const uint32_t cdSize = le32(eocd + 12), cdOfs = le32(eocd + 16);
-    if (cdSize > 65536 || cdOfs + cdSize > size)
+    if (cdSize > 65536 || cdOfs + cdSize > zipSize)
         return false;
     uint8_t *cd = (uint8_t *)Frens::f_malloc(cdSize);
     if (!cd || !readFileAt(f, cdOfs, cd, cdSize))
@@ -750,14 +769,19 @@ static bool biosFromZip(FIL *f, uint8_t *out)
         name[n] = 0;
         p += 46u + nameLen + le16(e + 30) + le16(e + 32);
         const int len = (int)strlen(name);
-        if (plain != BIOS_SIZE || len < 4 || strcasecmp(name + len - 4, ".rom") != 0 || (method != 0 && method != 8))
+        const bool wanted = member ? strcasecmp(name, member) == 0 : len >= 4 && strcasecmp(name + len - 4, ".rom") == 0;
+        if (plain != size || !wanted || (method != 0 && method != 8))
             continue;
         uint8_t lh[30];
         if (!readFileAt(f, lho, lh, 30) || le32(lh) != 0x04034b50)
             continue;
         const uint32_t data = lho + 30u + le16(lh + 26) + le16(lh + 28);
+        // the whole file, for its CRC: into out, or a buffer when only a part is kept
+        uint8_t *whole = keep == size ? out : (uint8_t *)Frens::f_malloc(size);
+        if (!whole)
+            break;
         if (method == 0)
-            ok = comp == BIOS_SIZE && readFileAt(f, data, out, BIOS_SIZE);
+            ok = comp == size && readFileAt(f, data, whole, size);
         else
         {
             uint8_t *in = (uint8_t *)Frens::f_malloc(comp);
@@ -766,73 +790,94 @@ static bool biosFromZip(FIL *f, uint8_t *out)
             if (in && inf && readFileAt(f, data, in, comp))
             {
                 tinfl_init(inf);
-                size_t inBytes = comp, outBytes = BIOS_SIZE;
-                const tinfl_status st = tinfl_decompress(inf, in, &inBytes, out, out, &outBytes,
+                size_t inBytes = comp, outBytes = size;
+                const tinfl_status st = tinfl_decompress(inf, in, &inBytes, whole, whole, &outBytes,
                                                          TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-                ok = st == TINFL_STATUS_DONE && outBytes == BIOS_SIZE;
+                ok = st == TINFL_STATUS_DONE && outBytes == size;
             }
             Frens::f_free(inf);
             Frens::f_free(in);
         }
-        if (ok && (uint32_t)mz_crc32(MZ_CRC32_INIT, out, BIOS_SIZE) != crc)
+        if (ok && (uint32_t)mz_crc32(MZ_CRC32_INIT, whole, size) != crc)
             ok = false;
+        if (whole != out)
+        {
+            if (ok)
+                memcpy(out, whole, keep);
+            Frens::f_free(whole);
+        }
     }
     Frens::f_free(cd);
     return ok;
 }
 
-// "bios" in a name, in any case
-static bool hasBios(const char *name)
+// The 128 KB *.rom of a zip whose name holds "bios" (the UniBIOS's)
+static bool biosFromZip(FIL *f, uint8_t *out)
 {
-    for (const char *p = name; p[0] && p[1] && p[2] && p[3]; p++)
-        if (strncasecmp(p, "bios", 4) == 0)
+    return zipRead(f, nullptr, out, BIOS_SIZE, BIOS_SIZE);
+}
+
+// `word` in a name, in any case
+static bool hasWord(const char *name, const char *word)
+{
+    const size_t n = strlen(word);
+    for (const char *p = name; strlen(p) >= n; p++)
+        if (strncasecmp(p, word, n) == 0)
             return true;
     return false;
 }
 
-static bool loadBios()
+// The UniBIOS from `dir`: uni-bios.rom, or a zip holding it - in BIOSDIR,
+// which other systems' BIOSes share, one with "uni" and "bios" in its name,
+// in ROMROOT any with "bios"
+static bool uniBiosFrom(const char *dir, bool shared, FIL *f, DIR *d, FILINFO *fno)
 {
-    if (!bios && !(bios = (uint8_t *)psramAlloc(BIOS_SIZE)))
-        return false;
-    FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
+    char path[80];
+    snprintf(path, sizeof(path), "%s/uni-bios.rom", dir);
     bool ok = false;
-    if (f && f_open(f, ROMROOT "/uni-bios.rom", FA_READ) == FR_OK)
+    if (f_open(f, path, FA_READ) == FR_OK)
     {
         ok = f_size(f) == BIOS_SIZE && readFileAt(f, 0, bios, BIOS_SIZE);
         f_close(f);
         if (ok)
-            strcpy(biosFrom, "uni-bios.rom");
+            snprintf(biosFrom, sizeof(biosFrom), "%s", path);
     }
-    // a zip of ROMROOT with "bios" in its name
+    if (ok || f_opendir(d, dir) != FR_OK)
+        return ok;
+    while (!ok && f_readdir(d, fno) == FR_OK && fno->fname[0])
+    {
+        const int len = (int)strlen(fno->fname);
+        if ((fno->fattrib & AM_DIR) || len < 4 || strcasecmp(fno->fname + len - 4, ".zip") != 0 ||
+            !hasWord(fno->fname, "bios") || (shared && !hasWord(fno->fname, "uni")))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, fno->fname);
+        if (f_open(f, path, FA_READ) == FR_OK)
+        {
+            ok = biosFromZip(f, bios);
+            f_close(f);
+            if (ok)
+                snprintf(biosFrom, sizeof(biosFrom), "%s", path);
+        }
+    }
+    f_closedir(d);
+    return ok;
+}
+
+static bool loadUniBios()
+{
+    if (!bios && !(bios = (uint8_t *)psramAlloc(BIOS_SIZE)))
+        return false;
+    FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
     DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
     FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
-    if (!ok && d && fno && f_opendir(d, ROMROOT) == FR_OK)
-    {
-        while (!ok && f_readdir(d, fno) == FR_OK && fno->fname[0])
-        {
-            const int len = (int)strlen(fno->fname);
-            if ((fno->fattrib & AM_DIR) || len < 4 || strcasecmp(fno->fname + len - 4, ".zip") != 0 ||
-                !hasBios(fno->fname))
-                continue;
-            char path[64];
-            snprintf(path, sizeof(path), ROMROOT "/%s", fno->fname);
-            if (f && f_open(f, path, FA_READ) == FR_OK)
-            {
-                ok = biosFromZip(f, bios);
-                f_close(f);
-                if (ok)
-                    snprintf(biosFrom, sizeof(biosFrom), "%s", fno->fname);
-            }
-        }
-        f_closedir(d);
-    }
+    const bool ok = f && d && fno && (uniBiosFrom(BIOSDIR, true, f, d, fno) || uniBiosFrom(ROMROOT, false, f, d, fno));
     Frens::f_free(fno);
     Frens::f_free(d);
     Frens::f_free(f);
     if (ok)
         printf("BIOS: %s\n", biosFrom);
     else
-        printf("BIOS: no uni-bios.rom (or its zip) in " ROMROOT "\n");
+        printf("BIOS: no uni-bios.rom (or its zip) in " BIOSDIR " or " ROMROOT "\n");
     return ok;
 }
 
@@ -863,7 +908,7 @@ static void drawNoGamesScreen()
         row++;
         screenText(1, row++, "Copy the UniBIOS, uni-bios.rom or", SCR_FG, SCR_BG);
         screenText(1, row++, "its zip as released, to", SCR_FG, SCR_BG);
-        screenText(3, row++, ROMROOT, SCR_FILE, SCR_BG);
+        screenText(3, row++, BIOSDIR, SCR_FILE, SCR_BG);
     }
     else
     {
@@ -980,6 +1025,8 @@ static void writeLastGame(int g)
 // samples and the graphics gives the card back for that (sdstream_run()).
 // ---------------------------------------------------------------------------
 #define MEMCARD_QUIET_FRAMES 60
+static bool uniFollow(bool write); // (the UniBIOS's settings, below)
+static bool uniChanged();
 static uint8_t *memcard;      // NG_MEMCARD_BYTES, PSRAM
 static int memcardGame = -1;  // the game whose card it holds
 static bool memcardDirty;     // changed since it was saved
@@ -1015,6 +1062,7 @@ static void memcardSave()
     Frens::f_free(fil);
     printf("Memory card %s %s (%lu ms)\n", ok ? "saved to" : "NOT saved to", path,
            (unsigned long)((Frens::time_us() - t0) / 1000));
+    uniFollow(true);
 }
 
 // a frame of the game's: the card saved a second after its last change
@@ -1063,6 +1111,467 @@ static void memcardLoad(int g)
     Frens::f_free(fil);
     memcardGame = g;
     ng_set_memcard(memcard);
+}
+
+// ---------------------------------------------------------------------------
+// The MVS's backup RAM: one per game, /SAVES/NEOGEO/<SET>.SRM, 64 KB, the
+// bytes of MAME's saveram file. The BIOS counts the frames and the play time
+// in its first 256 bytes every frame; past them the games keep their high
+// scores and the BIOS the soft DIP switches. Saved a second after a change
+// there (ng_backup_written(): NG_BACKUP_GAME), and with the rest when the
+// settings menu opens, as the memory card is.
+// ---------------------------------------------------------------------------
+static uint16_t *backupRam;  // NG_BACKUP_WORDS, PSRAM, while the MVS is loaded
+static int backupGame = -1;  // the game whose backup RAM it holds
+static bool backupDirty;     // changed since it was saved
+static bool backupWanted;    // a change past the BIOS's bytes: saved once it is quiet
+static int backupQuiet;      // frames since that change
+static int mvsClock[7];      // the calendar's time: year, month, day, weekday, hour, minute, second
+static void writeConfig();
+
+static void backupPath(int g, char *path, size_t n)
+{
+    snprintf(path, n, SAVEDIR "/%s.SRM", gameSet(g));
+}
+
+static void backupSave()
+{
+    if (backupGame < 0 || !backupRam)
+        return;
+    if (ng_backup_written())
+        backupDirty = true;
+    if (!backupDirty || !sdOk)
+        return;
+    backupDirty = backupWanted = false; // a file that cannot be written: not tried every frame
+    const uint64_t t0 = Frens::time_us();
+    if (sdstream_active())
+        sdstream_run(0); // the card FatFs's; the game's next frame gives it back
+    f_mkdir(GAMESAVEDIR);
+    f_mkdir(SAVEDIR);
+    char path[48];
+    backupPath(backupGame, path, sizeof(path));
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    UINT bw = 0;
+    const UINT n = NG_BACKUP_WORDS * sizeof(uint16_t);
+    bool ok = fil && f_open(fil, path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
+    if (ok)
+    {
+        ok = f_write(fil, backupRam, n, &bw) == FR_OK && bw == n;
+        ok = f_close(fil) == FR_OK && ok;
+    }
+    Frens::f_free(fil);
+    // the calendar's time with it: it goes on from there the next time (and
+    // the UniBIOS's settings, changed in its menu)
+    ng_rtc_get_time(&mvsClock[0], &mvsClock[1], &mvsClock[2], &mvsClock[3], &mvsClock[4], &mvsClock[5], &mvsClock[6]);
+    uniFollow(false);
+    writeConfig();
+    printf("Backup RAM %s %s (%lu ms)\n", ok ? "saved to" : "NOT saved to", path,
+           (unsigned long)((Frens::time_us() - t0) / 1000));
+}
+
+// a frame of the game's
+static void backupTick()
+{
+    if (backupGame < 0)
+        return;
+    const int w = ng_backup_written();
+    if (w)
+        backupDirty = true;
+    if (w & NG_BACKUP_GAME)
+    {
+        backupWanted = true;
+        backupQuiet = 0;
+    }
+    else if (!backupWanted && uniChanged()) // (in the BIOS's first 256 bytes)
+        backupWanted = true;
+    else if (backupWanted && ++backupQuiet >= MEMCARD_QUIET_FRAMES)
+        backupSave();
+}
+
+// g's backup RAM, after ng_start() (the one held before saved first); none
+// on the AES
+static void backupLoad(int g)
+{
+    backupSave();
+    backupGame = -1;
+    backupDirty = backupWanted = false;
+    backupQuiet = 0;
+    if (!mvsLoaded || !backupRam)
+        return;
+    char path[48];
+    backupPath(g, path, sizeof(path));
+    const UINT n = NG_BACKUP_WORDS * sizeof(uint16_t);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    UINT br = 0;
+    bool ok = false;
+    if (fil && f_open(fil, path, FA_READ) == FR_OK)
+    {
+        ok = f_size(fil) == n && f_read(fil, backupRam, n, &br) == FR_OK && br == n;
+        f_close(fil);
+        printf("  backup RAM: %s%s\n", path, ok ? "" : " is not 64 KB; cleared instead");
+    }
+    else
+        printf("  backup RAM: new (%s from its first save)\n", path);
+    Frens::f_free(fil);
+    if (!ok)
+        memset(backupRam, 0, n);
+    (void)ng_backup_written(); // nothing to save yet
+    backupGame = g;
+}
+
+// ---------------------------------------------------------------------------
+// The system, with the UniBIOS: its region and mode (console or arcade) are
+// rows of the settings menu (menuSetEmulatorOptions), for all games. Arcade
+// runs on the MVS (the arcade board, the core's ng_rom_t.mvs: backup RAM,
+// calendar, test button) when MAME's neogeo.zip in BIOSDIR (or else
+// ROMROOT) holds sfix.sfix and sm1.sm1, which the MVS's BIOS side needs
+// with the UniBIOS too (its text, its sounds); without them on the AES in
+// the UniBIOS's arcade mode. Kept in SAVEDIR/NEOGEO.CFG with the time of the
+// MVS's calendar: the board has no clock of its own, so the calendar goes on
+// from where it was when a game's backup RAM was last saved (the first time
+// from the build's date). Saving a change loads the BIOS again and starts
+// the game afresh. On the MVS, Select inserts a coin and the Test menu row
+// presses the test button; on the AES the UniBIOS makes Select a coin itself.
+//
+// The UniBIOS reads its region and mode at power on only, from the memory
+// card on the AES and from the backup RAM on the MVS, so they are written
+// there when a game starts (uniApply()); changed in the UniBIOS's own menu
+// (A+B+C at its splash screen), they become the rows' (uniFollow()).
+// ---------------------------------------------------------------------------
+#define CFG_FILE SAVEDIR "/NEOGEO.CFG"
+#define MVS_ZIP "neogeo.zip" // in BIOSDIR, or else ROMROOT
+#define MVS_SFIX_SIZE 0x20000u
+#define MVS_SM1_SIZE 0x20000u // of which the Z80 sees the first 32 KB
+#define MVS_SM1_KEEP 0x8000u
+static bool systemChanged = false; // the BIOS to load again (after the menu)
+static bool cfgChanged = false;    // NEOGEO.CFG to write (after the menu)
+static bool testRequested = false; // the Test menu row chosen
+static int testHold = 0;           // frames the test button is still held
+static uint8_t *mvsSfix, *mvsSm1;  // PSRAM, while the MVS is loaded
+static const char *const regionNames[] = {"Europe", "USA", "Japan"}; // the rows' order
+static const int regionCodes[] = {2, 1, 0};                         // the UniBIOS's codes
+static const char *const regionWords[] = {"japan", "usa", "europe"}; // by code, in NEOGEO.CFG
+
+// 0 Sunday (Sakamoto's method)
+static int weekday(int y, int m, int d)
+{
+    static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    if (m < 3)
+        y--;
+    return (y + y / 4 - y / 100 + y / 400 + t[(m - 1) % 12] + d) % 7;
+}
+
+// the build's date and time: the calendar's start the first time
+static void buildClock()
+{
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    char mon[4] = {};
+    int d = 1, y = 2026, h = 12, mi = 0, s = 0;
+    sscanf(__DATE__, "%3s %d %d", mon, &d, &y);
+    sscanf(__TIME__, "%d:%d:%d", &h, &mi, &s);
+    const char *p = strstr(months, mon);
+    const int m = p ? (int)(p - months) / 3 + 1 : 1;
+    const int c[7] = {y, m, d, weekday(y, m, d), h, mi, s};
+    memcpy(mvsClock, c, sizeof(c));
+}
+
+// NEOGEO.CFG: "region=europe|usa|japan", "mode=console|arcade",
+// "clock=YYYYMMDDhhmmss"
+static void readConfig()
+{
+    buildClock();
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    char buf[160] = {};
+    UINT br = 0;
+    if (fil && f_open(fil, CFG_FILE, FA_READ) == FR_OK)
+    {
+        f_read(fil, buf, sizeof(buf) - 1, &br);
+        f_close(fil);
+    }
+    Frens::f_free(fil);
+    buf[br] = 0;
+    for (char *line = strtok(buf, "\r\n"); line; line = strtok(nullptr, "\r\n"))
+    {
+        if (!strncmp(line, "mode=", 5))
+            arcadeMode = strcasecmp(line + 5, "arcade") == 0;
+        else if (!strncmp(line, "region=", 7))
+        {
+            for (int c = 0; c < 3; c++)
+                if (strcasecmp(line + 7, regionWords[c]) == 0)
+                    uniRegion = c;
+        }
+        else if (!strncmp(line, "clock=", 6))
+        {
+            int y, m, d, h, mi, s;
+            if (sscanf(line + 6, "%4d%2d%2d%2d%2d%2d", &y, &m, &d, &h, &mi, &s) == 6 && y >= 2000 && y < 2100 &&
+                m >= 1 && m <= 12 && d >= 1 && d <= 31 && h < 24 && mi < 60 && s < 60)
+            {
+                const int c[7] = {y, m, d, weekday(y, m, d), h, mi, s};
+                memcpy(mvsClock, c, sizeof(c));
+            }
+        }
+    }
+    printf("UniBIOS: %s mode, region %s%s\n", arcadeMode ? "arcade" : "console", regionWords[uniRegion],
+           br ? "" : " (no " CFG_FILE ")");
+}
+
+static void writeConfig()
+{
+    if (!sdOk)
+        return;
+    f_mkdir(GAMESAVEDIR);
+    f_mkdir(SAVEDIR);
+    char buf[160];
+    const int n = snprintf(buf, sizeof(buf), "region=%s\nmode=%s\nclock=%04d%02d%02d%02d%02d%02d\n",
+                           regionWords[uniRegion], arcadeMode ? "arcade" : "console", mvsClock[0], mvsClock[1],
+                           mvsClock[2], mvsClock[4], mvsClock[5], mvsClock[6]);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    UINT bw = 0;
+    if (fil && f_open(fil, CFG_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK)
+    {
+        f_write(fil, buf, (UINT)n, &bw);
+        f_close(fil);
+    }
+    Frens::f_free(fil);
+}
+
+// The UniBIOS's settings where it keeps them: on a memory card it formatted
+// ("V2" at its start), byte 2 0x02 | 0x80 in arcade mode, byte 3 the region
+// as a digit; in the MVS's backup RAM it set up (the same "V2", in the
+// file's byte order "2V"), byte 2 the region, byte 3 0x80 in arcade mode.
+static int uniSetRegion = -1;    // what the game was started with: -1 none
+static bool uniSetArcade = false;
+static bool uniPending = false;  // the MVS's backup RAM not set up by the UniBIOS yet
+static int uniWait = 0;          // frames since it was
+static bool uniPowerCycle = false; // the machine to be turned off and on (processPerFrame())
+
+static bool uniCardRead(int *region, bool *arcade)
+{
+    if (!memcard || memcard[0] != 'V' || memcard[1] != '2' || memcard[3] < '0' || memcard[3] > '2')
+        return false;
+    *region = memcard[3] - '0';
+    *arcade = (memcard[2] & 0x80) != 0;
+    return true;
+}
+
+static bool uniBackupRead(int *region, bool *arcade)
+{
+    const uint8_t *b = (const uint8_t *)backupRam;
+    if (!b || b[0] != '2' || b[1] != 'V' || b[2] > 2 || (b[3] & 0x7f))
+        return false;
+    *region = b[2];
+    *arcade = (b[3] & 0x80) != 0;
+    return true;
+}
+
+// The rows' region and mode into the game just started (before its first
+// frame): its card on the AES, its backup RAM on the MVS - a new one (or one
+// another BIOS set up) after the UniBIOS has set it up, see uniTick()
+static void uniApply()
+{
+    uniSetRegion = -1;
+    uniPending = false;
+    uniPowerCycle = false;
+    if (mvsLoaded)
+    {
+        int r;
+        bool a;
+        if (!uniBackupRead(&r, &a))
+        {
+            uniPending = true;
+            uniWait = 0;
+            printf("  UniBIOS: the backup RAM is set up by it first\n");
+            return;
+        }
+        uint8_t *b = (uint8_t *)backupRam;
+        b[2] = (uint8_t)uniRegion;
+        b[3] = 0x80;
+    }
+    else
+    {
+        int r;
+        bool a;
+        if (!uniCardRead(&r, &a))
+        {
+            printf("  UniBIOS: the memory card is not formatted; its region and mode are its own\n");
+            return;
+        }
+        memcard[2] = (uint8_t)((memcard[2] & 0x7f) | (arcadeMode ? 0x80 : 0));
+        memcard[3] = (uint8_t)('0' + uniRegion);
+    }
+    uniSetRegion = uniRegion;
+    uniSetArcade = mvsLoaded || arcadeMode;
+}
+
+// A frame of the game's on the MVS: a backup RAM the UniBIOS has just set up
+// (as for Europe in arcade mode) gets the rows' region, and the machine is
+// turned off and on, as the UniBIOS reads it at power on only
+static void uniTick()
+{
+    if (!uniPending)
+        return;
+    int r;
+    bool a;
+    if (!uniBackupRead(&r, &a) || ++uniWait < 30)
+        return;
+    uniPending = false;
+    uniSetRegion = uniRegion;
+    uniSetArcade = true;
+    if (r == uniRegion && a)
+        return;
+    uint8_t *b = (uint8_t *)backupRam;
+    b[2] = (uint8_t)uniRegion;
+    b[3] = 0x80;
+    uniPowerCycle = true;
+    printf("UniBIOS: the backup RAM set up; region %s, the machine turned off and on\n", regionWords[uniRegion]);
+}
+
+// Whether the region or mode differs from what the game was started with:
+// changed in the UniBIOS's own menu
+static bool uniNow(int *region, bool *arcade)
+{
+    if (uniSetRegion < 0 || uniPending)
+        return false;
+    if (!(mvsLoaded ? uniBackupRead(region, arcade) : uniCardRead(region, arcade)))
+        return false;
+    return *region != uniSetRegion || *arcade != uniSetArcade;
+}
+
+static bool uniChanged()
+{
+    int r;
+    bool a;
+    return uniNow(&r, &a);
+}
+
+// ... which then become the rows' (when the card or the backup RAM is saved;
+// NEOGEO.CFG written when `write`, else by the caller)
+static bool uniFollow(bool write)
+{
+    int r;
+    bool a;
+    if (!uniNow(&r, &a))
+        return false;
+    uniSetRegion = uniRegion = r;
+    uniSetArcade = arcadeMode = a;
+    if (write)
+        writeConfig();
+    printf("UniBIOS: changed in its menu: %s mode, region %s (from the next start)\n", a ? "arcade" : "console",
+           regionWords[r]);
+    return true;
+}
+
+// The rows: region, mode, and with the MVS running its test button. A
+// change takes effect when the menu is left (systemChanged).
+static const char *const modeNames[] = {"Console", "Arcade"};
+static const char *const testNames[] = {"No", "Open"};
+static int regionGet()
+{
+    for (int i = 0; i < 3; i++)
+        if (regionCodes[i] == uniRegion)
+            return i;
+    return 0;
+}
+static void regionSet(int choice)
+{
+    if (regionCodes[choice] != uniRegion)
+    {
+        uniRegion = regionCodes[choice];
+        systemChanged = cfgChanged = true;
+    }
+}
+static int modeGet()
+{
+    return arcadeMode ? 1 : 0;
+}
+static void modeSet(int choice)
+{
+    if ((choice == 1) != arcadeMode)
+    {
+        arcadeMode = choice == 1;
+        systemChanged = cfgChanged = true;
+    }
+}
+static int testGet()
+{
+    return 0;
+}
+static void testSet(int choice)
+{
+    if (choice == 1)
+        testRequested = true;
+}
+static const MenuEmulatorOption systemRows[] = {
+    {"Region", "The UniBIOS's region. Restarts game", 3, regionNames, 0, regionGet, regionSet},
+    {"Mode", "Console (AES) or arcade. Restarts game", 2, modeNames, 0, modeGet, modeSet},
+    {"Test menu", "The MVS BIOS's menu (its test button)", 2, testNames, 0, testGet, testSet},
+};
+
+static void freeMvs()
+{
+    psramFree(mvsSfix);
+    psramFree(mvsSm1);
+    psramFree(backupRam);
+    mvsSfix = mvsSm1 = nullptr;
+    backupRam = nullptr;
+    mvsLoaded = false;
+}
+
+// The MVS's sfix.sfix and sm1.sm1 from neogeo.zip
+static bool loadMvs()
+{
+    if (!mvsSfix)
+        mvsSfix = (uint8_t *)psramAlloc(MVS_SFIX_SIZE);
+    if (!mvsSm1)
+        mvsSm1 = (uint8_t *)psramAlloc(MVS_SM1_KEEP);
+    if (!backupRam)
+        backupRam = (uint16_t *)psramAlloc(NG_BACKUP_WORDS * sizeof(uint16_t));
+    if (!mvsSfix || !mvsSm1 || !backupRam)
+        return false;
+    FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
+    const char *zip = BIOSDIR "/" MVS_ZIP;
+    bool ok = f && f_open(f, zip, FA_READ) == FR_OK;
+    if (f && !ok)
+    {
+        zip = ROMROOT "/" MVS_ZIP;
+        ok = f_open(f, zip, FA_READ) == FR_OK;
+    }
+    if (ok)
+    {
+        const bool sfix = zipRead(f, "sfix.sfix", mvsSfix, MVS_SFIX_SIZE, MVS_SFIX_SIZE);
+        const bool sm1 = zipRead(f, "sm1.sm1", mvsSm1, MVS_SM1_KEEP, MVS_SM1_SIZE);
+        f_close(f);
+        ok = sfix && sm1;
+        printf("MVS: %s: sfix.sfix %s, sm1.sm1 %s\n", zip, sfix ? "read" : "MISSING", sm1 ? "read" : "MISSING");
+        if (sfix)
+            ng_s_pack(mvsSfix, MVS_SFIX_SIZE);
+    }
+    else
+        printf("MVS: no " MVS_ZIP " in " BIOSDIR " or " ROMROOT "\n");
+    Frens::f_free(f);
+    return ok;
+}
+
+// The UniBIOS, with the MVS's files in arcade mode (and the rows that go
+// with it)
+static bool loadBios()
+{
+    backupSave(); // (a game's backup RAM before it is freed)
+    backupGame = -1;
+    const bool ok = loadUniBios();
+    if (ok && arcadeMode)
+    {
+        mvsLoaded = loadMvs();
+        if (!mvsLoaded)
+            freeMvs();
+    }
+    else
+        freeMvs();
+    printf("System: %s, UniBIOS in %s mode, region %s%s\n", mvsLoaded ? "MVS" : "AES",
+           arcadeMode ? "arcade" : "console", regionWords[uniRegion],
+           arcadeMode && !mvsLoaded ? " (no sfix.sfix and sm1.sm1 for the MVS)" : "");
+    menuSetEmulatorOptions(systemRows, mvsLoaded ? 3 : 2);
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -2073,6 +2582,9 @@ static void startGame(int g)
 
     ng_rom_t rom = {};
     rom.bios = (const uint16_t *)bios;
+    rom.mvs = mvsLoaded;
+    rom.sfix = mvsSfix;
+    rom.sm1 = mvsSm1;
     rom.p = (const uint16_t *)data[R_P];
     rom.p_size = games[g].size[R_P];
     rom.m1 = data[R_M1];
@@ -2139,6 +2651,11 @@ static void startGame(int g)
         else if (pl.vcache)
             printf("  samples: they cannot be read while it plays; the rest plays as silence\n");
     }
+    // the MVS's: its backup RAM (the game's, read below), the DIP switches
+    // all off, the calendar from where it was
+    ng_set_backup_ram(mvsLoaded ? backupRam : nullptr);
+    ng_set_dips(0);
+    ng_rtc_set_time(mvsClock[0], mvsClock[1], mvsClock[2], mvsClock[3], mvsClock[4], mvsClock[5], mvsClock[6]);
     if (!ng_start(&rom))
     {
         freePsramRegions();
@@ -2161,6 +2678,9 @@ static void startGame(int g)
     running = g;
     writeLastGame(g); // FatFs's writes before the card is the reader's
     memcardLoad(g);
+    backupLoad(g);
+    uniApply();
+    testHold = 0;
     sdstream_run(cardOn);
     printf("Started %s (%s) in %lu ms; SRAM heap free %lu KB\n", gameTitle(g), gameSet(g),
            (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)(sramHeapFree() / 1024));
@@ -4463,7 +4983,10 @@ static void processPerFrame()
         showSettings = false;
         waitSound(); // core1 idle: Reset Game resets the machine from here
         if (state == State::Game)
+        {
             memcardSave(); // Quit, USB drive mode or the power off after the menu: saved
+            backupSave();
+        }
         g_settings_visibility = (state == State::Game && ngames > 1) ? g_settings_visibility_tm_quit
                                                                       : g_settings_visibility_tm;
         int rval = showSettingsMenu(true);
@@ -4474,6 +4997,42 @@ static void processPerFrame()
         Frens::applyScreenMode(settings.screenMode);
         EXT_AUDIO_SETVOLUME(settings.fruitjamVolumeLevel);
 
+        if (cfgChanged)
+        {
+            cfgChanged = false;
+            writeConfig();
+        }
+        // The system or the MVS's BIOS changed: the BIOS loaded again and the
+        // game started afresh on it (its data released first, as on Quit), or
+        // the list shown again (without games the reboot below loads it)
+        if (systemChanged && state != State::NoGames)
+        {
+            systemChanged = false;
+            testRequested = false;
+            const int g = (state == State::Game && rval != 3) ? running : -1;
+            if (state == State::Game)
+            {
+                holdCore1(true);
+                freePsramRegions();
+                holdCore1(false);
+            }
+            picturesClose();
+            biosOk = loadBios();
+            if (g >= 0 && biosOk)
+                startGame(g);
+            else
+                enterGames();
+            padsWaitRelease = true;
+            lastFrameUs = Frens::time_us();
+            return;
+        }
+        systemChanged = false;
+        if (testRequested)
+        {
+            testRequested = false;
+            if (state == State::Game && mvsLoaded)
+                testHold = 30; // half a second: the BIOS opens its menu
+        }
         // Without a game there is nothing to return to. Reboot, so a game
         // just copied onto the card in USB drive mode is picked up.
         if (state == State::NoGames)
@@ -4526,6 +5085,19 @@ static void processPerFrame()
         if (cardOn && !sdstream_active())
             sdstream_run(1); // after the menu
         fpsOverlayUpdate();
+        if (mvsLoaded)
+        {
+            // the MVS: Select inserts a coin; the Test menu row's test button
+            if (in & NG_IN_SELECT1)
+                in = (in & ~NG_IN_SELECT1) | NG_IN_COIN1;
+            if (in & NG_IN_SELECT2)
+                in = (in & ~NG_IN_SELECT2) | NG_IN_COIN2;
+            if (testHold > 0)
+            {
+                testHold--;
+                in |= NG_IN_TEST;
+            }
+        }
         ng_run_frame(in);
 #if NG_FRAME_STATS
         const uint32_t tRun = time_us_32();
@@ -4535,6 +5107,18 @@ static void processPerFrame()
         if (cpagerOn)
             cpagerService(); // the pages read handed over, the next ones (read ahead) given to the reader
         memcardTick();
+        backupTick();
+        uniTick();
+        if (uniPowerCycle)
+        {
+            // core1 neither making sound nor drawing while the machine's
+            // memory is cleared (as for a game's start)
+            uniPowerCycle = false;
+            waitSound();
+            holdCore1(true);
+            ng_power_cycle();
+            holdCore1(false);
+        }
 #if NG_FRAME_STATS
         lastEndRel = tRun - frameStartUs;
         lastSoundUs = time_us_32() - tRun;
@@ -4657,6 +5241,7 @@ int main()
            (unsigned long)(sramHeapFree() / 1024));
     if (sdOk && Frens::isPsramEnabled())
     {
+        readConfig();
         biosOk = loadBios();
         scanGames();
     }

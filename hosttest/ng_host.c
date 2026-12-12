@@ -511,13 +511,13 @@ static void game_name(const char *arg, char *out, size_t n)
 static void usage(void)
 {
     fprintf(stderr, "usage: ng_host <set-dir> <frames> [--out DIR] [--dump N] [--wav FILE] [--hash FILE]\n"
-                    "       [--start F] [--keys F:MASK] [--hold MASK F G] [--play F] [--reset F] [--stats]\n"
+                    "       [--start F] [--keys F:MASK] [--hold MASK F G] [--play F] [--reset F] [--power-cycle F] [--stats]\n"
                     "       [--trace FILE] [--profile FILE] [--pcs F] [--no-sound] [--dumpram F] [--video FILE] [--bios FILE]\n"
                     "       [--synth fm|ymfm] [--rate R] [--mask M] [--paced] [--async-draw] [--fetch] [--board-audio]\n"
                     "       [--vstream CACHE_KB,KB_A_FRAME] [--make-ngo FILE] [--right] [--continue N] [--poke A=V]\n"
                     "       [--ramlog FILE N] [--ymlog F G] [--state-hash FILE] [--tick N] [--c-split N] [--z80-hot N]\n"
                     "       [--va-limit N] [--draw-every N] [--live] [--scale N] [--memcard FILE]\n"
-                    "       [--mvs NAME] [--neogeo-zip FILE] [--backup FILE] [--dips HEX] [--rtc T]\n"
+                    "       [--mvs NAME] [--neogeo-zip FILE] [--backup FILE] [--backup-poke F:OFS=V] [--dips HEX] [--rtc T]\n"
                     "       [--cpager CACHE_KB,PAGE_KB[,STATIC_KB]] [--card spi|sdio12|sdio20] [--slack MS]\n"
                     "       [--popins FILE]\n"
                     "<set-dir> may also be a game's optimized copy, <set>.NGO\n"
@@ -750,7 +750,10 @@ int main(int argc, char **argv)
     const char *ramlog_path = NULL;
     uint32_t poke_a[8];
     uint8_t poke_v[8];
-    int dump_every = 0, start_at = -1, play_from = -1, reset_at = -1, stats = 0, pcs_from = -1, sound = 1;
+    int nbpokes = 0, bpoke_f[8];
+    uint32_t bpoke_o[8];
+    uint8_t bpoke_v[8];
+    int dump_every = 0, start_at = -1, play_from = -1, reset_at = -1, power_at = -1, stats = 0, pcs_from = -1, sound = 1;
     int nkeys = 0, key_frame[64];
     uint32_t key_mask[64];
     int nholds = 0, hold_from[MAX_HOLDS], hold_to[MAX_HOLDS];
@@ -788,6 +791,8 @@ int main(int argc, char **argv)
             play_from = atoi(argv[++i]);
         else if (!strcmp(a, "--reset") && more)
             reset_at = atoi(argv[++i]);
+        else if (!strcmp(a, "--power-cycle") && more)
+            power_at = atoi(argv[++i]); /* off and on again at frame F (ng_power_cycle()) */
         else if (!strcmp(a, "--ramlog") && i + 2 < argc)
         {
             ramlog_path = argv[++i];
@@ -799,6 +804,17 @@ int main(int argc, char **argv)
             poke_a[npokes] = (uint32_t)strtoul(argv[++i], &e, 0);
             poke_v[npokes] = (uint8_t)strtoul(*e == '=' ? e + 1 : "0", NULL, 0);
             npokes++;
+        }
+        else if (!strcmp(a, "--backup-poke") && more && nbpokes < 8)
+        {
+            /* F:OFS=V: byte OFS of the backup RAM (as its file holds it) set
+             * to V before frame F, as the board sets the UniBIOS's settings */
+            unsigned f, o, v;
+            if (sscanf(argv[++i], "%u:%i=%i", &f, &o, &v) != 3 || o >= NG_BACKUP_WORDS * 2u)
+                usage();
+            bpoke_f[nbpokes] = (int)f;
+            bpoke_o[nbpokes] = o;
+            bpoke_v[nbpokes++] = (uint8_t)v;
         }
         else if (!strcmp(a, "--make-ngo") && more)
             make_ngo = argv[++i];
@@ -1159,6 +1175,7 @@ int main(int argc, char **argv)
     /* the MVS's backup RAM, DIP switches and calendar */
     static uint16_t backup[NG_BACKUP_WORDS];
     int backup_frames = 0, backup_first = -1, backup_last = -1, backup_new = 0;
+    int backup_game_frames = 0, backup_game_first = -1, backup_game_last = -1;
     uint32_t watchdog_seen = 0;
     if (rom.mvs)
     {
@@ -1365,8 +1382,13 @@ int main(int argc, char **argv)
             if (continue_every > 0 && p % continue_every >= continue_every - 6)
                 in |= NG_IN_START1;
         }
+        for (int k = 0; k < nbpokes; k++)
+            if (f == bpoke_f[k] && rom.mvs)
+                ((uint8_t *)backup)[bpoke_o[k]] = bpoke_v[k];
         if (f == reset_at)
             ng_reset();
+        if (f == power_at)
+            ng_power_cycle();
         if (draw_every > 1)
             ng_set_draw(f % draw_every == 0);
         if (play_from >= 0 && f >= play_from)
@@ -1393,12 +1415,20 @@ int main(int argc, char **argv)
             watchdog_seen = ng_stats()->watchdog_resets;
             printf("frame %d: the watchdog reset the machine\n", f);
         }
-        if (rom.mvs && ng_backup_written())
+        const int bw = rom.mvs ? ng_backup_written() : 0;
+        if (bw)
         {
             backup_frames++;
             if (backup_first < 0)
                 backup_first = f;
             backup_last = f;
+        }
+        if (bw & NG_BACKUP_GAME)
+        {
+            backup_game_frames++;
+            if (backup_game_first < 0)
+                backup_game_first = f;
+            backup_game_last = f;
         }
         if (ng_cpager_active)
         {
@@ -1803,6 +1833,9 @@ int main(int argc, char **argv)
         printf("backup RAM: written in %d frames", backup_frames);
         if (backup_frames)
             printf(" (%d-%d)", backup_first, backup_last);
+        printf(", past the BIOS's 256 bytes in %d", backup_game_frames);
+        if (backup_game_frames)
+            printf(" (%d-%d)", backup_game_first, backup_game_last);
         if (backup_path && (backup_frames || backup_new))
         {
             FILE *bf = fopen(backup_path, "wb");

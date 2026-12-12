@@ -1,6 +1,6 @@
 # pico-neogeo
 
-**pico-neogeo** is an emulator of the SNK Neo-Geo in AES (home console) mode for RP2350 boards with PSRAM, with video and audio over HDMI. It is in development; there is no release yet.
+**pico-neogeo** is an emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with PSRAM, with video and audio over HDMI. It is in development; there is no release yet.
 
 It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switching, the YM2610 sound chip (FM, SSG, ADPCM-A and ADPCM-B), and the LSPC video chip with its sprites, shrinking, sprite chains, the 96-sprites-per-line limit and the fix layer. The emulation is based on the neogeo driver of [MAME](https://www.mamedev.org/), the 68000 core [Musashi](https://github.com/kstenerud/Musashi), and MAME's Z80 and YM2610 emulations.
 
@@ -10,7 +10,7 @@ It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switchin
 - Tested games: Andro Dunos, Art of Fighting and Metal Slug, at 60 frames per second at 384 MHz. Metal Slug 2 drops frames in busy scenes at 384 MHz and runs at nearly 60 frames per second at 504 MHz.
 - A game runs when its program and graphics fit in the flash memory left by the firmware and in the 8 MB of PSRAM. The first start of a game copies its graphics into flash, which takes up to about a minute and a half; the board then restarts. ADPCM sample data that does not fit is read from the SD card while the game plays.
 - Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has been tested on the board with Metal Slug, Metal Slug 2 and The King of Fighters '98.
-- Not yet implemented: MVS mode, the run-time protections of some later games, and start from pico-bootLoader.
+- Not yet implemented: the run-time protections of some later games, and start from pico-bootLoader.
 
 ## Overclock
 
@@ -22,7 +22,9 @@ At 504 MHz the core voltage is set to 1.70 V, far above the RP2350's rating. Thi
 
 No ROM or BIOS data is included in this repository or its releases.
 
-- BIOS: `uni-bios.rom`, or the archive `uni-bios-40.zip` that contains it, in `/roms/neogeo/` on the SD card.
+- BIOS files go in `/bios/` on the SD card, the folder the other emulators of this family use for theirs. They are also accepted in `/roms/neogeo/`, which is searched when `/bios/` does not have them.
+  - `uni-bios.rom`, or the archive that contains it, such as `uni-bios-40.zip` (in `/bios/` its name must contain "uni" and "bios").
+  - For arcade mode on the MVS hardware only (see below): MAME's `neogeo.zip`. Of its files only `sfix.sfix` and `sm1.sm1` are used.
 - Games, in either of two formats in `/roms/neogeo/`:
   - Darksoft format: one folder per game, named after the MAME set (for example `/roms/neogeo/mslug/`), holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0`, optionally `vromb0`, and `fpga`. Darksoft's shortened folder names (such as `brningfh` for `burningfh`) are recognised.
   - NeoSD format: one `.neo` file per game, with the MAME set name in parentheses at the end of the file name, as NeoSD names them (for example `/roms/neogeo/Metal Slug (mslug).neo`). Neo Geo CD `.neo` files are not supported.
@@ -32,6 +34,22 @@ No ROM or BIOS data is included in this repository or its releases.
 ## Memory card
 
 Each game has its own AES memory card, `/SAVES/NEOGEO/<set>.MC` on the SD card (2 KB, the format MAME uses). A game without one gets a new card, already formatted as SNK's cards were when sold, so it can save at once; the file is created the first time the game writes to the card. The card is saved about a second after the game last wrote to it, and again when the settings menu is opened. Holding A+B+C+D while the board starts a game opens the UniBIOS memory card manager, which can format the card, list or delete its saves, and set a user name.
+
+## Region and mode
+
+The games run with the UniBIOS. The Region entry of the settings menu sets its region (Europe, the default, USA or Japan), and the Mode entry its mode: Console, as on the AES home console (the default), or Arcade. Both apply to all games and are kept in `/SAVES/NEOGEO/NEOGEO.CFG`. Changing either while a game runs starts the game again. They can also be changed in the UniBIOS menu (A+B+C at its splash screen); the settings menu then takes over the new values, which apply to every game from its next start.
+
+The UniBIOS keeps region and mode on the memory card, and on the MVS in the backup RAM. The board writes them there when a game starts. A memory card that is not formatted keeps the UniBIOS defaults (Europe, Console).
+
+In arcade mode the board emulates the MVS arcade hardware when `neogeo.zip` with `sfix.sfix` and `sm1.sm1` is present (see Game data); otherwise the game runs on the AES with the UniBIOS in arcade mode, without the backup RAM and the calendar described below. In both cases Select inserts a coin: player 1's controller for coin slot 1, player 2's for slot 2.
+
+On the MVS hardware:
+
+- The Test menu entry of the settings menu presses the system's test button, which opens the BIOS menu: hardware tests, the hard and soft DIP settings (such as free play), bookkeeping and the calendar. The DIP switches on the system board itself are all off.
+- Each game has its own backup RAM, `/SAVES/NEOGEO/<set>.SRM` (64 KB, the format of MAME's saveram file). It holds the high scores, the soft DIP settings and the bookkeeping. It is saved about a second after the game changes it, and again when the settings menu is opened. The counters that the BIOS updates every frame are saved only along with other changes.
+- A new backup RAM is set up by the UniBIOS the first time the game starts. For a region other than Europe, the board then sets the region and restarts the game once.
+- The board has no clock of its own. The calendar continues from the time stored in `NEOGEO.CFG` when the backup RAM was last saved, and runs only while a game runs; the first time, it starts from the date the firmware was built. It can be set in the BIOS menu.
+- With a new backup RAM, some games, such as The King of Fighters '98, Blazing Star and Metal Slug 2, restart once during their first start. They do the same on the arcade hardware.
 
 ## Game list
 
