@@ -1278,11 +1278,25 @@ static void NG_HOT(draw_fix)(int line, uint16_t *dst, const uint16_t *pens)
 /* --- The lines ------------------------------------------------------------------------------ */
 
 
+#if NG_ROW_BUFFER
+/* NG_ROW_BUFFER (the board's SPI LCD): the display reads the framebuffer at
+ * any moment, a column at a time, and would show a row half drawn (its
+ * background before the sprites and the fix layer are on it) as short
+ * flashing stripes. A row is drawn here, in a buffer of the core drawing
+ * it (two may draw at once), and copied into the framebuffer whole. */
+static uint32_t NG_RAM_DATA row_buf[2][NG_W / 2];
+#endif
+
 static void NG_HOT(draw_line)(int line, uint32_t n)
 {
     if (!ng.fb)
         return; /* no picture (ng_set_framebuffer()) */
+#if NG_ROW_BUFFER
+    uint16_t *const out = &ng.fb[(line - NG_PIC_TOP) * ng.fb_stride];
+    uint16_t *dst = (uint16_t *)(void *)row_buf[ng_core_num() & 1];
+#else
     uint16_t *dst = &ng.fb[(line - NG_PIC_TOP) * ng.fb_stride];
+#endif
     const uint16_t *pens = ng.pens;
     const uint16_t bg = pens[0xfff];
     {
@@ -1299,6 +1313,16 @@ static void NG_HOT(draw_line)(int line, uint32_t n)
     NG_PROF_BEGIN();
     draw_fix(line, dst, pens);
     NG_PROF_END(NG_PROF_FIX);
+#if NG_ROW_BUFFER
+    {
+        /* a word at a time (volatile: GCC would call memcpy, in flash,
+         * which core 1 must not while core 0 writes flash) */
+        volatile uint32_t *o = (volatile uint32_t *)(void *)out;
+        const uint32_t *r = (const uint32_t *)(const void *)dst;
+        for (int i = 0; i < NG_W / 2; i++)
+            o[i] = r[i];
+    }
+#endif
 }
 
 /* The line starts that draw (or set up) a row: k = K_FIRST (line 16's,

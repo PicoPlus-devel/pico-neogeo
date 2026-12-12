@@ -22,12 +22,14 @@
 #define NG_INLINE_HOT __attribute__((section(".time_critical.ng_inline")))
 #include "hardware/sync.h"
 #define ng_memory_barrier() __dmb()
+#define ng_core_num() ((int)get_core_num())
 #else
 #define NG_HOT(f) f
 #define NG_RAM_DATA
 #define NG_RAM_CONST
 #define NG_INLINE_HOT
 #define ng_memory_barrier() ((void)0)
+#define ng_core_num() 0
 #endif
 
 /* The Z80 core (z80.c, 93 KB of code) runs from flash unless the build asks

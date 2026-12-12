@@ -26,6 +26,19 @@ if(NOT USE_HSTX)
     set(USE_HSTX 1 CACHE STRING "Use HSTX for display output when possible")
 endif()
 
+# The flash size: the games' data goes into flash up to the chip's end, which
+# the firmware reads off the chip (JEDEC id). hardware_flash's erase and
+# program hard-assert `flash_offs + count <= PICO_FLASH_SIZE_BYTES` (in release
+# builds too), and pico2.h says 4 MB for the 16 MB Pimoroni Pico Plus 2
+# (HW_CONFIG 2): the first copy of a game past 4 MB stopped the board. So the
+# build claims the RP2350's full 16 MB, as pico_snesPlus does; on a smaller
+# chip the copy stays within it. Bootloader builds get their value from
+# pico_shared/BootPartition.cmake.
+if(NOT BUILD_FOR_BOOTLOADER)
+    set(PICO_FLASH_SIZE_BYTES 0x1000000)
+    add_definitions(-DPICO_FLASH_SIZE_BYTES=0x1000000)
+endif()
+
 include("pico_shared/BoardConfigs.cmake")
 
 if(NOT PICO_BOARD)
@@ -144,6 +157,11 @@ set_source_files_properties(${NG_CORE_SRC} ${NG_M68K_SRC} PROPERTIES
 # SRAM, its memory accesses as calls (small enough for SRAM), the rest of
 # the cases in flash (neogeo/z80.c, z80_cold()).
 target_compile_definitions(${projectname} PRIVATE NG_Z80_SPLIT=1)
+# The SPI LCD (HW_CONFIG 19) reads the framebuffer at any moment: rows are
+# drawn into a buffer and copied whole (ng_video.c)
+if(FRENS_LCD)
+    target_compile_definitions(${projectname} PRIVATE NG_ROW_BUFFER=1)
+endif()
 
 # EXTRA_CMAKE_ARGS=-DNG_FRAME_STATS=1 ./bld.sh ... prints over the serial
 # console, every five seconds, the time spent per part of a frame, the frame
