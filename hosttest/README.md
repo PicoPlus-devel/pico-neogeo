@@ -85,7 +85,7 @@ The program ends with a summary of the run, including the time per frame on the 
 | F12 | Save the picture on screen as `DIR/frame_NNNNN.ppm` (`--out DIR`) |
 | Esc | Quit |
 
-Game controllers work as on the board: the d-pad or the left stick is the joystick; the bottom, right, left and top face buttons are A, B, C and D; Start is Start and Back (or Select) is Select. The first controller connected is player 1, together with the keyboard; the second is player 2. Under WSL, a USB controller must first be attached to WSL with `usbipd`; the keyboard needs nothing.
+Game controllers work as on the board: the d-pad or the left stick is the joystick; the left, bottom, top and right face buttons are A, B, C and D; Start is Start and Back (or Select) is Select. The first controller connected is player 1, together with the keyboard; the second is player 2. Under WSL, a USB controller must first be attached to WSL with `usbipd`; the keyboard needs nothing.
 
 The window is three times the picture's size; `--scale N` changes that, and the window can also be resized. The sound paces the game: if no sound output is available, or with `--no-sound`, a timer does.
 

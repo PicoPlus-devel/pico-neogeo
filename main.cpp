@@ -5711,11 +5711,14 @@ static uint32_t nespadGameBits(uint16_t n, uint8_t type)
 
 // The two players' controllers, as io::GamePadState buttons. Player 1: the
 // first USB pad, the first GPIO pad and the Wii pad; player 2: the second
-// USB pad and the second GPIO pad.
-static void readPads(uint16_t wii, uint32_t *p1, uint32_t *p2)
+// USB pad and the second GPIO pad. A GPIO pad that is a NES controller (two
+// buttons) also in nes1/nes2, whose buttons the game gets differently
+// (ngPlayer()).
+static void readPads(uint16_t wii, uint32_t *p1, uint32_t *p2, uint32_t *nes1, uint32_t *nes2)
 {
     typedef io::GamePadState::Button B;
     uint32_t a = 0, b = 0;
+    *nes1 = *nes2 = 0;
     auto &gp = io::getCurrentGamePadState(0);
     if (gp.connected)
         a |= gp.buttons;
@@ -5723,10 +5726,16 @@ static void readPads(uint16_t wii, uint32_t *p1, uint32_t *p2)
     if (gp2.connected)
         b |= gp2.buttons;
 #if NES_PIN_CLK != -1
-    a |= nespadGameBits(nespad_states_ext[0], nespad_padtype[0]);
+    const uint32_t g1 = nespadGameBits(nespad_states_ext[0], nespad_padtype[0]);
+    a |= g1;
+    if (nespad_padtype[0] != NESPAD_TYPE_SNES)
+        *nes1 = g1;
 #endif
 #if NES_PIN_CLK_1 != -1
-    b |= nespadGameBits(nespad_states_ext[1], nespad_padtype[1]);
+    const uint32_t g2 = nespadGameBits(nespad_states_ext[1], nespad_padtype[1]);
+    b |= g2;
+    if (nespad_padtype[1] != NESPAD_TYPE_SNES)
+        *nes2 = g2;
 #endif
     if (wii & (1u << 0)) a |= B::A;
     if (wii & (1u << 1)) a |= B::B;
@@ -5744,9 +5753,12 @@ static void readPads(uint16_t wii, uint32_t *p1, uint32_t *p2)
     *p2 = b;
 }
 
-// A controller's buttons as the Neo-Geo's: A, B, C and D in a row, on a
-// pad's bottom, right, left and top face buttons (B, A, Y, X).
-static uint32_t ngPlayer(uint32_t b)
+// A controller's buttons as the Neo-Geo's. Four face buttons in the Neo
+// Geo controller's layout: A on the left one (Y), B on the bottom one (B), C
+// on the top one (X) and D on the right one (A). A NES controller's two (nes, the
+// buttons that are its): B and A, left and right, are A and B, the ones
+// the games use most.
+static uint32_t ngPlayer(uint32_t b, uint32_t nes)
 {
     typedef io::GamePadState::Button B;
     uint32_t p = 0;
@@ -5754,10 +5766,13 @@ static uint32_t ngPlayer(uint32_t b)
     if (b & B::DOWN) p |= NG_IN_DOWN;
     if (b & B::LEFT) p |= NG_IN_LEFT;
     if (b & B::RIGHT) p |= NG_IN_RIGHT;
-    if (b & B::B) p |= NG_IN_A;
-    if (b & B::A) p |= NG_IN_B;
-    if (b & B::Y) p |= NG_IN_C;
-    if (b & B::X) p |= NG_IN_D;
+    const uint32_t four = b & ~(nes & (uint32_t)(B::A | B::B));
+    if (four & B::Y) p |= NG_IN_A;
+    if (four & B::B) p |= NG_IN_B;
+    if (four & B::X) p |= NG_IN_C;
+    if (four & B::A) p |= NG_IN_D;
+    if (nes & B::B) p |= NG_IN_A;
+    if (nes & B::A) p |= NG_IN_B;
     return p;
 }
 
@@ -5796,7 +5811,7 @@ static uint32_t autoplayKeys(uint32_t f)
 }
 #endif
 
-static uint32_t mapPads(uint32_t a, uint32_t b, int *settingsCombo, int *fpsToggle)
+static uint32_t mapPads(uint32_t a, uint32_t b, uint32_t nesA, uint32_t nesB, int *settingsCombo, int *fpsToggle)
 {
     typedef io::GamePadState::Button B;
     const uint32_t combo = B::SELECT | B::START;
@@ -5851,7 +5866,7 @@ static uint32_t mapPads(uint32_t a, uint32_t b, int *settingsCombo, int *fpsTogg
         in |= NG_IN_START1;
     if (b & B::START)
         in |= NG_IN_START2;
-    return in | ngPlayer(a) | NG_IN_P2(ngPlayer(b));
+    return in | ngPlayer(a, nesA) | NG_IN_P2(ngPlayer(b, nesB));
 }
 
 // ---------------------------------------------------------------------------
@@ -5942,10 +5957,10 @@ static void processPerFrame()
     wii = wiipad_read(); // boards without the Wii port do not link wiipad at all
 #endif
 
-    uint32_t a = 0, b = 0;
-    readPads(wii, &a, &b);
+    uint32_t a = 0, b = 0, nesA = 0, nesB = 0;
+    readPads(wii, &a, &b, &nesA, &nesB);
     int settingsCombo = 0, fpsToggle = 0;
-    uint32_t in = mapPads(a, b, &settingsCombo, &fpsToggle);
+    uint32_t in = mapPads(a, b, nesA, nesB, &settingsCombo, &fpsToggle);
 #if (NG_FRAME_STATS || NG_FPS_LOG) && NG_AUTOPLAY
     in |= autoplayKeys(frameCount);
 #endif

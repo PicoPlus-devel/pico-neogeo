@@ -71,7 +71,7 @@ int hsdl_init(int w, int h, int scale, uint32_t audio_rate, uint32_t frame_us, c
     frame_period_us = frame_us ? frame_us : 16667;
 
     /* the controllers' face buttons by position, not by their labels: the
-     * Neo-Geo's A, B, C and D on the bottom, right, left and top buttons, as
+     * Neo-Geo's A, B, C and D on the left, bottom, top and right buttons, as
      * on the board */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
@@ -134,7 +134,7 @@ int hsdl_init(int w, int h, int scale, uint32_t audio_rate, uint32_t frame_us, c
     printf("LIVE: video %s, audio %s, window %dx%d\n", SDL_GetCurrentVideoDriver(),
            adev ? SDL_GetCurrentAudioDriver() : "off", W * scale, H * scale);
     printf("LIVE: keyboard  arrows = joystick  Z X C V = A B C D  Enter or 1 = Start  Backspace or 5 = Select\n"
-           "LIVE: controller  d-pad or left stick, bottom/right/left/top button = A/B/C/D, Start, Back = Select\n"
+           "LIVE: controller  d-pad or left stick, left/bottom/top/right button = A/B/C/D, Start, Back = Select\n"
            "LIVE: keys  Space = pause  N = step  Tab = fast-forward (hold)  F3 = reset  F12 = save picture"
            "  Esc = quit\n");
     fflush(stdout);
@@ -218,8 +218,8 @@ static uint32_t controller_pad(SDL_GameController *c)
     } map[] = {
         {SDL_CONTROLLER_BUTTON_DPAD_UP, HSDL_UP},       {SDL_CONTROLLER_BUTTON_DPAD_DOWN, HSDL_DOWN},
         {SDL_CONTROLLER_BUTTON_DPAD_LEFT, HSDL_LEFT},   {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, HSDL_RIGHT},
-        {SDL_CONTROLLER_BUTTON_A, HSDL_A},              {SDL_CONTROLLER_BUTTON_B, HSDL_B},
-        {SDL_CONTROLLER_BUTTON_X, HSDL_C},              {SDL_CONTROLLER_BUTTON_Y, HSDL_D},
+        {SDL_CONTROLLER_BUTTON_X, HSDL_A},              {SDL_CONTROLLER_BUTTON_A, HSDL_B},
+        {SDL_CONTROLLER_BUTTON_Y, HSDL_C},              {SDL_CONTROLLER_BUTTON_B, HSDL_D},
         {SDL_CONTROLLER_BUTTON_START, HSDL_START},      {SDL_CONTROLLER_BUTTON_BACK, HSDL_SELECT},
     };
     if (!c)

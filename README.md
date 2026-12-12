@@ -19,6 +19,12 @@ The Overclock entry of the settings menu raises the clock from 384 MHz to 504 MH
 
 At 504 MHz the core voltage is set to 1.70 V, far above the RP2350's rating. This can shorten the life of the chip or damage it; use it at your own risk. At lower voltages the emulator crashed in busy scenes. The menu shows a warning before the setting is applied.
 
+## Controls
+
+- A controller with four face buttons (a USB controller, a SNES controller or the Wii Classic Controller) has the Neo Geo controller's layout: A is the left button, B the bottom one, C the top one and D the right one.
+- On a NES controller, B is the Neo Geo's A and A is its B.
+- Start is Start. Select is the console's select button; in arcade mode it inserts a coin. Select+Start opens the settings menu.
+
 ## Game data
 
 No ROM or BIOS data is included in this repository or its releases.
