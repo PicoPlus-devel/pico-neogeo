@@ -817,6 +817,39 @@ static bool biosFromZip(FIL *f, uint8_t *out)
     return zipRead(f, nullptr, out, BIOS_SIZE, BIOS_SIZE);
 }
 
+// A file of the MVS's system board (sfix.sfix, sm1.sm1): `size` bytes, of
+// which the first `keep` go to out, from the first place that has it - a
+// loose file in BIOSDIR, MAME's neogeo.zip there, a loose file in ROMROOT,
+// neogeo.zip there; `from` its path
+#define MVS_ZIP "neogeo.zip"
+static bool mvsFile(const char *name, uint8_t *out, uint32_t keep, uint32_t size, char *from, size_t fromLen)
+{
+    static const char *const dirs[] = {BIOSDIR, ROMROOT};
+    FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
+    bool ok = false;
+    for (int d = 0; f && d < 2 && !ok; d++)
+    {
+        snprintf(from, fromLen, "%s/%s", dirs[d], name);
+        if (f_open(f, from, FA_READ) == FR_OK)
+        {
+            ok = f_size(f) == size && readFileAt(f, 0, out, keep);
+            f_close(f);
+            if (ok)
+                break;
+        }
+        snprintf(from, fromLen, "%s/" MVS_ZIP, dirs[d]);
+        if (f_open(f, from, FA_READ) == FR_OK)
+        {
+            ok = zipRead(f, name, out, keep, size);
+            f_close(f);
+        }
+    }
+    Frens::f_free(f);
+    if (!ok)
+        snprintf(from, fromLen, "MISSING");
+    return ok;
+}
+
 // `word` in a name, in any case
 static bool hasWord(const char *name, const char *word)
 {
@@ -1223,9 +1256,9 @@ static void backupLoad(int g)
 // The system, with the UniBIOS: its region and mode (console or arcade) are
 // rows of the settings menu (menuSetEmulatorOptions), for all games. Arcade
 // runs on the MVS (the arcade board, the core's ng_rom_t.mvs: backup RAM,
-// calendar, test button) when MAME's neogeo.zip in BIOSDIR (or else
-// ROMROOT) holds sfix.sfix and sm1.sm1, which the MVS's BIOS side needs
-// with the UniBIOS too (its text, its sounds); without them on the AES in
+// calendar, test button) when sfix.sfix and sm1.sm1 are found (loose or in
+// MAME's neogeo.zip, mvsFile()), which the MVS's BIOS side needs with the
+// UniBIOS too (its text, its sounds); without them on the AES in
 // the UniBIOS's arcade mode. Kept in SAVEDIR/NEOGEO.CFG with the time of the
 // MVS's calendar: the board has no clock of its own, so the calendar goes on
 // from where it was when a game's backup RAM was last saved (the first time
@@ -1239,7 +1272,6 @@ static void backupLoad(int g)
 // (A+B+C at its splash screen), they become the rows' (uniFollow()).
 // ---------------------------------------------------------------------------
 #define CFG_FILE SAVEDIR "/NEOGEO.CFG"
-#define MVS_ZIP "neogeo.zip" // in BIOSDIR, or else ROMROOT
 #define MVS_SFIX_SIZE 0x20000u
 #define MVS_SM1_SIZE 0x20000u // of which the Z80 sees the first 32 KB
 #define MVS_SM1_KEEP 0x8000u
@@ -1517,7 +1549,7 @@ static void freeMvs()
     mvsLoaded = false;
 }
 
-// The MVS's sfix.sfix and sm1.sm1 from neogeo.zip
+// The MVS's sfix.sfix and sm1.sm1 (mvsFile())
 static bool loadMvs()
 {
     if (!mvsSfix)
@@ -1528,28 +1560,14 @@ static bool loadMvs()
         backupRam = (uint16_t *)psramAlloc(NG_BACKUP_WORDS * sizeof(uint16_t));
     if (!mvsSfix || !mvsSm1 || !backupRam)
         return false;
-    FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
-    const char *zip = BIOSDIR "/" MVS_ZIP;
-    bool ok = f && f_open(f, zip, FA_READ) == FR_OK;
-    if (f && !ok)
-    {
-        zip = ROMROOT "/" MVS_ZIP;
-        ok = f_open(f, zip, FA_READ) == FR_OK;
-    }
-    if (ok)
-    {
-        const bool sfix = zipRead(f, "sfix.sfix", mvsSfix, MVS_SFIX_SIZE, MVS_SFIX_SIZE);
-        const bool sm1 = zipRead(f, "sm1.sm1", mvsSm1, MVS_SM1_KEEP, MVS_SM1_SIZE);
-        f_close(f);
-        ok = sfix && sm1;
-        printf("MVS: %s: sfix.sfix %s, sm1.sm1 %s\n", zip, sfix ? "read" : "MISSING", sm1 ? "read" : "MISSING");
-        if (sfix)
-            ng_s_pack(mvsSfix, MVS_SFIX_SIZE);
-    }
-    else
-        printf("MVS: no " MVS_ZIP " in " BIOSDIR " or " ROMROOT "\n");
-    Frens::f_free(f);
-    return ok;
+    char from[48];
+    const bool sfix = mvsFile("sfix.sfix", mvsSfix, MVS_SFIX_SIZE, MVS_SFIX_SIZE, from, sizeof(from));
+    printf("MVS: sfix.sfix: %s\n", from);
+    const bool sm1 = mvsFile("sm1.sm1", mvsSm1, MVS_SM1_KEEP, MVS_SM1_SIZE, from, sizeof(from));
+    printf("MVS: sm1.sm1: %s\n", from);
+    if (sfix)
+        ng_s_pack(mvsSfix, MVS_SFIX_SIZE);
+    return sfix && sm1;
 }
 
 // The UniBIOS, with the MVS's files in arcade mode (and the rows that go

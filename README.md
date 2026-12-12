@@ -24,7 +24,7 @@ No ROM or BIOS data is included in this repository or its releases.
 
 - BIOS files go in `/bios/` on the SD card, the folder the other emulators of this family use for theirs. They are also accepted in `/roms/neogeo/`, which is searched when `/bios/` does not have them.
   - `uni-bios.rom`, or the archive that contains it, such as `uni-bios-40.zip` (in `/bios/` its name must contain "uni" and "bios").
-  - For arcade mode on the MVS hardware only (see below): MAME's `neogeo.zip`. Of its files only `sfix.sfix` and `sm1.sm1` are used.
+  - For arcade mode on the MVS hardware only (see below): `sfix.sfix` and `sm1.sm1` (128 KB each), as loose files or in MAME's `neogeo.zip`. Each is taken from the first place that has it: a loose file in `/bios/`, `neogeo.zip` in `/bios/`, a loose file in `/roms/neogeo/`, `neogeo.zip` in `/roms/neogeo/`. The other files of `neogeo.zip` are not used.
 - Games, in either of two formats in `/roms/neogeo/`:
   - Darksoft format: one folder per game, named after the MAME set (for example `/roms/neogeo/mslug/`), holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0`, optionally `vromb0`, and `fpga`. Darksoft's shortened folder names (such as `brningfh` for `burningfh`) are recognised.
   - NeoSD format: one `.neo` file per game, with the MAME set name in parentheses at the end of the file name, as NeoSD names them (for example `/roms/neogeo/Metal Slug (mslug).neo`). Neo Geo CD `.neo` files are not supported.
@@ -41,7 +41,7 @@ The games run with the UniBIOS. The Region entry of the settings menu sets its r
 
 The UniBIOS keeps region and mode on the memory card, and on the MVS in the backup RAM. The board writes them there when a game starts. A memory card that is not formatted keeps the UniBIOS defaults (Europe, Console).
 
-In arcade mode the board emulates the MVS arcade hardware when `neogeo.zip` with `sfix.sfix` and `sm1.sm1` is present (see Game data); otherwise the game runs on the AES with the UniBIOS in arcade mode, without the backup RAM and the calendar described below. In both cases Select inserts a coin: player 1's controller for coin slot 1, player 2's for slot 2.
+In arcade mode the board emulates the MVS arcade hardware when `sfix.sfix` and `sm1.sm1` are present (see Game data); otherwise the game runs on the AES with the UniBIOS in arcade mode, without the backup RAM and the calendar described below. In both cases Select inserts a coin: player 1's controller for coin slot 1, player 2's for slot 2.
 
 On the MVS hardware:
 
