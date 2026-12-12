@@ -16,7 +16,8 @@
 #define HSDL_EV_RESET (1 << 3) /* F3: the console's reset button */
 
 /* A player's pad: the joystick and the four buttons in the Neo-Geo's order,
- * then Start and Select */
+ * then Start and Select (the MVS's coin), the test button and the service
+ * coin */
 #define HSDL_UP 0x001
 #define HSDL_DOWN 0x002
 #define HSDL_LEFT 0x004
@@ -27,6 +28,8 @@
 #define HSDL_D 0x080
 #define HSDL_START 0x100
 #define HSDL_SELECT 0x200
+#define HSDL_TEST 0x400    /* F2: the MVS's test button */
+#define HSDL_SERVICE 0x800 /* 9: the MVS's service coin */
 
 /* Opens a window for a w x h picture, `scale` times enlarged, and, when
  * audio_rate is not 0, a stereo 16-bit output at that rate. frame_us is the

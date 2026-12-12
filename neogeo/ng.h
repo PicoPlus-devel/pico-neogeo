@@ -53,6 +53,11 @@ extern "C" {
 #define NG_IN_SELECT1 0x20000u
 #define NG_IN_START2 0x40000u
 #define NG_IN_SELECT2 0x80000u
+/* the MVS's (ng_rom_t.mvs) */
+#define NG_IN_COIN1 0x100000u
+#define NG_IN_COIN2 0x200000u
+#define NG_IN_SERVICE 0x400000u /* the service coin */
+#define NG_IN_TEST 0x800000u    /* the test button: the BIOS's menu */
 
 /* The data. The 68000's (bios, p) are 16-bit words in the host's byte order
  * (little-endian: Darksoft's prom and the BIOS files are). c is the sprites' graphics as MAME's sprite region (Darksoft's
@@ -69,6 +74,16 @@ typedef struct
     uint32_t s_size, m1_size, c_size, va_size, vb_size;
     const uint8_t *c_hi;
     uint32_t c_split;
+    /* The MVS (the arcade board, MAME's: an MV-1 with one slot and a memory
+     * card) instead of the AES: bios is an MVS BIOS (Europe's sp-s2.sp1, or
+     * the UniBIOS), with the coins, the DIP switches, the backup RAM
+     * (ng_set_backup_ram), the calendar clock and the watchdog. sfix: the
+     * BIOS's fix tiles (sfix.sfix, 128 KB, packed as s), sm1: the Z80's BIOS
+     * (sm1.sm1, its first 32 KB), shown and run until the BIOS switches to
+     * the cartridge's; NULL: the cartridge's always (as a board without the
+     * ROM). */
+    int mvs;
+    const uint8_t *sfix, *sm1;
 } ng_rom_t;
 
 /* the machine's state, cleared; the tables the drawing uses */
@@ -94,6 +109,24 @@ int ng_memcard_written(void);
  * formatted). A blank card - all zeros - has to be formatted in the BIOS's
  * memory card manager first. */
 void ng_memcard_format(uint8_t *card);
+
+/* The MVS's backup RAM: 64 KB at 0xd00000, NG_BACKUP_WORDS words in the
+ * host's byte order (MAME's saveram file is the same bytes), which the
+ * front end keeps - loaded and saved - and gives here after ng_init(), before
+ * ng_start(); all zeros the first time (the BIOS sets it up).
+ * ng_backup_written(): changed since it was last asked (and cleared). */
+#define NG_BACKUP_WORDS 0x8000u
+void ng_set_backup_ram(uint16_t *words);
+int ng_backup_written(void);
+/* The MVS's DIP switches on, bit n switch n + 1 (1 the BIOS's setting mode,
+ * 2 VS cabinet, 3 mahjong panel, 4-5 cabinet number, 6 link, 7 free play,
+ * 8 freeze); 0 (all off) the default. */
+void ng_set_dips(unsigned on);
+/* The MVS's calendar clock: the time it starts from (it then runs with the
+ * machine), and the time now. year 2000-2099, month 1-12, wday 0-6 (0
+ * Sunday). */
+void ng_rtc_set_time(int year, int month, int day, int wday, int hour, int min, int sec);
+void ng_rtc_get_time(int *year, int *month, int *day, int *wday, int *hour, int *min, int *sec);
 
 /* Drawing in step with a display (the board). With a hook, ng_run_frame()
  * draws each row of the picture as the 68000 passes its line (it runs in
@@ -164,6 +197,7 @@ typedef struct
     uint32_t vlog_max;      /* the most writes in the log */
     uint32_t vram_same;     /* VRAM writes of the value there already (left out) */
     uint32_t vram_addr_writes; /* writes of REG_VRAMADDR */
+    uint32_t watchdog_resets;  /* the MVS's */
 } ng_stats_t;
 const ng_stats_t *ng_stats(void);
 /* For a diagnosis: the colours the drawing uses now (the bank shown, 0x1000

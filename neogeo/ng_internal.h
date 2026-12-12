@@ -48,7 +48,32 @@ static inline int ng_vpos_of(int k)
 #define NG_LATCH_CARD_LOCK1 0x04   /* set: the memory card is write protected */
 #define NG_LATCH_CARD_UNLOCK2 0x08 /* clear: the memory card is write protected */
 #define NG_LATCH_CARD_REGSEL 0x10  /* clear: the card's attribute area (none: 0xff) */
+#define NG_LATCH_CART_FIX 0x20     /* MVS: set, the cartridge's fix tiles and M1; clear, the BIOS's (sfix, sm1) */
+#define NG_LATCH_SRAM_UNLOCK 0x40  /* MVS: set, the backup RAM written */
 #define NG_LATCH_PALBANK 0x80
+
+/* ng_rtc.c: the MVS's calendar clock, NEC's uPD4990A */
+typedef struct
+{
+    uint64_t t0;      /* when the wave was set (68000 cycles) */
+    uint32_t per_min; /* toggles a minute from t0 (the first at t0), 0: still */
+    uint8_t level0;   /* the level before t0 */
+} ng_wave_t;
+
+typedef struct
+{
+    uint8_t shift[7]; /* the shift register (0-5) and the command register (6) */
+    uint8_t c;        /* the command last given */
+    uint8_t clk, stb, din;
+    uint8_t testmode, held, running, dout_pulse;
+    uint8_t sec, min, hour, day, month, wday, year; /* binary; year 0-99 */
+    uint64_t next_sec; /* the next second, while running */
+    ng_wave_t tp, dout;
+} ng_rtc_t;
+
+void ng_rtc_write(unsigned v); /* bit 0 DATA IN, 1 CLK, 2 STB */
+unsigned ng_rtc_read(void);    /* bit 6 TP, 7 DATA OUT */
+void ng_rtc_power_on(void);
 
 /* The video RAM's layout (see ng_t.vram): word addresses */
 #define NG_VR_SCB1_END 0x5f40u /* 381 sprites x 64 */
@@ -72,6 +97,15 @@ typedef struct
     uint8_t card_bank;
     uint8_t *memcard;        /* NG_MEMCARD_BYTES, NULL: no card (ng_set_memcard) */
     uint8_t memcard_written; /* changed since ng_memcard_written() */
+    /* the MVS (ng_rom_t.mvs) */
+    uint16_t *backup;        /* NG_BACKUP_WORDS (ng_set_backup_ram) */
+    uint8_t backup_written;  /* changed since ng_backup_written() */
+    uint8_t dips;            /* the DIP switches on (ng_set_dips) */
+    uint64_t wd_kick;        /* the watchdog's last kick (68000 cycles) */
+    ng_rtc_t rtc;
+    /* the fix layer's tiles shown: the cartridge's, or the MVS BIOS's */
+    const uint8_t *fix;
+    uint32_t fix_mask;
     uint8_t irq1, irq2, irq3; /* pending: vblank, raster, at start */
     uint8_t irq2ctrl;         /* bits 4-7 of REG_LSPCMODE */
     uint32_t display_counter;

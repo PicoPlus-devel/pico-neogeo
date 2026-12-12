@@ -12,7 +12,11 @@
  * other's writes in order, to the instruction, as MAME's perfect quantum
  * after a sound command makes them.
  *
- * The memory map and the I/O are MAME's aes_state (neogeo.cpp).
+ * The memory map and the I/O are MAME's aes_state (neogeo.cpp), or with
+ * ng_rom_t.mvs its MVS (mvs_led_state, the game sets' MV-1 with one slot and
+ * a memory card): the coins, the DIP switches, the test button, the backup
+ * RAM, the calendar clock (ng_rtc.c), the watchdog, and the BIOS's fix
+ * tiles and Z80 program until the BIOS switches to the cartridge's.
  */
 #include "ng_internal.h"
 #include "miniz.h" /* ng_state_crc */
@@ -106,12 +110,37 @@ static void map_pages(void)
     }
     for (int pg = 0xc0; pg < 0xd0; pg++)
         map_rd(pg, ng.rom.bios, 0x1ffff, 0);
+    /* the MVS's backup RAM: read here, written on the slow side (its lock) */
+    if (ng.rom.mvs)
+        for (int pg = 0xd0; pg < 0xe0; pg++)
+            map_rd(pg, ng.backup, 0xffff, 0);
     map_palette();
     for (int i = 0; i < 0x100; i++)
         ng_fetch_page[i] = p_at((uint32_t)i << 12, first_mb());
     for (int i = 0x100; i < 0x200; i++)
         ng_fetch_page[i] = &ng.ram[((i & 0xf) << 12) >> 1];
     map_bank();
+}
+
+/* the fix layer's tiles: the MVS BIOS's (sfix) until it switches to the
+ * cartridge's (REG_CRTFIX), as the Z80's program (zmap()) */
+static int bios_side(void)
+{
+    return ng.rom.mvs && !(ng.latch & NG_LATCH_CART_FIX);
+}
+
+static void map_fix(void)
+{
+    if (bios_side() && ng.rom.sfix)
+    {
+        ng.fix = ng.rom.sfix;
+        ng.fix_mask = 0x20000u - 1;
+    }
+    else
+    {
+        ng.fix = ng.rom.s;
+        ng.fix_mask = ng.rom.s_size - 1;
+    }
 }
 
 /* --- Interrupts ------------------------------------------------------------- */
@@ -171,6 +200,16 @@ static void zmap_page(int i, uint32_t ofs)
     ng.z80.rd_page[i] = s ? &ng.zhot.slots[(uint32_t)(s - 1) << 8] : &ng.rom.m1[ofs];
 }
 
+/* page i of the Z80's map, wherever it is now: 0x0000-0x7fff the MVS
+ * BIOS's sm1 while the BIOS's side is in */
+static void zmap(int i)
+{
+    if (i < 0x80 && bios_side() && ng.rom.sm1)
+        ng.z80.rd_page[i] = &ng.rom.sm1[(uint32_t)i << 8];
+    else
+        zmap_page(i, zrom_ofs(i));
+}
+
 static void map_zbank(int w)
 {
     for (int i = zwin_first[w]; i < zwin_first[w] + zwin_pages[w]; i++)
@@ -208,6 +247,8 @@ static void zhot_update(void)
         if (best < 0)
             break;
         taken[best >> 5] |= 1u << (best & 31);
+        if (best < 0x80 && bios_side() && ng.rom.sm1)
+            continue; /* the BIOS's sm1 there, not M1 */
         const uint32_t pg = zrom_ofs(best) >> 8;
         if (ng.zhot.slot_of[pg] & 0x80)
             continue;
@@ -243,7 +284,7 @@ static void zhot_update(void)
         ng.zhot.slot_of[pg] = (uint8_t)(s + 1);
     }
     for (int i = 0; i < 0xf8; i++)
-        zmap_page(i, zrom_ofs(i));
+        zmap(i);
 }
 
 uint32_t ng_z80_hot_bytes(int slots)
@@ -282,7 +323,7 @@ int ng_set_z80_hot(void *mem, int slots)
         ng.z80.fetch_count = ng.zhot.count;
     }
     for (int i = 0; i < 0xf8; i++)
-        zmap_page(i, zrom_ofs(i));
+        zmap(i);
     return ng.zhot.nslots;
 }
 
@@ -382,7 +423,7 @@ static void sound_reset(void)
     ng.z80.out = z_out;
     ng.z80.fetch_count = ng.zhot.count;
     for (int i = 0; i < 0x80; i++)
-        zmap_page(i, zrom_ofs(i));
+        zmap(i);
     for (int i = 0xf8; i < 0x100; i++)
     {
         ng.z80.rd_page[i] = &ng.z80_ram[(i - 0xf8) << 8];
@@ -473,6 +514,39 @@ void ng_memcard_format(uint8_t *card)
     }
 }
 
+/* The MVS's backup RAM, written while the latch unlocks it (MAME's
+ * save_ram_w) */
+static void backup_w(unsigned a, uint16_t v, uint16_t mask)
+{
+    if (!(ng.latch & NG_LATCH_SRAM_UNLOCK))
+        return;
+    uint16_t *w = &ng.backup[(a >> 1) & (NG_BACKUP_WORDS - 1)];
+    const uint16_t n = (uint16_t)((*w & ~mask) | (v & mask));
+    if (n != *w)
+    {
+        *w = n;
+        ng.backup_written = 1;
+    }
+}
+
+void ng_set_backup_ram(uint16_t *words)
+{
+    ng.backup = words;
+    ng.backup_written = 0;
+}
+
+int ng_backup_written(void)
+{
+    const int w = ng.backup_written;
+    ng.backup_written = 0;
+    return w;
+}
+
+void ng_set_dips(unsigned on)
+{
+    ng.dips = (uint8_t)on;
+}
+
 /* what an unmapped read gives: the next word of the program (prefetch) */
 static unsigned unmapped(void)
 {
@@ -488,11 +562,27 @@ static unsigned pad(int player)
 static unsigned in2(void)
 {
     unsigned v = 0x00ff;
-    v |= ((ng.inputs & NG_IN_START1) ? 0 : 0x100) | ((ng.inputs & NG_IN_SELECT1) ? 0 : 0x200);
-    v |= ((ng.inputs & NG_IN_START2) ? 0 : 0x400) | ((ng.inputs & NG_IN_SELECT2) ? 0 : 0x800);
+    v |= ((ng.inputs & NG_IN_START1) ? 0 : 0x100) | ((ng.inputs & NG_IN_START2) ? 0 : 0x400);
+    if (ng.rom.mvs)
+        v |= 0x8a00; /* no select buttons (an MV-1's are a multi-slot board's
+                      * next and previous game); bit 15: an MVS */
+    else
+        v |= ((ng.inputs & NG_IN_SELECT1) ? 0 : 0x200) | ((ng.inputs & NG_IN_SELECT2) ? 0 : 0x800);
     if (!ng.memcard)
         v |= 0x7000; /* bits 12, 13: no card in the slot; 14: write protected */
-    return v;        /* bit 15: 0, an AES */
+    return v;        /* AES: bit 15 0 */
+}
+
+/* the MVS's REG_STATUS_A, its low byte: the coins and the service coin
+ * (active low), 3-4 unused (high), 5 the slots' sense (an MV-1: low), the
+ * calendar's TP and DATA OUT */
+static unsigned status_a(void)
+{
+    unsigned v = 0x18 | ng_rtc_read();
+    v |= (ng.inputs & NG_IN_COIN1) ? 0 : 0x01;
+    v |= (ng.inputs & NG_IN_COIN2) ? 0 : 0x02;
+    v |= (ng.inputs & NG_IN_SERVICE) ? 0 : 0x04;
+    return v;
 }
 
 static unsigned lspc_mode(void)
@@ -514,16 +604,18 @@ unsigned NG_HOT(ng_m68k_read16_slow)(unsigned a)
         break;
     case 0x30:
     case 0x31:
+        if (ng.rom.mvs) /* with A7: REG_SYSTYPE (the test button, an MV-1) */
+            return (a & 0x80) ? (0xff00u | ((ng.inputs & NG_IN_TEST) ? 0 : 0x80)) : (pad(0) << 8) | (~ng.dips & 0xffu);
         return pad(0) << 8;
     case 0x32:
     case 0x33:
         sound_sync(ng_now() / 3);
         ng.stats.sound_reads++;
         ng_m68k_changes++;
-        return (unsigned)ng.sound_reply << 8;
+        return ((unsigned)ng.sound_reply << 8) | (ng.rom.mvs ? status_a() : 0);
     case 0x34:
     case 0x35:
-        return pad(1) << 8;
+        return (pad(1) << 8) | (ng.rom.mvs ? 0xff : 0);
     case 0x38:
     case 0x39:
         return in2();
@@ -572,6 +664,30 @@ static void sound_command(uint8_t v)
     ng.stats.sound_cmds++;
 }
 
+/* the output port at 0x380001-0x3800ff (its offset, the odd bytes): the
+ * memory card's bank; on the MVS the calendar too (the controllers' select,
+ * the coin counters and lockouts and the LEDs are not kept) */
+static void io_control_w(unsigned offset, unsigned v)
+{
+    if (!ng.rom.mvs)
+    {
+        if ((offset & 0x38) == 0x08)
+            ng.card_bank = v & 7;
+        return;
+    }
+    switch (offset & 0x78)
+    {
+    case 0x08:
+        ng.card_bank = v & 7;
+        break;
+    case 0x28:
+        ng_rtc_write(v);
+        break;
+    default:
+        break;
+    }
+}
+
 static void NG_HOT(bank_select)(unsigned v)
 {
     if (ng.rom.p_size <= 0x100000u)
@@ -598,6 +714,16 @@ static void NG_HOT(latch_w)(unsigned n)
         return;
     if (bit == NG_LATCH_CART_VECTORS)
         map_vectors();
+    else if (bit == NG_LATCH_CART_FIX)
+    {
+        if (!ng.rom.mvs)
+            return;
+        ng_video_sync();
+        sound_sync(ng_now() / 3); /* the Z80 up to now on the program it had */
+        map_fix();
+        for (int i = 0; i < 0x80; i++)
+            zmap(i);
+    }
     else if (bit == NG_LATCH_PALBANK || bit == NG_LATCH_SHADOW)
     {
         if (bit == NG_LATCH_PALBANK)
@@ -674,14 +800,18 @@ void NG_HOT(ng_m68k_write16_slow)(unsigned a, unsigned v)
         if (a >= 0x2ffff0)
             bank_select(v);
         break;
+    case 0x30:
+    case 0x31:
+        if (ng.rom.mvs)
+            ng.wd_kick = ng_now(); /* the watchdog, at 0x300001 */
+        break;
     case 0x32:
     case 0x33:
         sound_command((uint8_t)(v >> 8));
         break;
     case 0x38:
     case 0x39:
-        if ((((a >> 1) & 0x7f) & 0x38) == 0x08)
-            ng.card_bank = v & 7;
+        io_control_w((a >> 1) & 0x7f, v & 0xff);
         break;
     case 0x3a:
     case 0x3b:
@@ -694,6 +824,8 @@ void NG_HOT(ng_m68k_write16_slow)(unsigned a, unsigned v)
     default:
         if (pg >= 0x80 && pg < 0xc0)
             memcard_w(a, v);
+        else if (pg >= 0xd0 && pg < 0xe0 && ng.rom.mvs)
+            backup_w(a, (uint16_t)v, 0xffff);
         break;
     }
 }
@@ -717,6 +849,11 @@ void NG_HOT(ng_m68k_write8_slow)(unsigned a, unsigned v)
         if (a >= 0x2ffff0)
             bank_select((a & 1) ? v : v << 8);
         break;
+    case 0x30:
+    case 0x31:
+        if ((a & 1) && ng.rom.mvs)
+            ng.wd_kick = ng_now(); /* the watchdog */
+        break;
     case 0x32:
     case 0x33:
         if (!(a & 1))
@@ -724,8 +861,8 @@ void NG_HOT(ng_m68k_write8_slow)(unsigned a, unsigned v)
         break;
     case 0x38:
     case 0x39:
-        if ((a & 1) && (((a >> 1) & 0x7f) & 0x38) == 0x08)
-            ng.card_bank = v & 7;
+        if (a & 1)
+            io_control_w((a >> 1) & 0x7f, v);
         break;
     case 0x3a:
     case 0x3b:
@@ -740,6 +877,8 @@ void NG_HOT(ng_m68k_write8_slow)(unsigned a, unsigned v)
     default:
         if (pg >= 0x80 && pg < 0xc0 && !(a & 1))
             memcard_w(a, v);
+        else if (pg >= 0xd0 && pg < 0xe0 && ng.rom.mvs)
+            backup_w(a, (uint16_t)((a & 1) ? v : v << 8), (a & 1) ? 0x00ff : 0xff00);
         break;
     }
 }
@@ -862,6 +1001,13 @@ void NG_HOT(ng_run_frame)(uint32_t inputs)
     ng_ym_frame_end(end / 3);
     ng.frame_t0 = end;
     ng.stats.frames++;
+    /* the MVS's watchdog: 3244030 ticks of the 24 MHz clock without a kick
+     * reset the machine (MAME), here at the frame's end */
+    if (ng.rom.mvs && ng.tcur - ng.wd_kick > 3244030u / 2u)
+    {
+        ng.stats.watchdog_resets++;
+        ng_reset();
+    }
     if (ng.zhot.nslots && ++ng.zhot.frames >= ZHOT_PERIOD)
     {
         ng.zhot.frames = 0;
@@ -880,6 +1026,7 @@ void ng_init(void)
     ng_video_init();
     m68k_init();
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+    ng_rtc_set_time(2000, 1, 1, 6, 0, 0, 0);
 }
 
 void ng_set_framebuffer(uint16_t *fb, int stride)
@@ -891,6 +1038,8 @@ void ng_set_framebuffer(uint16_t *fb, int stride)
 static void machine_reset(void)
 {
     ng.latch = 0;
+    map_fix();
+    ng.wd_kick = ng.tcur;
     ng.bank_base = ng.rom.p_size > 0x100000u ? 0x100000u : 0;
     ng.card_bank = 0;
     ng.irq1 = ng.irq2 = 0;
@@ -911,7 +1060,7 @@ int ng_start(const ng_rom_t *rom)
 {
     if (!rom->bios || !rom->p || rom->p_size < 0x10000 || (rom->p_size & 0xffff) || !rom->m1 ||
         rom->m1_size < 0x10000 || (rom->m1_size & (rom->m1_size - 1)) || !rom->s || !rom->s_size || !rom->c ||
-        rom->c_size < 0x80 || !rom->va || !ng.vram_cold || !ng.pal)
+        rom->c_size < 0x80 || !rom->va || !ng.vram_cold || !ng.pal || (rom->mvs && !ng.backup))
         return 0;
     ng.rom = *rom;
     memset(&ng.zhot, 0, sizeof(ng.zhot)); /* a new game: ng_set_z80_hot() again */
@@ -933,6 +1082,7 @@ int ng_start(const ng_rom_t *rom)
     ng_vram_clear();
     memset(ng.pal, 0, NG_PALETTE_WORDS * sizeof(uint16_t));
     ng.irq3 = 1; /* at power on, not at a reset */
+    ng_rtc_power_on();
     machine_reset();
     return 1;
 }

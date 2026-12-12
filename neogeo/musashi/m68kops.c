@@ -12135,7 +12135,7 @@ static void m68k_op_divs_16_d(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12173,7 +12173,7 @@ static void m68k_op_divs_16_ai(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12211,7 +12211,7 @@ static void m68k_op_divs_16_pi(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12249,7 +12249,7 @@ static void m68k_op_divs_16_pd(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12287,7 +12287,7 @@ static void m68k_op_divs_16_di(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12325,7 +12325,7 @@ static void m68k_op_divs_16_ix(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12363,7 +12363,7 @@ static void m68k_op_divs_16_aw(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12401,7 +12401,7 @@ static void m68k_op_divs_16_al(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12439,7 +12439,7 @@ static void m68k_op_divs_16_pcdi(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12477,7 +12477,7 @@ static void m68k_op_divs_16_pcix(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12515,7 +12515,7 @@ static void m68k_op_divs_16_i(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12541,7 +12541,7 @@ static void m68k_op_divu_16_d(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12567,7 +12567,7 @@ static void m68k_op_divu_16_ai(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12593,7 +12593,7 @@ static void m68k_op_divu_16_pi(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12619,7 +12619,7 @@ static void m68k_op_divu_16_pd(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12645,7 +12645,7 @@ static void m68k_op_divu_16_di(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12671,7 +12671,7 @@ static void m68k_op_divu_16_ix(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12697,7 +12697,7 @@ static void m68k_op_divu_16_aw(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12723,7 +12723,7 @@ static void m68k_op_divu_16_al(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12749,7 +12749,7 @@ static void m68k_op_divu_16_pcdi(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12775,7 +12775,7 @@ static void m68k_op_divu_16_pcix(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;
@@ -12801,7 +12801,7 @@ static void m68k_op_divu_16_i(void)
 			FLAG_N = NFLAG_16(quotient);
 			FLAG_V = VFLAG_CLEAR;
 			FLAG_C = CFLAG_CLEAR;
-			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | (remainder << 16));
+			*r_dst = MASK_OUT_ABOVE_32(MASK_OUT_ABOVE_16(quotient) | ((uint)remainder << 16));
 			return;
 		}
 		FLAG_V = VFLAG_SET;

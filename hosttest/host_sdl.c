@@ -199,6 +199,7 @@ static uint32_t keyboard_pad(void)
         {SDL_SCANCODE_RIGHT, HSDL_RIGHT},   {SDL_SCANCODE_Z, HSDL_A},             {SDL_SCANCODE_X, HSDL_B},
         {SDL_SCANCODE_C, HSDL_C},           {SDL_SCANCODE_V, HSDL_D},             {SDL_SCANCODE_RETURN, HSDL_START},
         {SDL_SCANCODE_1, HSDL_START},       {SDL_SCANCODE_BACKSPACE, HSDL_SELECT}, {SDL_SCANCODE_5, HSDL_SELECT},
+        {SDL_SCANCODE_F2, HSDL_TEST},       {SDL_SCANCODE_9, HSDL_SERVICE},
     };
     const Uint8 *ks = SDL_GetKeyboardState(NULL);
     uint32_t pad = 0;

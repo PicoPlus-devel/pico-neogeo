@@ -62,6 +62,21 @@
  *                  built when SDL2 is installed). <frames> 0 runs until the
  *                  window is closed. The other options still apply.
  *   --scale N      with --live: the window N times the picture (default 3)
+ *   --mvs NAME     the MVS (the arcade board) instead of the AES: NAME the
+ *                  BIOS in neogeo.zip (MAME's set: sp-s2.sp1 Europe,
+ *                  sp-u2.sp1 US, vs-bios.rom Japan, ...), or uni for the
+ *                  UniBIOS (as --bios) on the MVS; sfix.sfix and sm1.sm1 from
+ *                  the zip as well. The zip is the one beside the UniBIOS
+ *                  (the game folder's parent), or --neogeo-zip FILE. Coins:
+ *                  --keys F:100000 (player 1), 200000 (player 2); live, the
+ *                  Select key (5) is the coin, F2 the test button, 9 the
+ *                  service coin
+ *   --backup FILE  with --mvs: the backup RAM (64 KB, MAME's saveram file),
+ *                  from FILE if it is there, else cleared; saved to FILE at
+ *                  the end if it is new or the game changed it
+ *   --dips HEX     with --mvs: the DIP switches on (bit n: switch n + 1)
+ *   --rtc T        with --mvs: the calendar's start, YYYYMMDDhhmmss or now
+ *                  (default 20260101120000: the frames the same each run)
  *   --memcard FILE an AES memory card in the slot (2 KB), from FILE if it
  *                  is there, else a new one, formatted (ng_memcard_format());
  *                  saved to FILE at the end if it is new or the game changed
@@ -502,6 +517,7 @@ static void usage(void)
                     "       [--vstream CACHE_KB,KB_A_FRAME] [--make-ngo FILE] [--right] [--continue N] [--poke A=V]\n"
                     "       [--ramlog FILE N] [--ymlog F G] [--state-hash FILE] [--tick N] [--c-split N] [--z80-hot N]\n"
                     "       [--va-limit N] [--draw-every N] [--live] [--scale N] [--memcard FILE]\n"
+                    "       [--mvs NAME] [--neogeo-zip FILE] [--backup FILE] [--dips HEX] [--rtc T]\n"
                     "       [--cpager CACHE_KB,PAGE_KB[,STATIC_KB]] [--card spi|sdio12|sdio20] [--slack MS]\n"
                     "       [--popins FILE]\n"
                     "<set-dir> may also be a game's optimized copy, <set>.NGO\n"
@@ -719,6 +735,8 @@ int main(int argc, char **argv)
     const char *outdir = "hosttest/out", *wav_path = NULL, *hash_path = NULL, *trace_path = NULL;
     const char *state_hash_path = NULL;
     const char *profile_path = NULL, *bios_path = NULL, *memcard_path = NULL;
+    const char *mvs_bios = NULL, *neogeo_zip = NULL, *backup_path = NULL, *rtc_arg = NULL;
+    unsigned dips = 0;
     int async_draw = 0, fetch = 0;
     uint32_t vs_cache_kb = 0, vs_kb_frame = 0; /* the samples streamed (--vstream) */
     uint32_t c_split = 0, va_limit = 0; /* as a board that cannot hold them all */
@@ -858,6 +876,16 @@ int main(int argc, char **argv)
             bios_path = argv[++i];
         else if (!strcmp(a, "--memcard") && more)
             memcard_path = argv[++i];
+        else if (!strcmp(a, "--mvs") && more)
+            mvs_bios = argv[++i];
+        else if (!strcmp(a, "--neogeo-zip") && more)
+            neogeo_zip = argv[++i];
+        else if (!strcmp(a, "--backup") && more)
+            backup_path = argv[++i];
+        else if (!strcmp(a, "--dips") && more)
+            dips = (unsigned)strtoul(argv[++i], NULL, 16);
+        else if (!strcmp(a, "--rtc") && more)
+            rtc_arg = argv[++i];
         else
             usage();
     }
@@ -909,6 +937,48 @@ int main(int argc, char **argv)
         return 1;
     }
     rom.bios = (const uint16_t *)bios;
+    if (mvs_bios)
+    {
+        /* the MVS: its BIOS, fix tiles and Z80 program from neogeo.zip */
+        static char zip_path[4096];
+        if (!neogeo_zip)
+        {
+            snprintf(zip_path, sizeof(zip_path), "%s/../neogeo.zip", dir);
+            neogeo_zip = zip_path;
+        }
+        mz_zip_archive zip;
+        memset(&zip, 0, sizeof(zip));
+        if (!mz_zip_reader_init_file(&zip, neogeo_zip, 0))
+        {
+            fprintf(stderr, "%s: cannot open\n", neogeo_zip);
+            return 1;
+        }
+        size_t n_bios = 0, n_sfix = 0, n_sm1 = 0;
+        uint8_t *mb = NULL;
+        if (strcmp(mvs_bios, "uni") != 0)
+            mb = (uint8_t *)mz_zip_reader_extract_file_to_heap(&zip, mvs_bios, &n_bios, 0);
+        uint8_t *sfix = (uint8_t *)mz_zip_reader_extract_file_to_heap(&zip, "sfix.sfix", &n_sfix, 0);
+        uint8_t *sm1 = (uint8_t *)mz_zip_reader_extract_file_to_heap(&zip, "sm1.sm1", &n_sm1, 0);
+        mz_zip_reader_end(&zip);
+        if ((strcmp(mvs_bios, "uni") != 0 && (!mb || n_bios < 0x20000)) || !sfix || n_sfix != 0x20000 || !sm1 ||
+            n_sm1 < 0x8000)
+        {
+            fprintf(stderr, "%s: no %s (128 KB or more), sfix.sfix (128 KB) and sm1.sm1\n", neogeo_zip, mvs_bios);
+            return 1;
+        }
+        if (mb)
+        {
+            free(bios);
+            bios = mb;
+            rom.bios = (const uint16_t *)mb; /* its first 128 KB (the map's) */
+        }
+        ng_s_pack(sfix, 0x20000);
+        rom.sfix = sfix;
+        rom.sm1 = sm1;
+        rom.mvs = 1;
+        printf("MVS: BIOS %s, sfix.sfix and sm1.sm1 from %s\n", strcmp(mvs_bios, "uni") ? mvs_bios : "UniBIOS",
+               neogeo_zip);
+    }
     if (ngo_path)
     {
         uint32_t n = 0;
@@ -1086,6 +1156,50 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    /* the MVS's backup RAM, DIP switches and calendar */
+    static uint16_t backup[NG_BACKUP_WORDS];
+    int backup_frames = 0, backup_first = -1, backup_last = -1, backup_new = 0;
+    uint32_t watchdog_seen = 0;
+    if (rom.mvs)
+    {
+        if (backup_path)
+        {
+            FILE *bf = fopen(backup_path, "rb");
+            const size_t got = bf ? fread(backup, 1, sizeof(backup), bf) : 0;
+            if (bf)
+                fclose(bf);
+            if (bf && got != sizeof(backup))
+            {
+                fprintf(stderr, "%s: not a 64 KB backup RAM\n", backup_path);
+                return 2;
+            }
+            backup_new = !bf;
+            printf("backup RAM: %s\n", bf ? backup_path : "new, cleared");
+        }
+        ng_set_backup_ram(backup);
+        ng_set_dips(dips);
+        int y = 2026, mo = 1, d = 1, h = 12, mi = 0, s = 0, wd = 4;
+        if (rtc_arg && !strcmp(rtc_arg, "now"))
+        {
+            const time_t t = time(NULL);
+            const struct tm *tm = localtime(&t);
+            y = tm->tm_year + 1900, mo = tm->tm_mon + 1, d = tm->tm_mday;
+            h = tm->tm_hour, mi = tm->tm_min, s = tm->tm_sec, wd = tm->tm_wday;
+        }
+        else if (rtc_arg)
+        {
+            if (sscanf(rtc_arg, "%4d%2d%2d%2d%2d%2d", &y, &mo, &d, &h, &mi, &s) != 6)
+                usage();
+            struct tm tm;
+            memset(&tm, 0, sizeof(tm));
+            tm.tm_year = y - 1900, tm.tm_mon = mo - 1, tm.tm_mday = d, tm.tm_hour = 12;
+            mktime(&tm);
+            wd = tm.tm_wday;
+        }
+        ng_rtc_set_time(y, mo, d, wd, h, mi, s);
+        printf("MVS: DIP switches on %02x, the calendar from %04d-%02d-%02d %02d:%02d:%02d\n", dips, y, mo, d, h,
+               mi, s);
+    }
     if (!ng_start(&rom))
     {
         fprintf(stderr, "the data does not make a cartridge\n");
@@ -1213,6 +1327,9 @@ int main(int argc, char **argv)
                 in = (pad1 & 0xff) | (pad1 & HSDL_START ? NG_IN_START1 : 0) | (pad1 & HSDL_SELECT ? NG_IN_SELECT1 : 0) |
                      NG_IN_P2(pad2 & 0xff) | (pad2 & HSDL_START ? NG_IN_START2 : 0) |
                      (pad2 & HSDL_SELECT ? NG_IN_SELECT2 : 0);
+                if (rom.mvs) /* Select: the coins */
+                    in |= (pad1 & HSDL_SELECT ? NG_IN_COIN1 : 0) | (pad2 & HSDL_SELECT ? NG_IN_COIN2 : 0) |
+                          (pad1 & HSDL_TEST ? NG_IN_TEST : 0) | (pad1 & HSDL_SERVICE ? NG_IN_SERVICE : 0);
                 if (!hsdl_paused() || (ev & HSDL_EV_STEP))
                     break;
                 hsdl_idle();
@@ -1270,6 +1387,18 @@ int main(int argc, char **argv)
             if (memcard_first < 0)
                 memcard_first = f;
             memcard_last = f;
+        }
+        if (rom.mvs && ng_stats()->watchdog_resets != watchdog_seen)
+        {
+            watchdog_seen = ng_stats()->watchdog_resets;
+            printf("frame %d: the watchdog reset the machine\n", f);
+        }
+        if (rom.mvs && ng_backup_written())
+        {
+            backup_frames++;
+            if (backup_first < 0)
+                backup_first = f;
+            backup_last = f;
         }
         if (ng_cpager_active)
         {
@@ -1664,6 +1793,27 @@ int main(int argc, char **argv)
                    (double)pages4_sum / frames, pages4_max, pages4_sum * 4.0 / frames, pages4_max * 4,
                    (double)pages32_sum / frames, pages32_max, pages32_sum * 32.0 / frames, pages32_max * 32);
         }
+    }
+    if (rom.mvs)
+    {
+        int y, mo, d, wd, h, mi, s;
+        ng_rtc_get_time(&y, &mo, &d, &wd, &h, &mi, &s);
+        printf("MVS: the calendar at %04d-%02d-%02d %02d:%02d:%02d (day %d); %u watchdog resets\n", y, mo, d, h, mi, s,
+               wd, ng_stats()->watchdog_resets);
+        printf("backup RAM: written in %d frames", backup_frames);
+        if (backup_frames)
+            printf(" (%d-%d)", backup_first, backup_last);
+        if (backup_path && (backup_frames || backup_new))
+        {
+            FILE *bf = fopen(backup_path, "wb");
+            if (!bf || fwrite(backup, 1, sizeof(backup), bf) != sizeof(backup))
+                printf(", cannot save to %s", backup_path);
+            else
+                printf(", saved to %s", backup_path);
+            if (bf)
+                fclose(bf);
+        }
+        printf("\n");
     }
     if (memcard_path)
     {

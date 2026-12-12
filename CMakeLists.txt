@@ -89,6 +89,7 @@ message("PIO USB support: ${ENABLE_PIO_USB}, using PIO: ${PIO_USB_USE_PIO}")
 # they are checked in, so the build needs no Python.
 set(NG_CORE_SRC
     neogeo/ng.c
+    neogeo/ng_rtc.c
     neogeo/ng_video.c
     neogeo/ng_fetch.c
     neogeo/ng_vcache.c

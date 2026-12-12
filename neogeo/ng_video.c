@@ -1228,13 +1228,14 @@ void ng_s_pack(uint8_t *s, uint32_t size)
 static void NG_HOT(draw_fix)(int line, uint16_t *dst, const uint16_t *pens)
 {
     const uint16_t *vd = &ng.vram[NG_VR_FIX_AT(0x7000 | (line >> 3))];
-    const uint32_t mask = ng.rom.s_size - 1;
+    const uint32_t mask = ng.fix_mask;
+    const uint8_t *const fix = ng.fix; /* the cartridge's, or the MVS BIOS's */
     for (int x = 0; x < 40; x++, vd += 0x20)
     {
         const uint16_t cp = *vd;
         const uint32_t code = cp & 0x0fff;
         /* the row's 8 pixels, packed (ng_s_pack): one aligned 4-byte read */
-        uint32_t v = *(const uint32_t *)(const void *)&ng.rom.s[((code << 5) | ((uint32_t)(line & 7) << 2)) & mask];
+        uint32_t v = *(const uint32_t *)(const void *)&fix[((code << 5) | ((uint32_t)(line & 7) << 2)) & mask];
         if (!v)
             continue;
         const uint16_t *lp = &pens[(cp >> 12) << 4];
