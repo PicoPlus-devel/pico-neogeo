@@ -1553,6 +1553,11 @@ int main(int argc, char **argv)
     static uint16_t backup[NG_BACKUP_WORDS];
     int backup_frames = 0, backup_first = -1, backup_last = -1, backup_new = 0;
     int backup_game_frames = 0, backup_game_first = -1, backup_game_last = -1;
+    /* ng_backup_sectors() checked: a copy of the backup RAM every second, its
+     * changed sectors against the ones marked (the board writes those) */
+    static uint16_t backup_seen[NG_BACKUP_WORDS];
+    uint32_t backup_marked[NG_BACKUP_SECTORS / 32] = {0};
+    unsigned backup_saves = 0, backup_sectors_saved = 0, backup_missed = 0;
     uint32_t watchdog_seen = 0;
     if (rom.mvs)
     {
@@ -1571,6 +1576,7 @@ int main(int argc, char **argv)
             printf("backup RAM: %s\n", bf ? backup_path : "new, cleared");
         }
         ng_set_backup_ram(backup);
+        memcpy(backup_seen, backup, sizeof(backup));
         ng_set_dips(dips);
         int y = 2026, mo = 1, d = 1, h = 12, mi = 0, s = 0, wd = 4;
         if (rtc_arg && !strcmp(rtc_arg, "now"))
@@ -1817,6 +1823,28 @@ int main(int argc, char **argv)
             if (backup_game_first < 0)
                 backup_game_first = f;
             backup_game_last = f;
+        }
+        if (rom.mvs)
+        {
+            ng_backup_sectors(backup_marked);
+            if (f % 60 == 59)
+            {
+                unsigned marked = 0;
+                for (unsigned sct = 0; sct < NG_BACKUP_SECTORS; sct++)
+                {
+                    const int m = (backup_marked[sct / 32] >> (sct % 32)) & 1;
+                    marked += m;
+                    if (!m && memcmp(&backup[sct * 256], &backup_seen[sct * 256], 512))
+                        backup_missed++;
+                }
+                if (marked)
+                {
+                    backup_saves++;
+                    backup_sectors_saved += marked;
+                }
+                memcpy(backup_seen, backup, sizeof(backup));
+                memset(backup_marked, 0, sizeof(backup_marked));
+            }
         }
         if (ng_cpager_active)
         {
@@ -2224,6 +2252,8 @@ int main(int argc, char **argv)
         printf(", past the BIOS's 256 bytes in %d", backup_game_frames);
         if (backup_game_frames)
             printf(" (%d-%d)", backup_game_first, backup_game_last);
+        printf("; saved each second: %u times, %u sectors (%.1f a time), %u changed sectors not marked", backup_saves,
+               backup_sectors_saved, backup_saves ? (double)backup_sectors_saved / backup_saves : 0.0, backup_missed);
         if (backup_path && (backup_frames || backup_new))
         {
             FILE *bf = fopen(backup_path, "wb");

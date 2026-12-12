@@ -70,7 +70,7 @@ In arcade mode the board emulates the MVS arcade hardware when `sfix.sfix` and `
 On the MVS hardware:
 
 - The Test menu entry of the settings menu presses the system's test button, which opens the BIOS menu: hardware tests, the hard and soft DIP settings (such as free play), bookkeeping and the calendar. The DIP switches on the system board itself are all off.
-- Each game has its own backup RAM, `/SAVES/NEOGEO/<set>.SRM` (64 KB, the format of MAME's saveram file). It holds the high scores, the soft DIP settings and the bookkeeping. It is saved about a second after the game changes it, and again when the settings menu is opened. The counters that the BIOS updates every frame are saved only along with other changes.
+- Each game has its own backup RAM, `/SAVES/NEOGEO/<set>.SRM` (64 KB, the format of MAME's saveram file). It holds the high scores, the soft DIP settings and the bookkeeping. It is saved about a second after the game changes it, and again when the settings menu is opened. A save writes only the parts that changed. The counters that the BIOS updates every frame are saved only along with other changes.
 - A new backup RAM is set up by the UniBIOS the first time the game starts. For a region other than Europe, the board then sets the region and restarts the game once.
 - The board has no clock of its own. The calendar continues from the time stored in `NEOGEO.CFG` when the backup RAM was last saved, and runs only while a game runs; the first time, it starts from the date the firmware was built. It can be set in the BIOS menu.
 - With a new backup RAM, some games, such as The King of Fighters '98, Blazing Star and Metal Slug 2, restart once during their first start. They do the same on the arcade hardware.

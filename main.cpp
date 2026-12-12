@@ -1574,13 +1574,18 @@ static void memcardLoad(int g)
 // in its first 256 bytes every frame; past them the games keep their high
 // scores and the BIOS the soft DIP switches. Saved a second after a change
 // there (ng_backup_written(): NG_BACKUP_GAME), and with the rest when the
-// settings menu opens, as the memory card is.
+// settings menu opens, as the memory card is. A save writes only the 512-byte
+// sectors changed since the last one (ng_backup_sectors()) into the file, a
+// few milliseconds instead of the 70 of all 64 KB, which held up the game's
+// frames and its sound; the whole file when it is new.
 // ---------------------------------------------------------------------------
 static uint16_t *backupRam;  // NG_BACKUP_WORDS, PSRAM, while the MVS is loaded
 static int backupGame = -1;  // the game whose backup RAM it holds
 static bool backupDirty;     // changed since it was saved
 static bool backupWanted;    // a change past the BIOS's bytes: saved once it is quiet
 static int backupQuiet;      // frames since that change
+static uint32_t backupSectors[NG_BACKUP_SECTORS / 32]; // changed since it was saved
+static bool backupOnCard;    // the file holds all of it but backupSectors
 static int mvsClock[7];      // the calendar's time: year, month, day, weekday, hour, minute, second
 static void writeConfig();
 
@@ -1608,20 +1613,80 @@ static void backupSave()
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
     UINT bw = 0;
     const UINT n = NG_BACKUP_WORDS * sizeof(uint16_t);
-    bool ok = fil && f_open(fil, path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
-    if (ok)
+    const uint8_t *bytes = (const uint8_t *)backupRam;
+    ng_backup_sectors(backupSectors);
+    unsigned sectors = 0;
+    bool ok = false;
+    // the changed sectors, a run of them a write, into the file as it is
+    if (fil && backupOnCard && f_open(fil, path, FA_WRITE | FA_OPEN_EXISTING) == FR_OK)
+    {
+        ok = f_size(fil) == n;
+        for (unsigned s = 0; ok && s < NG_BACKUP_SECTORS;)
+        {
+            if (!(backupSectors[s / 32] & (1u << (s % 32))))
+            {
+                s++;
+                continue;
+            }
+            unsigned e = s + 1;
+            while (e < NG_BACKUP_SECTORS && (backupSectors[e / 32] & (1u << (e % 32))))
+                e++;
+            const UINT len = (e - s) * 512;
+            ok = f_lseek(fil, (FSIZE_t)s * 512) == FR_OK && f_write(fil, bytes + s * 512, len, &bw) == FR_OK &&
+                 bw == len;
+            sectors += e - s;
+            s = e;
+        }
+        ok = f_close(fil) == FR_OK && ok;
+    }
+    // else all of it, in a new file
+    if (fil && !ok && f_open(fil, path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK)
     {
         ok = f_write(fil, backupRam, n, &bw) == FR_OK && bw == n;
         ok = f_close(fil) == FR_OK && ok;
+        sectors = NG_BACKUP_SECTORS;
     }
     Frens::f_free(fil);
+    backupOnCard = ok;
+    if (ok)
+        memset(backupSectors, 0, sizeof(backupSectors));
+#ifdef NG_BACKUP_VERIFY
+    const uint64_t t1 = Frens::time_us();
+#endif
     // the calendar's time with it: it goes on from there the next time (and
     // the UniBIOS's settings, changed in its menu)
     ng_rtc_get_time(&mvsClock[0], &mvsClock[1], &mvsClock[2], &mvsClock[3], &mvsClock[4], &mvsClock[5], &mvsClock[6]);
     uniFollow(false);
     writeConfig();
-    printf("Backup RAM %s %s (%lu ms)\n", ok ? "saved to" : "NOT saved to", path,
-           (unsigned long)((Frens::time_us() - t0) / 1000));
+#ifdef NG_BACKUP_VERIFY
+    // (a test build's) the file read back and compared, outside the time shown
+    const uint64_t tv = Frens::time_us();
+    unsigned bad = 0;
+    if (ok)
+    {
+        FIL *vf = (FIL *)Frens::f_malloc(sizeof(FIL));
+        uint8_t *buf = (uint8_t *)Frens::f_malloc(512);
+        UINT br = 0;
+        if (vf && buf && f_open(vf, path, FA_READ) == FR_OK)
+        {
+            for (unsigned s = 0; s < NG_BACKUP_SECTORS; s++)
+                if (f_read(vf, buf, 512, &br) != FR_OK || br != 512 || memcmp(buf, bytes + s * 512, 512))
+                    bad++;
+            f_close(vf);
+        }
+        else
+            bad = NG_BACKUP_SECTORS;
+        Frens::f_free(buf);
+        Frens::f_free(vf);
+    }
+    printf("Backup RAM check: %u sectors differ from the file\n", bad);
+    const uint64_t verify = Frens::time_us() - tv;
+    (void)t1;
+#else
+    const uint64_t verify = 0;
+#endif
+    printf("Backup RAM %s %s (%u sectors, %lu ms)\n", ok ? "saved to" : "NOT saved to", path, sectors,
+           (unsigned long)((Frens::time_us() - t0 - verify) / 1000));
 }
 
 // a frame of the game's
@@ -1651,6 +1716,8 @@ static void backupLoad(int g)
     backupGame = -1;
     backupDirty = backupWanted = false;
     backupQuiet = 0;
+    backupOnCard = false;
+    memset(backupSectors, 0, sizeof(backupSectors));
     if (!mvsLoaded || !backupRam)
         return;
     char path[48];
@@ -1670,7 +1737,10 @@ static void backupLoad(int g)
     Frens::f_free(fil);
     if (!ok)
         memset(backupRam, 0, n);
+    backupOnCard = ok; // (else the first save writes all of it)
     (void)ng_backup_written(); // nothing to save yet
+    uint32_t none[NG_BACKUP_SECTORS / 32] = {};
+    ng_backup_sectors(none);
     backupGame = g;
 }
 
@@ -1781,9 +1851,11 @@ static void writeConfig()
                            mvsClock[2], mvsClock[4], mvsClock[5], mvsClock[6]);
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
     UINT bw = 0;
-    if (fil && f_open(fil, CFG_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK)
+    // over what is there (its cluster kept: a backup RAM save writes it too)
+    if (fil && f_open(fil, CFG_FILE, FA_WRITE | FA_OPEN_ALWAYS) == FR_OK)
     {
-        f_write(fil, buf, (UINT)n, &bw);
+        if (f_write(fil, buf, (UINT)n, &bw) == FR_OK && bw == (UINT)n)
+            f_truncate(fil);
         f_close(fil);
     }
     Frens::f_free(fil);
@@ -1840,6 +1912,7 @@ static void uniApply()
         uint8_t *b = (uint8_t *)backupRam;
         b[2] = (uint8_t)uniRegion;
         b[3] = 0x80;
+        backupSectors[0] |= 1; // (saved with the game's next change)
     }
     else
     {
@@ -1876,6 +1949,7 @@ static void uniTick()
     uint8_t *b = (uint8_t *)backupRam;
     b[2] = (uint8_t)uniRegion;
     b[3] = 0x80;
+    backupSectors[0] |= 1;
     uniPowerCycle = true;
     printf("UniBIOS: the backup RAM set up; region %s, the machine turned off and on\n", regionWords[uniRegion]);
 }

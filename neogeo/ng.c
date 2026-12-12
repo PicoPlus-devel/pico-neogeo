@@ -544,6 +544,7 @@ static void backup_w(unsigned a, uint16_t v, uint16_t mask)
     {
         *w = n;
         ng.backup_written |= (a & 0xff00) ? NG_BACKUP_ANY | NG_BACKUP_GAME : NG_BACKUP_ANY;
+        ng.backup_sectors[(a >> 14) & 3] |= 1u << ((a >> 9) & 31);
     }
 }
 
@@ -551,6 +552,7 @@ void ng_set_backup_ram(uint16_t *words)
 {
     ng.backup = words;
     ng.backup_written = 0;
+    memset(ng.backup_sectors, 0, sizeof(ng.backup_sectors));
 }
 
 int ng_backup_written(void)
@@ -558,6 +560,15 @@ int ng_backup_written(void)
     const int w = ng.backup_written;
     ng.backup_written = 0;
     return w;
+}
+
+void ng_backup_sectors(uint32_t sectors[NG_BACKUP_SECTORS / 32])
+{
+    for (unsigned i = 0; i < NG_BACKUP_SECTORS / 32; i++)
+    {
+        sectors[i] |= ng.backup_sectors[i];
+        ng.backup_sectors[i] = 0;
+    }
 }
 
 void ng_set_dips(unsigned on)

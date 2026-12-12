@@ -157,12 +157,17 @@ void ng_memcard_format(uint8_t *card);
  * ng_backup_written(): what has changed since it was last asked (and
  * clears it): NG_BACKUP_ANY, and NG_BACKUP_GAME for a change past the
  * first 256 bytes - the BIOS's own, where it counts the frames and the play
- * time every frame - such as a high score or the soft DIP switches. */
+ * time every frame - such as a high score or the soft DIP switches.
+ * ng_backup_sectors(): the 512-byte sectors changed since it was last asked
+ * (bit n of sectors[n / 32] sector n), added to sectors[], and cleared - the
+ * ones to write to the card. */
 #define NG_BACKUP_WORDS 0x8000u
+#define NG_BACKUP_SECTORS 128u
 #define NG_BACKUP_ANY 1
 #define NG_BACKUP_GAME 2
 void ng_set_backup_ram(uint16_t *words);
 int ng_backup_written(void);
+void ng_backup_sectors(uint32_t sectors[NG_BACKUP_SECTORS / 32]);
 /* The MVS's DIP switches on, bit n switch n + 1 (1 the BIOS's setting mode,
  * 2 VS cabinet, 3 mahjong panel, 4-5 cabinet number, 6 link, 7 free play,
  * 8 freeze); 0 (all off) the default. */

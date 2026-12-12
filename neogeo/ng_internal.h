@@ -112,6 +112,7 @@ typedef struct
     /* the MVS (ng_rom_t.mvs) */
     uint16_t *backup;        /* NG_BACKUP_WORDS (ng_set_backup_ram) */
     uint8_t backup_written;  /* changed since ng_backup_written() */
+    uint32_t backup_sectors[NG_BACKUP_SECTORS / 32]; /* changed since ng_backup_sectors() */
     uint8_t dips;            /* the DIP switches on (ng_set_dips) */
     uint64_t wd_kick;        /* the watchdog's last kick (68000 cycles) */
     ng_rtc_t rtc;
