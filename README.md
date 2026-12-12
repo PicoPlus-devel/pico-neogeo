@@ -25,11 +25,20 @@ No ROM or BIOS data is included in this repository or its releases.
 - BIOS files go in `/bios/` on the SD card, the folder the other emulators of this family use for theirs. They are also accepted in `/roms/neogeo/`, which is searched when `/bios/` does not have them.
   - `uni-bios.rom`, or the archive that contains it, such as `uni-bios-40.zip` (in `/bios/` its name must contain "uni" and "bios").
   - For arcade mode on the MVS hardware only (see below): `sfix.sfix` and `sm1.sm1` (128 KB each), as loose files or in MAME's `neogeo.zip`. Each is taken from the first place that has it: a loose file in `/bios/`, `neogeo.zip` in `/bios/`, a loose file in `/roms/neogeo/`, `neogeo.zip` in `/roms/neogeo/`. The other files of `neogeo.zip` are not used.
-- Games, in either of two formats in `/roms/neogeo/`:
+- Games, in any of these formats in `/roms/neogeo/`:
   - Darksoft format: one folder per game, named after the MAME set (for example `/roms/neogeo/mslug/`), holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0`, optionally `vromb0`, and `fpga`. Darksoft's shortened folder names (such as `brningfh` for `burningfh`) are recognised.
   - NeoSD format: one `.neo` file per game, with the MAME set name in parentheses at the end of the file name, as NeoSD names them (for example `/roms/neogeo/Metal Slug (mslug).neo`). Neo Geo CD `.neo` files are not supported.
-  - When a game is present in both formats, the Darksoft folder is used.
-- The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a Darksoft folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file beside it (`/roms/neogeo/mslug.NGO`). This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
+  - MAME format: the set's zip, named after the set (for example `/roms/neogeo/mslug.zip`), or its files unpacked into a folder named after the set (`/roms/neogeo/mslug/`).
+    - **Supported sets:** non-merged, split and merged. A split clone's zip needs its parent's zip, or its parent's unpacked folder, in the same folder. The clones in a merged zip are listed as games of their own.
+    - **How the files are found:** in a zip by their CRC, so older MAME file names work too. In a folder by their name.
+    - **Checks:** each file's CRC is checked while the copy is made. A missing or damaged file is named on the screen.
+    - **Sets MAME's list lacks,** such as new homebrew releases, are read from the `neogeo.xml` file their zip carries, or else from their files' usual names (`.p1`, `.s1`, `.m1`, `.v1`, `.c1` and so on).
+    - **The BIOS:** `neogeo.zip` and zips with "bios" in their name are not games.
+    - **Not supported yet:**
+      - sets that MAME stores encrypted, such as the later KOF and Metal Slug games: use their Darksoft or NeoSD version;
+      - Fatal Fury 2 and Super Sidekicks, which check a protection chip that is not emulated yet.
+  - When a game is present in more than one format, the first of these is used: Darksoft folder, unpacked MAME folder, `.neo` file, MAME zip.
+- The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file or a zip beside it (`/roms/neogeo/mslug.NGO`). Over the Fruit Jam's SD card interface this takes about 0.75 MB a second from Darksoft's files, and about 20% longer from MAME's: Metal Slug from its MAME zip about 42 seconds, The King of Fighters '98 about 2 minutes 20 seconds. This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
 
 ## Memory card
 
@@ -80,4 +89,4 @@ hosttest/build.sh                                       # -> hosttest/ng_host
 
 ## Licence
 
-pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence) and miniz (public domain, the Unlicense). The host harness also uses ymfm (BSD-3-Clause) as a reference.
+pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). The host harness also uses ymfm (BSD-3-Clause) as a reference.

@@ -32,8 +32,13 @@ The first argument is the game:
 - **A Darksoft folder**, such as `$ROMS/mslug`, holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0` and, for some games, `vromb0`. The folder name must be the MAME set name.
 - **A NeoSD `.neo` file**, such as `"$ROMS/Metal Slug (mslug).neo"`. The set name is taken from the parentheses at the end of the file name.
 - **An optimized copy**, `<set>.NGO`, as the board writes it (see below).
+- **A MAME set**: its zip, such as `$ROMS/mslug.zip`, or its files unpacked into a folder named after the set. `ng_host` first makes the game's optimized copy from it (`ngmame.c`, as the board does), in the `--out` folder as `mame.NGO`, and then runs that copy.
+  - **How the files are read:** `neogeo/ng_mame.h`, generated from MAME's software list, says how each set's files load. A set the list lacks is read from the `neogeo.xml` its zip carries, or else from the files' usual names (`.p1`, `.s1`, `.m1`, `.v1`, `.c1`, and so on).
+  - **Where they are looked for:** files are found in a zip by their CRC, and in a folder by their name. A clone's missing files are looked for in its parent's zip or folder beside it.
+  - **Patches:** kof98 and mslugx receive the patches that Darksoft's sets carry.
+  - **Encrypted sets** are not read yet.
 
-The BIOS is UniBIOS. By default `ng_host` looks for `uni-bios-40.zip` or `uni-bios.rom` in the folder above the game's folder. `--bios FILE` gives it explicitly.
+The BIOS is UniBIOS. By default `ng_host` looks for `uni-bios-40.zip` or `uni-bios.rom` in the folder above the game's folder, or for a MAME zip in the zip's folder. `--bios FILE` gives it explicitly.
 
 ## Example: one minute of Metal Slug
 
@@ -201,6 +206,8 @@ The following options reproduce a board's limits, and do change the output:
 | Option | Effect |
 |---|---|
 | `--make-ngo FILE` | Writes the game's optimized copy to FILE and stops. |
+| `--mame-set NAME` | A MAME set's name, when the zip's or folder's name is not the set's. |
+| `--mame-parent PATH` | One more zip or folder to look for a MAME set's files in (up to two). |
 | `--bios FILE` | The BIOS: `uni-bios.rom`, or a zip that contains it. |
 | `--memcard FILE` | Puts an AES memory card (2 KB) in the slot: FILE if it exists, else a new, formatted card. The card is saved to FILE at the end if it is new or the game changed it. Holding A+B+C+D during the boot opens the UniBIOS memory card manager. |
 | `--mvs NAME` | Runs the game on the MVS, the arcade board, instead of the AES. NAME is the BIOS in `neogeo.zip` (MAME's set: `sp-s2.sp1` Europe, `sp-u2.sp1` USA, `vs-bios.rom` Japan, and others), or `uni` for the UniBIOS on the MVS. `sfix.sfix` and `sm1.sm1` come from the same zip. The emulated board is MAME's for the game sets: an MV-1 with one slot and a memory card. Coins are inputs `100000` (player 1) and `200000` (player 2) for `--keys`; in `--live` the Select key (5) inserts a coin, F2 is the test button and 9 the service coin. |
@@ -241,6 +248,13 @@ The board starts each game from an optimized copy, `<set>.NGO`, which it writes 
 
 ./hosttest/ng_host mslug.NGO 3600 --bios $ROMS/uni-bios-40.zip --start 1800 --play 1900
 #   mslug.NGO: mslug, data CRC 13005600 (as written)
+```
+
+From MAME's zip the copy holds the same data; only the source files' dates in its header differ:
+
+```sh
+./hosttest/ng_host $ROMS/mslug.zip 0 --make-ngo mslug.NGO
+#   mslug.NGO: mslug, 26884 KB, data CRC 13005600, 0.35 s (27 MB inflated, 1 times a file from its start again)
 ```
 
 The data CRC printed by both is the one the board logs when it makes the copy, so the board's file and the PC's can be compared. A game started from its copy gives the same pictures and sound as from its Darksoft folder. The file format is described in `ngo.h`.

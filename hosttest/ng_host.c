@@ -6,8 +6,11 @@
  *   ./hosttest/ng_host <set-dir> <frames> [options]
  *
  * <set-dir> is a Darksoft folder (prom, crom0, srom, m1rom, vroma0,
- * vromb0 if the set has it), a NeoSD .neo file, or a game's optimized copy
- * (<set>.NGO, ngo.h).
+ * vromb0 if the set has it), a NeoSD .neo file, a game's optimized copy
+ * (<set>.NGO, ngo.h), or a MAME set: its zip (<set>.zip) or its files
+ * unpacked into a folder (ngmame.h). A MAME set is made into its optimized
+ * copy first, in the --out folder (or --make-ngo FILE), as the board makes
+ * it; its parent's zip or folder is looked for beside it.
  * The BIOS is UniBIOS: --bios FILE (the .rom, or a .zip holding
  * uni-bios.rom), by default uni-bios-40.zip or uni-bios.rom beside the
  * folder. See hosttest/README.md for examples.
@@ -53,6 +56,9 @@
  *   --make-ngo FILE  write the folder's optimized copy (ngo.h) to FILE and
  *                  stop; the game's argument may be such a file instead of
  *                  a folder (the BIOS then from the file's folder's parent)
+ *   --mame-set NAME  a MAME set's name, when its zip's or folder's is not
+ *   --mame-parent PATH  one more zip or folder to look for its files in
+ *                  (up to 2)
  *   --ramlog FILE N  append the 68000's RAM (64 KB, big-endian) every N frames
  *   --poke A=V     from --play's frame on, the RAM byte at 68000 address A
  *                  set to V before every frame (up to 8; the paging study's
@@ -116,6 +122,7 @@
  * The summary at the end gives the host time per frame of the core and of
  * the synthesis (build with OPT=-O2 for timings).
  */
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,6 +137,8 @@
 #include "ng_vcache.h"
 #include "ng_ymfm.h"
 #include "ngo.h"
+#include "ngmame.h"
+#include "ng_games.h"
 #ifdef HOST_SDL
 #include "host_sdl.h"
 #endif
@@ -520,7 +529,9 @@ static void usage(void)
                     "       [--mvs NAME] [--neogeo-zip FILE] [--backup FILE] [--backup-poke F:OFS=V] [--dips HEX] [--rtc T]\n"
                     "       [--cpager CACHE_KB,PAGE_KB[,STATIC_KB]] [--card spi|sdio12|sdio20] [--slack MS]\n"
                     "       [--popins FILE]\n"
-                    "<set-dir> may also be a game's optimized copy, <set>.NGO\n"
+                    "       [--mame-set NAME] [--mame-parent PATH]\n"
+                    "<set-dir> may also be a game's optimized copy, <set>.NGO, a .neo file, or a MAME set\n"
+                    "(its zip, or its files in a folder)\n"
                     "with --live, <frames> 0 runs until the window is closed\n");
     exit(2);
 }
@@ -722,6 +733,177 @@ static int make_ngo_file(const char *dir, const char *out)
     return 0;
 }
 
+/* ------------------------------------------------------------------------- */
+/* MAME's sets (ngmame.h) on the PC's disk                                    */
+/* ------------------------------------------------------------------------- */
+static FILE *mame_fh[16];
+
+static int mame_open(void *ctx, const char *path, uint32_t *size, uint32_t *stamp)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return -1;
+    for (int i = 0; i < 16; i++)
+        if (!mame_fh[i])
+        {
+            if (!(mame_fh[i] = fopen(path, "rb")))
+                return -1;
+            *size = (uint32_t)st.st_size;
+            *stamp = fat_stamp(&st);
+            return i;
+        }
+    return -1;
+}
+
+static int mame_read(void *ctx, int h, uint32_t ofs, void *buf, uint32_t n)
+{
+    return fseek(mame_fh[h], (long)ofs, SEEK_SET) == 0 && fread(buf, 1, n, mame_fh[h]) == n;
+}
+
+static void mame_close(void *ctx, int h)
+{
+    fclose(mame_fh[h]);
+    mame_fh[h] = NULL;
+}
+
+static int mame_list(void *ctx, const char *dir, void (*each)(void *, const char *, uint32_t, uint32_t), void *arg)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return 0;
+    struct dirent *e;
+    while ((e = readdir(d)))
+    {
+        char p[4096];
+        struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+        if (stat(p, &st) == 0 && S_ISREG(st.st_mode))
+            each(arg, e->d_name, (uint32_t)st.st_size, fat_stamp(&st));
+    }
+    closedir(d);
+    return 1;
+}
+
+static void *mame_alloc(uint32_t n)
+{
+    return malloc(n);
+}
+
+static FILE *mame_out; /* the copy being made */
+
+static int mame_write(void *ctx, uint32_t ofs, const void *buf, uint32_t n)
+{
+    return fseek(mame_out, (long)ofs, SEEK_SET) == 0 && fwrite(buf, 1, n, mame_out) == n;
+}
+
+/* a MAME set: a zip, or a folder without Darksoft's prom (and not a copy
+ * or a .neo) */
+static int is_mame(const char *path)
+{
+    const size_t n = strlen(path);
+    struct stat st;
+    char p[4096];
+    if (n > 4 && !strcasecmp(path + n - 4, ".zip"))
+        return 1;
+    snprintf(p, sizeof(p), "%s/prom", path);
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode) && stat(p, &st) != 0;
+}
+
+/* The MAME set at src made into its optimized copy, out; the set's name
+ * into set. 0: failed. */
+static int make_mame_ngo(const char *src, const char *set_arg, const char *const *extra, int nextra, const char *out,
+                         char *set, size_t set_len)
+{
+    char name[256], dir[4096];
+    snprintf(dir, sizeof(dir), "%s", src);
+    size_t l = strlen(dir);
+    while (l > 1 && dir[l - 1] == '/')
+        dir[--l] = 0;
+    const char *b = strrchr(dir, '/');
+    snprintf(name, sizeof(name), "%s", b ? b + 1 : dir);
+    l = strlen(name);
+    if (l > 4 && !strcasecmp(name + l - 4, ".zip"))
+        name[l - 4] = 0;
+    if (b)
+        dir[b - dir] = 0;
+    else
+        strcpy(dir, ".");
+    if (set_arg)
+        snprintf(name, sizeof(name), "%s", set_arg);
+    int g = -1;
+    for (int i = 0; i < NG_GAME_COUNT && g < 0; i++)
+        if (!strcasecmp(ng_games[i].name, name))
+            g = i;
+    /* where its files are: its own zip or folder, its parent's beside it */
+    static char places[4][4096];
+    const char *where[4];
+    int nwhere = 0;
+    snprintf(places[nwhere], sizeof(places[0]), "%s", src);
+    where[nwhere] = places[nwhere];
+    nwhere++;
+    if (g >= 0 && ng_games[g].parent >= 0)
+    {
+        struct stat st;
+        const char *pn = ng_games[ng_games[g].parent].name;
+        snprintf(places[nwhere], sizeof(places[0]), "%s/%s.zip", dir, pn);
+        if (stat(places[nwhere], &st) != 0)
+            snprintf(places[nwhere], sizeof(places[0]), "%s/%s", dir, pn);
+        if (stat(places[nwhere], &st) == 0)
+        {
+            where[nwhere] = places[nwhere];
+            nwhere++;
+        }
+    }
+    for (int i = 0; i < nextra && nwhere < 4; i++)
+        where[nwhere++] = extra[i];
+    const ngm_fs_t fs = {NULL, mame_open, mame_read, mame_close, mame_list, mame_alloc, free};
+    char err[160];
+    const double t0 = now_s();
+    ngm_t *m = g >= 0 ? ngm_open(&fs, ng_games[g].mame_first, ng_games[g].mame_count, ng_games[g].mame, where, nwhere,
+                                 0, err, sizeof(err))
+                      : ngm_open(&fs, 0, 0, NG_MAME_NONE, where, nwhere, 0, err, sizeof(err));
+    if (!m)
+    {
+        fprintf(stderr, "%s: %s\n", src, err);
+        return 0;
+    }
+    snprintf(set, set_len, "%.15s", g >= 0 ? ng_games[g].name : ngm_name(m)[0] ? ngm_name(m) : name);
+    printf("%s: MAME set %s (%s)%s%s%s, from", src, set,
+           g >= 0 ? (ng_games[g].mame_count ? "MAME's table" : "not in MAME's table") : "not in the table",
+           ngm_title(m)[0] ? ": " : "", ngm_title(m), ngm_maker(m)[0] ? "," : "");
+    if (ngm_maker(m)[0])
+        printf(" %s %s,", ngm_year(m), ngm_maker(m));
+    for (int i = 0; i < nwhere; i++)
+        printf(" %s", where[i]);
+    printf("\n");
+    uint32_t size[NGO_REGIONS], stamp[NGO_REGIONS];
+    ngm_sizes(m, size, stamp);
+    ngo_header_t h;
+    ngo_layout(&h, set, size, stamp);
+    FILE *o = fopen(out, "wb");
+    if (!o)
+    {
+        perror(out);
+        ngm_close(m);
+        return 0;
+    }
+    static uint8_t buf[256 * 1024];
+    mame_out = o; /* the io's ctx is the ngm_t, which ngm_read() takes */
+    const ngo_io_t io = {m, ngm_read, mame_write, NULL, buf, sizeof(buf)};
+    const char *err2 = ngo_make(&io, &h);
+    if (fclose(o) != 0 && !err2)
+        err2 = "write";
+    uint32_t restarts = 0, inflated = 0;
+    ngm_counts(m, &restarts, &inflated);
+    if (err2)
+        fprintf(stderr, "%s: %s failed%s%s\n", out, err2, ngm_error(m)[0] ? ": " : "", ngm_error(m));
+    else
+        printf("%s: %s, %u KB, data CRC %08x, %.2f s (%u MB inflated, %u times a file from its start again)\n", out, set,
+               h.total >> 10, h.data_crc, now_s() - t0, inflated >> 20, restarts);
+    ngm_close(m);
+    return !err2;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3)
@@ -746,7 +928,8 @@ int main(int argc, char **argv)
     unsigned mask = NG_SYNTH_ALL;
     const char *video_path = NULL;
     int continue_every = 0, ramlog_every = 0, npokes = 0, right_bias = 0;
-    const char *make_ngo = NULL;
+    const char *make_ngo = NULL, *mame_set = NULL, *mame_extra[2];
+    int nmame_extra = 0;
     const char *ramlog_path = NULL;
     uint32_t poke_a[8];
     uint8_t poke_v[8];
@@ -818,6 +1001,10 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "--make-ngo") && more)
             make_ngo = argv[++i];
+        else if (!strcmp(a, "--mame-set") && more)
+            mame_set = argv[++i];
+        else if (!strcmp(a, "--mame-parent") && more && nmame_extra < 2)
+            mame_extra[nmame_extra++] = argv[++i];
         else if (!strcmp(a, "--right"))
             right_bias = 1;
         else if (!strcmp(a, "--continue") && more)
@@ -906,7 +1093,44 @@ int main(int argc, char **argv)
             usage();
     }
 
-    if (make_ngo)
+    /* a MAME set: made into its optimized copy, which then runs */
+    static char mame_ngo[4096];
+    if (is_mame(dir))
+    {
+        char set[16];
+        if (make_ngo)
+            return make_mame_ngo(dir, mame_set, mame_extra, nmame_extra, make_ngo, set, sizeof(set)) ? 0 : 1;
+        mkdir(outdir, 0755);
+        snprintf(mame_ngo, sizeof(mame_ngo), "%s/mame.NGO", outdir);
+        if (!make_mame_ngo(dir, mame_set, mame_extra, nmame_extra, mame_ngo, set, sizeof(set)))
+            return 1;
+        /* the BIOS (and neogeo.zip) beside the zip or the folder, not the copy */
+        static char bios_dir[4096], bios_at[4096 + 32], zip_at[4096 + 32];
+        snprintf(bios_dir, sizeof(bios_dir), "%s", dir);
+        size_t bl = strlen(bios_dir);
+        while (bl > 1 && bios_dir[bl - 1] == '/')
+            bios_dir[--bl] = 0;
+        char *slash = strrchr(bios_dir, '/');
+        if (slash)
+            *slash = 0;
+        else
+            strcpy(bios_dir, ".");
+        struct stat bst;
+        if (!bios_path)
+        {
+            snprintf(bios_at, sizeof(bios_at), "%s/uni-bios-40.zip", bios_dir);
+            if (stat(bios_at, &bst) != 0)
+                snprintf(bios_at, sizeof(bios_at), "%s/uni-bios.rom", bios_dir);
+            bios_path = bios_at;
+        }
+        if (!neogeo_zip)
+        {
+            snprintf(zip_at, sizeof(zip_at), "%s/neogeo.zip", bios_dir);
+            neogeo_zip = zip_at;
+        }
+        dir = mame_ngo;
+    }
+    else if (make_ngo)
         return make_ngo_file(dir, make_ngo);
     /* an optimized copy or a .neo file instead of a folder: the BIOS as for
      * a folder beside it */

@@ -77,6 +77,7 @@
 #include "ng_synth.h"
 #include "ng_vcache.h"
 #include "ng_placeholder.h"
+#include "ngmame.h"
 #include "ngo.h"
 #include "sdstream.h"
 
@@ -121,8 +122,9 @@
 #define SAVEDIR GAMESAVEDIR "/NEOGEO" // the game chosen last
 #define LASTSET_FILE SAVEDIR "/LASTSET.TXT"
 
-// The list of games starts the one selected after this long without input.
-#define CHOOSER_TIMEOUT_FRAMES (10 * 60)
+// The list of games never starts one by itself (0): a game not in flash yet
+// is copied there first, which takes up to a minute and a half.
+#define CHOOSER_TIMEOUT_FRAMES 0
 
 // 1: print the time spent per part of a frame over the serial console every
 // 5 seconds. For measuring a board.
@@ -300,10 +302,12 @@ static void screenText(int col, int row, const char *s, uint16_t fg, uint16_t bg
 #define SCR_FILE rgb(255, 255, 255)
 
 // ---------------------------------------------------------------------------
-// The games on the card: a folder of ROMROOT named after a MAME set of
-// ng_games.h, holding Darksoft's files. The game starts from its optimized
-// copy beside them (<SET>.NGO, ngo.h), made the first time it is started and
-// again when the files change; a folder with only the copy is a game too.
+// The games on the card, in ROMROOT: a folder named after a MAME set of
+// ng_games.h holding Darksoft's files, a NeoSD .neo file, or a MAME set - its
+// zip, or its files unpacked into a folder named after it (ngmame.h). The
+// game starts from its optimized copy (<SET>.NGO, ngo.h), in its folder or
+// beside its file, made the first time it is started and again when its
+// files change; a folder with only the copy is a game too.
 // ---------------------------------------------------------------------------
 enum Region
 {
@@ -322,6 +326,15 @@ static const char *const *const regionFile = ngo_source;
 static const char *const regionName[R_COUNT] = {"program", "Z80 program", "fix layer", "graphics", "samples",
                                                 "samples B"};
 
+// Where a game's data is; when a set is there twice, the lower one is listed.
+enum GameSrc : uint8_t
+{
+    SRC_DARKSOFT, // a folder of Darksoft's files (or, ngoOnly, only the copy)
+    SRC_MAMEDIR,  // a folder of MAME's files
+    SRC_NEO,      // a .neo file
+    SRC_ZIP,      // a MAME zip: its own, or for a merged set's clone its parent's
+};
+
 #define MAX_GAMES 256
 struct Game
 {
@@ -334,7 +347,8 @@ struct Game
     int16_t pic;             // its carousel picture: 0 not looked for, 1 there, -1 none
     char title[61];          // what the list shows (gameTitle())
     char sub[19];            // year and maker, or for another version the folder
-    char neo[80];            // a .neo file in ROMROOT instead of a folder; "": a folder
+    char neo[80];            // a .neo file or a zip in ROMROOT instead of a folder; "": a folder
+    GameSrc src;
     uint32_t neoOfs[R_COUNT]; // its regions in that file
 };
 static Game *games = nullptr; // MAX_GAMES of them, in PSRAM
@@ -463,6 +477,254 @@ static bool probeGame(const char *set, Game *g)
     return ok && sizesOk(g->size);
 }
 
+// ---------------------------------------------------------------------------
+// MAME's sets (ngmame.h): the card through FatFs. Its buffers in PSRAM.
+// ---------------------------------------------------------------------------
+static void *psramAlloc(uint32_t size);
+static void psramFree(void *p);
+static bool hasWord(const char *name, const char *word);
+
+#define NGM_HANDLES (NGM_STREAMS + 2)
+static FIL *ngmFil[NGM_HANDLES];
+
+// The scan's: ROMROOT's entries, read once (each lookup of a name reads the
+// directory from its start: a card with hundreds of zips took 20-50 ms a zip
+// to stat, open and look for a parent). ngmKnown: the zip being probed, its
+// size and date without a lookup.
+struct RootEntry
+{
+    char name[sizeof(Game::neo)];
+    uint32_t size, stamp;
+    bool dir;
+};
+#define MAX_ROOT_ENTRIES 1024
+static RootEntry *rootList;
+static int rootCount;
+static const FILINFO *ngmKnown;
+
+static bool rootHas(const char *name, bool dir)
+{
+    for (int i = 0; i < rootCount; i++)
+        if (rootList[i].dir == dir && strcasecmp(rootList[i].name, name) == 0)
+            return true;
+    return false;
+}
+
+static int ngmOpen(void *, const char *path, uint32_t *size, uint32_t *stamp)
+{
+    for (int i = 0; i < NGM_HANDLES; i++)
+        if (!ngmFil[i])
+        {
+            const bool known = ngmKnown && strncmp(path, ROMROOT "/", sizeof(ROMROOT)) == 0 &&
+                               strcmp(path + sizeof(ROMROOT), ngmKnown->fname) == 0;
+            FILINFO *fno = known ? nullptr : (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+            FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
+            const FILINFO *info = known ? ngmKnown : fno;
+            const bool ok = info && f && (known || f_stat(path, fno) == FR_OK) && !(info->fattrib & AM_DIR) &&
+                            f_open(f, path, FA_READ) == FR_OK;
+            if (ok)
+            {
+                *size = (uint32_t)info->fsize;
+                *stamp = ((uint32_t)info->fdate << 16) | info->ftime;
+                ngmFil[i] = f;
+            }
+            else
+                Frens::f_free(f);
+            Frens::f_free(fno);
+            return ok ? i : -1;
+        }
+    return -1;
+}
+
+static int ngmRead(void *, int h, uint32_t ofs, void *buf, uint32_t n)
+{
+    FIL *f = ngmFil[h];
+    UINT br = 0;
+    // each file read on from where it is: no seek (FatFs walks a file's
+    // clusters from its start to seek back)
+    return (f_tell(f) == ofs || f_lseek(f, ofs) == FR_OK) && f_read(f, buf, n, &br) == FR_OK && br == n;
+}
+
+static void ngmClose(void *, int h)
+{
+    f_close(ngmFil[h]);
+    Frens::f_free(ngmFil[h]);
+    ngmFil[h] = nullptr;
+}
+
+static int ngmList(void *, const char *dir, void (*each)(void *, const char *, uint32_t, uint32_t), void *arg)
+{
+    DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    const bool ok = d && fno && f_opendir(d, dir) == FR_OK;
+    if (ok)
+    {
+        while (f_readdir(d, fno) == FR_OK && fno->fname[0])
+            if (!(fno->fattrib & AM_DIR))
+                each(arg, fno->fname, (uint32_t)fno->fsize, ((uint32_t)fno->fdate << 16) | fno->ftime);
+        f_closedir(d);
+    }
+    Frens::f_free(fno);
+    Frens::f_free(d);
+    return ok;
+}
+
+static void *ngmAlloc(uint32_t n)
+{
+    return psramAlloc(n);
+}
+
+static const ngm_fs_t ngmFs = {nullptr, ngmOpen, ngmRead, ngmClose, ngmList, ngmAlloc, psramFree};
+
+// A MAME set's places: its zip (for a merged set's clone its parent's) or
+// its folder, then its parent's zip or folder when the card has one.
+static int mameWhere(const Game &g, char (*buf)[96], const char **where)
+{
+    int n = 0;
+    snprintf(buf[n], 96, ROMROOT "/%s", g.src == SRC_ZIP ? g.neo : g.folder);
+    where[n] = buf[n];
+    n++;
+    if (g.id < 0 || ng_games[g.id].parent < 0)
+        return n;
+    const char *pn = ng_games[ng_games[g.id].parent].name;
+    FILINFO *fno = rootList ? nullptr : (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    // during the scan from its list of ROMROOT, else from the card
+    auto has = [&](bool dir) {
+        if (rootList)
+            return rootHas(buf[n] + sizeof(ROMROOT), dir);
+        return fno && f_stat(buf[n], fno) == FR_OK && !(fno->fattrib & AM_DIR) == !dir;
+    };
+    snprintf(buf[n], 96, ROMROOT "/%s.zip", pn);
+    bool there = strcasecmp(buf[n], buf[0]) != 0 && has(false);
+    if (!there)
+    {
+        snprintf(buf[n], 96, ROMROOT "/%s", pn);
+        there = has(true);
+    }
+    Frens::f_free(fno);
+    if (there)
+    {
+        where[n] = buf[n];
+        n++;
+    }
+    return n;
+}
+
+// g's MAME set (ngm_open()); probe: only whether its files are there
+static ngm_t *mameOpen(const Game &g, bool probe, char *err, size_t errLen)
+{
+    char buf[2][96];
+    const char *where[2];
+    const int n = mameWhere(g, buf, where);
+    const int kind = g.id >= 0 ? ng_games[g.id].mame : NG_MAME_NONE;
+    const int count = g.id >= 0 ? ng_games[g.id].mame_count : 0;
+    return ngm_open(&ngmFs, count ? ng_games[g.id].mame_first : 0, count, count ? kind : NG_MAME_NONE, where, n,
+                    probe, err, (uint32_t)errLen);
+}
+
+// A MAME set (g's src, folder, neo and id set): its files all there, its
+// sizes as the machine takes them. A set the table does not have takes its
+// name from its neogeo.xml, and the title, year and maker as well. err:
+// why not. keep: the set left open there (when it is one).
+static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
+{
+    ngm_t *m = mameOpen(*g, true, err, errLen);
+    if (!m)
+        return false;
+    ngm_sizes(m, g->size, g->stamp);
+    if (g->id < 0 && ngm_name(m)[0])
+    {
+        snprintf(g->folder, sizeof(g->folder), "%s", ngm_name(m));
+        g->id = (int16_t)findSet(g->folder);
+    }
+    gameNames(*g);
+    if (g->id < 0 && ngm_title(m)[0])
+    {
+        const char *alt = strstr(ngm_title(m), " / ");
+        snprintf(g->title, sizeof(g->title), "%.*s", alt ? (int)(alt - ngm_title(m)) : (int)strlen(ngm_title(m)),
+                 ngm_title(m));
+        snprintf(g->sub, sizeof(g->sub), "%s %s", ngm_year(m), ngm_maker(m));
+    }
+    // the copy's header holds 15 letters of the set's name
+    bool ok = true;
+    if (!g->folder[0])
+        ok = snprintf(err, errLen, "no set name: rename it to its MAME set's") < 0;
+    else if (strlen(g->folder) > 15)
+        ok = snprintf(err, errLen, "the set's name %s is too long (15 letters at most)", g->folder) < 0;
+    else if (!sizesOk(g->size))
+        ok = snprintf(err, errLen, "too large for this board") < 0;
+    if (ok && keep)
+        *keep = m;
+    else
+        ngm_close(m);
+    return ok;
+}
+
+// The games a zip of ROMROOT holds: a MAME set, known by the zip's name, its
+// neogeo.xml or its files' names, and in a merged set's zip its clones too.
+// neogeo.zip and the BIOS zips are not games.
+static void addGame();
+static uint32_t zipsProbed, zipProbeUs; // the scan's (its summary line)
+static void probeZip(const FILINFO *fno)
+{
+    const size_t len = strlen(fno->fname);
+    if (len < 5 || strcasecmp(fno->fname + len - 4, ".zip") != 0 || strcasecmp(fno->fname, "neogeo.zip") == 0 ||
+        hasWord(fno->fname, "bios"))
+        return;
+    if (len >= sizeof(Game::neo))
+    {
+        printf("%s: the name is too long\n", fno->fname);
+        return;
+    }
+    Game &g = games[ngames];
+    memset(&g, 0, sizeof(g));
+    g.src = SRC_ZIP;
+    g.pic = -1;
+    strcpy(g.neo, fno->fname);
+    if (len - 4 < sizeof(g.folder))
+        snprintf(g.folder, sizeof(g.folder), "%.*s", (int)(len - 4), fno->fname);
+    g.id = (int16_t)(g.folder[0] ? findSet(g.folder) : -1);
+    if (g.id >= 0)
+        strcpy(g.folder, ng_games[g.id].name); // MAME's name, not Darksoft's short form
+    else
+        g.folder[0] = 0; // from its neogeo.xml, else none
+    char err[96];
+    ngm_t *m = nullptr;
+    const uint64_t t0 = Frens::time_us();
+    zipsProbed++;
+    ngmKnown = fno;
+    const bool found = probeMame(&g, err, sizeof(err), &m);
+    ngmKnown = nullptr;
+    if (!found)
+    {
+        zipProbeUs += (uint32_t)(Frens::time_us() - t0);
+        printf("%s: %s\n", fno->fname, err);
+        return;
+    }
+    const int parent = g.id;
+    addGame();
+    // a merged zip: the clones it holds
+    for (int c = 0; parent >= 0 && c < NG_GAME_COUNT && ngames < MAX_GAMES; c++)
+    {
+        const ng_game_t &e = ng_games[c];
+        if (e.parent != parent || !e.mame_count || !ngm_holds(m, e.mame_first, e.mame_count))
+            continue;
+        Game &k = games[ngames];
+        memset(&k, 0, sizeof(k));
+        k.src = SRC_ZIP;
+        k.pic = -1;
+        k.id = (int16_t)c;
+        strcpy(k.neo, fno->fname);
+        snprintf(k.folder, sizeof(k.folder), "%s", e.name);
+        if (probeMame(&k, err, sizeof(err)))
+            addGame();
+        else
+            printf("%s: %s: %s\n", fno->fname, e.name, err);
+    }
+    ngm_close(m);
+    zipProbeUs += (uint32_t)(Frens::time_us() - t0);
+}
+
 // A NeoSD .neo file: its header (a Neo Geo CD's .neo is not a cartridge),
 // its set's name from its own name, the sizes as the machine takes them.
 // MAME's table names the game; one it does not know shows the header's name.
@@ -495,6 +757,7 @@ static bool probeNeo(const FILINFO *fno, Game *g)
     if (ok)
     {
         strcpy(g->neo, fno->fname);
+        g->src = SRC_NEO;
         g->id = (int16_t)findSet(g->folder);
         g->pic = -1;
         for (int r = 0; r < R_COUNT; r++)
@@ -517,8 +780,9 @@ static bool probeNeo(const FILINFO *fno, Game *g)
     return ok;
 }
 
-// games[ngames], just probed: listed, unless its set is there already. A
-// folder goes before a .neo file of the same set.
+// games[ngames], just probed: listed, unless its set is there already. Of
+// the same set the lower GameSrc is listed: Darksoft's folder, a MAME folder,
+// a .neo file, a zip.
 static void addGame()
 {
     Game &n = games[ngames];
@@ -526,7 +790,7 @@ static void addGame()
         if (strcasecmp(games[j].folder, n.folder) == 0)
         {
             printf("%s: the set %s is there already\n", n.neo[0] ? n.neo : n.folder, n.folder);
-            if (games[j].neo[0] && !n.neo[0])
+            if (n.src < games[j].src)
                 games[j] = n;
             return;
         }
@@ -535,44 +799,93 @@ static void addGame()
 
 static void scanGames()
 {
+    const uint64_t t0 = Frens::time_us();
     ngames = 0;
+    zipsProbed = zipProbeUs = 0;
     // one more than listed: room to probe and to sort in (PSRAM, not the
     // stack)
     if (!games && !(games = (Game *)Frens::f_malloc(sizeof(Game) * (MAX_GAMES + 1))))
         return;
     DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
     FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
-    if (d && fno && f_opendir(d, ROMROOT) == FR_OK)
+    // ROMROOT's entries first (rootList), then each probed
+    rootList = (RootEntry *)Frens::f_malloc(sizeof(RootEntry) * MAX_ROOT_ENTRIES);
+    rootCount = 0;
+    if (d && fno && rootList && f_opendir(d, ROMROOT) == FR_OK)
     {
-        while (f_readdir(d, fno) == FR_OK && fno->fname[0] && ngames < MAX_GAMES)
+        while (f_readdir(d, fno) == FR_OK && fno->fname[0])
         {
+            if (strlen(fno->fname) >= sizeof(RootEntry::name))
+                printf("%s: the name is too long\n", fno->fname);
+            else if (rootCount == MAX_ROOT_ENTRIES)
+            {
+                printf(ROMROOT ": more than %d entries, the rest left out\n", MAX_ROOT_ENTRIES);
+                break;
+            }
+            else
+            {
+                RootEntry &e = rootList[rootCount++];
+                strcpy(e.name, fno->fname);
+                e.size = (uint32_t)fno->fsize;
+                e.stamp = ((uint32_t)fno->fdate << 16) | fno->ftime;
+                e.dir = fno->fattrib & AM_DIR;
+            }
+        }
+        f_closedir(d);
+    }
+    const uint32_t listMs = (uint32_t)((Frens::time_us() - t0) / 1000);
+    {
+        for (int i = 0; i < rootCount && ngames < MAX_GAMES; i++)
+        {
+            const RootEntry &re = rootList[i];
+            strcpy(fno->fname, re.name);
+            fno->fsize = re.size;
+            fno->fdate = (WORD)(re.stamp >> 16);
+            fno->ftime = (WORD)re.stamp;
+            fno->fattrib = re.dir ? AM_DIR : 0;
             Game &g = games[ngames];
             if (!(fno->fattrib & AM_DIR))
             {
                 if (probeNeo(fno, &g))
                     addGame();
+                else
+                    probeZip(fno);
                 continue;
             }
             // "menu": the Darksoft cartridge's own menu, not a game
             if (strlen(fno->fname) >= sizeof(Game::folder) || strcasecmp(fno->fname, "menu") == 0)
                 continue;
-            memset(&g, 0, sizeof(g));
-            g.id = (int16_t)findSet(fno->fname);
-            strcpy(g.folder, fno->fname);
-            g.pic = -1;
-            gameNames(g);
+            auto fresh = [&](GameSrc src) {
+                memset(&g, 0, sizeof(g));
+                g.id = (int16_t)findSet(fno->fname);
+                strcpy(g.folder, fno->fname);
+                g.pic = -1;
+                g.src = src;
+                gameNames(g);
+            };
+            fresh(SRC_DARKSOFT);
             if (probeGame(g.folder, &g))
                 addGame();
-            else if (probeNgo(g.folder, &g))
-            {
-                g.ngoOnly = true;
-                addGame();
-            }
             else
-                printf("%s: not a complete Darksoft folder\n", fno->fname);
+            {
+                // MAME's files unpacked, or only the copy
+                char err[96];
+                fresh(SRC_MAMEDIR);
+                if (probeMame(&g, err, sizeof(err)))
+                    addGame();
+                else if (fresh(SRC_DARKSOFT), probeNgo(g.folder, &g))
+                {
+                    g.ngoOnly = true;
+                    addGame();
+                }
+                else
+                    printf("%s: neither Darksoft's files nor a MAME set (%s)\n", fno->fname, err);
+            }
         }
-        f_closedir(d);
     }
+    Frens::f_free(rootList);
+    rootList = nullptr;
+    rootCount = 0;
     Frens::f_free(fno);
     Frens::f_free(d);
     // by title, A to Z
@@ -584,8 +897,13 @@ static void scanGames()
             games[j] = games[j - 1];
             games[j - 1] = t;
         }
+    static const char *const srcName[] = {"Darksoft", "MAME folder", ".neo", "zip"};
     for (int i = 0; i < ngames; i++)
-        printf("%-10s %-40s %lu KB\n", gameSet(i), gameTitle(i), (unsigned long)(gameBytes(i) / 1024));
+        printf("%-10s %-40s %6lu KB  %s\n", gameSet(i), gameTitle(i), (unsigned long)(gameBytes(i) / 1024),
+               games[i].ngoOnly ? "copy only" : srcName[games[i].src]);
+    printf("%d games in %lu ms (the folder's list %lu ms, %lu zips looked into: %lu ms)\n", ngames,
+           (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)listMs, (unsigned long)zipsProbed,
+           (unsigned long)(zipProbeUs / 1000));
 }
 
 // ---------------------------------------------------------------------------
@@ -955,6 +1273,9 @@ static void drawNoGamesScreen()
         row++;
         screenText(1, row++, "or its NeoSD .neo file, such as", SCR_FG, SCR_BG);
         screenText(3, row++, ROMROOT "/Metal Slug (mslug).neo", SCR_FILE, SCR_BG);
+        row++;
+        screenText(1, row++, "or its MAME zip, such as", SCR_FG, SCR_BG);
+        screenText(3, row++, ROMROOT "/mslug.zip", SCR_FILE, SCR_BG);
     }
     screenText(1, 26, "SELECT+START opens settings, which", SCR_HI, SCR_BG);
     screenText(1, 27, "can enter USB drive mode.", SCR_HI, SCR_BG);
@@ -1626,11 +1947,14 @@ struct NgoMake
     FIL *src, *out;
     int srcRegion; // the region src is open for, or -1
     uint32_t shownKB;
+    ngm_t *mame; // a MAME set's files (ngmame.h), else nullptr
 };
 
 static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
 {
     NgoMake *m = (NgoMake *)ctx;
+    if (m->mame)
+        return ngm_read(m->mame, r, ofs, buf, n);
     const Game &g = games[m->g];
     const int file = g.neo[0] ? 0 : r; // a .neo file holds all the regions
     if (m->srcRegion != file)
@@ -1716,11 +2040,25 @@ static const char *ensureNgo(int g)
     screenText(-1, 18, "Preparing the game for this board", SCR_FG, SCR_BG); // below the bar (lines 124-133)
     screenText(-1, 19, "(the first time only)...", SCR_FG, SCR_BG);
     printf("Making %s: %lu KB\n", path, (unsigned long)(h.total / 1024));
-    NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, ~0u};
+    NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, ~0u, nullptr};
     uint8_t *buf = (uint8_t *)psramAlloc(NGO_BUFFER);
     const char *failed = nullptr;
     bool contiguous = false;
-    if (!m.src || !m.out || !buf)
+    static char why[39]; // a MAME set's reason (the failure screen's line, 38 letters)
+    const bool mame = games[g].src == SRC_MAMEDIR || games[g].src == SRC_ZIP;
+    if (mame)
+    {
+        char err[96];
+        if (!(m.mame = mameOpen(games[g], false, err, sizeof(err))))
+        {
+            printf("%s: %s\n", path, err);
+            snprintf(why, sizeof(why), "%s", err);
+            failed = why;
+        }
+    }
+    if (failed)
+        ;
+    else if (!m.src || !m.out || !buf)
         failed = "It does not fit this board's PSRAM.";
     else if (f_open(m.out, path, FA_READ | FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
         failed = "Its copy could not be made on the SD card.";
@@ -1735,14 +2073,30 @@ static const char *ensureNgo(int g)
         if (!failed)
         {
             const ngo_io_t io = {&m, ngoRead, ngoWrite, ngoProgress, buf, NGO_BUFFER};
-            if (const char *why = ngo_make(&io, &h))
-                failed = strcmp(why, "read") == 0 ? "Its files could not be read." : "Its copy could not be written.";
+            if (const char *made = ngo_make(&io, &h))
+            {
+                failed = strcmp(made, "read") == 0 ? "Its files could not be read." : "Its copy could not be written.";
+                if (m.mame && ngm_error(m.mame)[0])
+                {
+                    printf("%s: %s\n", path, ngm_error(m.mame));
+                    snprintf(why, sizeof(why), "%s", ngm_error(m.mame));
+                    failed = why;
+                }
+            }
         }
         if (f_close(m.out) != FR_OK && !failed)
             failed = "Its copy could not be written.";
     }
     if (m.srcRegion >= 0)
         f_close(m.src);
+    if (m.mame)
+    {
+        uint32_t restarts = 0, inflated = 0;
+        ngm_counts(m.mame, &restarts, &inflated);
+        printf("  MAME set: %lu MB inflated, %lu times a file from its start again\n",
+               (unsigned long)(inflated >> 20), (unsigned long)restarts);
+        ngm_close(m.mame);
+    }
     psramFree(buf);
     Frens::f_free(m.out);
     Frens::f_free(m.src);
@@ -2366,15 +2720,16 @@ static void fpsLogFrame(uint32_t work, bool drawn)
             const uint32_t torn = tornRowsLog;
             static uint32_t tornLast = 0;
             const int n = snprintf(fplLine, 320,
-                                   "fps: frame %lu, drawn %lu of 300, late %lu, dropped %lu, core0 us avg %lu max %lu, holds %lu (%lu ms), undrawn %lu, underruns %lu; torn rows %lu; starts seen at most %lu frames apart, off by %lu us (%lu with 16683 us), frame %lu ns\r\n",
+                                   "fps: frame %lu, drawn %lu of 300, late %lu, dropped %lu, core0 us avg %lu max %lu, holds %lu (%lu ms, longest %lu ms), undrawn %lu, underruns %lu; torn rows %lu; starts seen at most %lu frames apart, off by %lu us (%lu with 16683 us), frame %lu ns\r\n",
                                    (unsigned long)frameCount, (unsigned long)fpsl.drawn, (unsigned long)fpsl.late,
                                    (unsigned long)fpsl.dropped, (unsigned long)(fpsl.workSum / 300),
                                    (unsigned long)fpsl.workMax, (unsigned long)(cpst.holds - fpsl.holds0),
                                    (unsigned long)((cpst.holdUs - fpsl.holdUs0) / 1000),
-                                   (unsigned long)(cpst.undrawn - fpsl.undrawn0), (unsigned long)(u - fpsl.underruns0),
+                                   (unsigned long)(cpst.holdMaxUs / 1000), (unsigned long)(cpst.undrawn - fpsl.undrawn0), (unsigned long)(u - fpsl.underruns0),
                                    (unsigned long)(torn - tornLast), (unsigned long)syncAgeMax, (unsigned long)syncErrMax,
                                    (unsigned long)syncErrOldMax, (unsigned long)displayFrameNs());
             tornLast = torn;
+            cpst.holdMaxUs = 0; // (the longest hold of each line's 300 frames)
             syncAgeMax = syncErrMax = syncErrOldMax = 0;
             fplLen = n < 0 ? 0 : n > 319 ? 319 : (uint32_t)n;
             fplAt = 0;

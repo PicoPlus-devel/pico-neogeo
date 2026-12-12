@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Generates the Neo-Geo game table and the L0 shrink table.
+"""Generates the Neo-Geo game table, the MAME files table and the L0 shrink
+table.
 
     tools/mkneogeo.py <mame-dir> <out-dir> [romsets.xml]
 
-<mame-dir> holds MAME's src/mame/snk/neogeo.cpp (commit in MAME_COMMIT).
-Writes <out-dir>/ng_games.h (every GAME() line: set name, parent, year,
-maker, title without the NGM/NGH codes, machine) and <out-dir>/ng_l0.h (the
-first 64 KB of the 000-lo.lo vertical shrink table, generated as ares does).
+<mame-dir> holds MAME's src/mame/snk/neogeo.cpp and hash/neogeo.xml (or
+neogeo.xml beside it), of the commit in MAME_COMMIT. Writes:
+  - <out-dir>/ng_games.h: every GAME() line (set name, parent, year, maker,
+    title without the NGM/NGH codes, machine), then the cartridges of
+    MAME's software list that neogeo.cpp lacks (homebrew); per game how
+    MAME's files of it load (enum ng_mame_kind) and its steps in ng_mame.h.
+  - <out-dir>/ng_mame.h: the steps that load each set's MAME files into the
+    regions (from the software list: file, CRC, size, region, offset, how).
+    Only the sets whose files need no decryption have them.
+  - <out-dir>/ng_l0.h: the first 64 KB of the 000-lo.lo vertical shrink
+    table, generated as ares does.
 
 romsets.xml, MiSTer's list of the Darksoft pack's folders (it lies in the
 pack's NeoGeo folder), adds what MAME's names miss:
@@ -84,6 +92,158 @@ def darksoft_extras(path, names):
     return aliases, extras
 
 
+# MAME's software list: its areas as the regions (ngo.h's order), the slot
+# types (the cartridge's chip) as what loading its files takes.
+AREA_REGION = {'maincpu': 'P', 'audiocpu': 'M1', 'fixed': 'S', 'sprites': 'C',
+               'ymsnd:adpcma': 'VA', 'ymsnd:adpcmb': 'VB'}
+REGIONS = ['P', 'M1', 'S', 'C', 'VA', 'VB']
+SKIP_AREAS = {'mcu'}  # ridhero, lbowling, trally: the MCU, which the machine does not run
+KINDS = ['NONE', 'PLAIN', 'KOF98', 'MSLUGX', 'PROT', 'LATER']
+LOADS = ['FILE', 'BYTE16', 'BYTE32', 'CONTINUE', 'IGNORE', 'FILL']
+
+
+def slot_kind(slot):
+    """how a cartridge of this slot type loads from MAME's files"""
+    if slot == '-':
+        return 'PLAIN'
+    if slot == 'rom_kof98':
+        return 'KOF98'  # the program scrambled, then the run-time protection
+    if slot == 'rom_mslugx':
+        return 'MSLUGX'  # plain files, a run-time protection Darksoft patches out
+    if slot == 'rom_fatfur2':
+        return 'PROT'   # plain files, a run-time protection
+    return 'LATER'      # encrypted: CMC, SMA, PCM2, PVC, KOF 2002, bootlegs
+
+
+def softlist_steps(name, body):
+    """the loading steps of a set: (region, load, offset, size, crc, file name)"""
+    steps = []
+    for area, ab in re.findall(r'<dataarea name="([^"]+)"[^>]*>(.*?)</dataarea>', body, re.S):
+        if area in SKIP_AREAS:
+            continue
+        reg = AREA_REGION[area]
+        last = None  # the load of the file a continue goes on with
+        for r in re.findall(r'<rom ([^>]*)/>', ab):
+            a = dict(re.findall(r'(\w+)="([^"]*)"', r))
+            flag = a.get('loadflag', 'load')
+            size = int(a['size'], 16)
+            ofs = int(a.get('offset', '0'), 16)
+            if flag == 'fill' or a.get('status') == 'nodump':  # dragonsh's sram.v1: zeros
+                steps.append((reg, 'FILL', ofs, size, int(a.get('value', '0'), 0), ''))
+                continue
+            if flag == 'ignore':
+                steps.append((reg, 'IGNORE', 0, size, 0, ''))
+                continue
+            if flag == 'continue':
+                assert last, name
+                steps.append((reg, 'CONTINUE', ofs ^ 1 if last == ('P', 'BYTE16') else ofs, size, 0, ''))
+                continue
+            # the program as its files store it (the 68000's words byte-swapped,
+            # as Darksoft's prom): load16_word_swap as it is, load16_byte to
+            # the other byte of the word
+            how = {('P', 'load16_word_swap'): 'FILE', ('P', 'load16_byte'): 'BYTE16',
+                   ('C', 'load16_byte'): 'BYTE16', ('C', 'load32_byte'): 'BYTE32'}.get(
+                (reg, flag), 'FILE' if flag == 'load' and reg not in ('P', 'C') else None)
+            if how is None:
+                sys.exit('%s: %s loads %s, not handled' % (name, area, flag))
+            last = (reg, how)
+            steps.append((reg, how, ofs ^ 1 if last == ('P', 'BYTE16') else ofs, size,
+                          int(a['crc'], 16), a['name']))
+    return steps
+
+
+def softlist(path):
+    """[dict] of MAME's software list, its cartridges in order"""
+    text = re.sub(r'<!--.*?-->', '', open(path, encoding='utf-8').read(), flags=re.S)
+    out = []
+    for name, attrs, body in re.findall(r'<software name="([^"]+)"([^>]*)>(.*?)</software>', text, re.S):
+        attr = dict(re.findall(r'(\w+)="([^"]*)"', attrs))
+        slot = dict(re.findall(r'<feature name="([^"]+)" value="([^"]*)"', body)).get('slot', '-')
+        kind = slot_kind(slot)
+        get = lambda tag: (re.search(r'<%s>(.*?)</%s>' % (tag, tag), body, re.S) or [None, ''])[1]
+        out.append(dict(name=name, parent=attr.get('cloneof', ''), kind=kind,
+                        year=re.sub(r'\D.*', '', get('year')) or '0',
+                        maker=html_text(get('publisher')), title=clean_title(html_text(get('description'))),
+                        not_working=attr.get('supported') == 'no',
+                        steps=softlist_steps(name, body) if kind != 'LATER' else []))
+    return out
+
+
+def html_text(t):
+    return t.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>').replace('&quot;', '"').replace('&apos;', "'")
+
+
+def kind_enum():
+    """enum ng_mame_kind, in both headers (ngmame.c includes only ng_mame.h)"""
+    return ('// How a game\'s MAME files load (MAME\'s software list, its slot type):\n'
+            '//   NONE   not a cartridge of MAME\'s list\n'
+            '//   PLAIN  as they are (ng_mame.h)\n'
+            '//   KOF98  the program scrambled; Darksoft\'s patch for its protection\n'
+            '//   MSLUGX as they are; Darksoft\'s patch for its protection (older\n'
+            '//          MAME\'s, and the chip\'s address moved)\n'
+            '//   PROT   as they are, but the game checks a run-time protection the\n'
+            '//          machine does not have (fatfury2, ssideki)\n'
+            '//   LATER  encrypted (CMC, SMA, PCM2, PVC, KOF 2002, bootlegs): no steps\n'
+            '#ifndef NG_MAME_KIND_DEFINED\n#define NG_MAME_KIND_DEFINED\n'
+            'enum ng_mame_kind\n{\n' + ''.join('    NG_MAME_%s,\n' % k for k in KINDS) + '};\n#endif\n\n')
+
+
+def write_mame(path, commit, games, soft):
+    """ng_mame.h: the loading steps of the games that have them, the files'
+    names in one pool"""
+    names, pool = {}, bytearray()
+    rows = []
+    for g in games:
+        sl = soft.get(g['name'])
+        g['mame_first'], g['mame_count'] = len(rows), 0
+        if not sl or not sl['steps']:
+            continue
+        for reg, how, ofs, size, crc, fname in sl['steps']:
+            if fname and fname not in names:
+                names[fname] = len(pool)
+                pool += fname.encode() + b'\0'
+            rows.append((crc, ofs, size, names.get(fname, 0xffff), reg, how))
+        g['mame_count'] = len(sl['steps'])
+        assert g['mame_count'] < 256 and len(rows) < 65536
+    assert len(pool) < 65535
+    with open(path, 'w') as f:
+        f.write('// Generated by tools/mkneogeo.py from MAME\'s software list hash/neogeo.xml\n'
+                '// (CC0-1.0), commit %s. Do not edit.\n' % commit)
+        f.write('#ifndef NG_MAME_H\n#define NG_MAME_H\n\n#include <stdint.h>\n\n')
+        f.write(kind_enum())
+        f.write('// The regions, in ngo.h\'s order\nenum ng_mame_region\n{\n' +
+                ''.join('    NG_MR_%s,\n' % r for r in REGIONS) + '};\n\n')
+        f.write('// How a step loads, at offset in its region:\n'
+                '//   FILE      the file\'s next size bytes as they are\n'
+                '//   BYTE16    ... to every second byte (offset, offset + 2, ...)\n'
+                '//   BYTE32    ... to every fourth byte\n'
+                '//   CONTINUE  the previous file\'s next size bytes, loaded as it was\n'
+                '//   IGNORE    the previous file\'s next size bytes skipped\n'
+                '//   FILL      size bytes of the value in crc\n'
+                '// The program is stored as its files hold it (the 68000\'s words\n'
+                '// byte-swapped, as Darksoft\'s prom), its byte-wide files at\n'
+                '// offset ^ 1 already.\nenum ng_mame_load\n{\n' +
+                ''.join('    NG_ML_%s,\n' % l for l in LOADS) + '};\n\n')
+        f.write('typedef struct\n{\n    uint32_t crc;    // the file\'s CRC-32 (FILL: the value)\n'
+                '    uint32_t offset; // in the region\n    uint32_t size;\n'
+                '    uint16_t name;   // the file\'s name in ng_mame_names, 0xffff: none\n'
+                '    uint8_t region;  // enum ng_mame_region\n    uint8_t load;    // enum ng_mame_load\n'
+                '} ng_mame_step_t;\n\n')
+        f.write('#define NG_MAME_STEP_COUNT %d\n\n' % len(rows))
+        f.write('// ng_games[].mame_first, mame_count: a game\'s steps, in order\n'
+                'static const ng_mame_step_t ng_mame_steps[NG_MAME_STEP_COUNT] = {\n')
+        for crc, ofs, size, n, reg, how in rows:
+            f.write('    {0x%08x, 0x%07x, 0x%07x, %d, NG_MR_%s, NG_ML_%s},\n' % (crc, ofs, size, n, reg, how))
+        f.write('};\n\n')
+        f.write('static const char ng_mame_names[%d] =\n' % (len(pool) + 1))
+        parts = pool.split(b'\0')[:-1]
+        for i in range(0, len(parts), 6):
+            # \\000, three digits: a name may begin with a digit
+            f.write('    "' + ''.join(x.decode() + '\\000' for x in parts[i:i + 6]) + '"\n')
+        f.write('    ;\n\n#endif\n')
+    return len(rows), len(pool)
+
+
 def main():
     if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
@@ -101,12 +261,24 @@ def main():
         games.append(dict(year=year.rstrip('?'), name=name, parent=parent, machine=machine,
                           maker=maker, title=clean_title(title),
                           not_working='MACHINE_NOT_WORKING' in flags))
+    for x in (os.path.join(mame, 'hash', 'neogeo.xml'), os.path.join(mame, 'neogeo.xml')):
+        if os.path.exists(x):
+            soft_path = x
+            break
+    else:
+        sys.exit('no hash/neogeo.xml in ' + mame)
+    soft_list = softlist(soft_path)
+    soft = {g['name']: g for g in soft_list}
+    driver = {g['name'] for g in games}
+    games += [dict(year=g['year'], name=g['name'], parent=g['parent'], machine='neobase', maker=g['maker'],
+                   title=g['title'], not_working=g['not_working']) for g in soft_list if g['name'] not in driver]
     aliases = []
     if len(sys.argv) == 4:
         aliases, extras = darksoft_extras(sys.argv[3], [g['name'] for g in games])
         games += extras
     names = [g['name'] for g in games]
     machines = sorted({g['machine'] for g in games}, key=lambda m: (m != 'neobase', m))
+    steps, pool = write_mame(os.path.join(outdir, 'ng_mame.h'), commit, games, soft)
     with open(os.path.join(outdir, 'ng_games.h'), 'w') as f:
         f.write('// Generated by tools/mkneogeo.py from MAME neogeo.cpp (BSD-3-Clause), commit %s.\n' % commit)
         f.write('// Do not edit.\n#ifndef NG_GAMES_H\n#define NG_GAMES_H\n\n#include <stdint.h>\n\n')
@@ -114,6 +286,7 @@ def main():
         for m in machines:
             f.write('    NG_M_%s,\n' % m.upper())
         f.write('    NG_M_COUNT\n};\n\n')
+        f.write(kind_enum())
         f.write('static const char *const ng_machine_names[NG_M_COUNT] = {\n')
         for m in machines:
             f.write('    %s,\n' % c_str(m))
@@ -121,14 +294,18 @@ def main():
         f.write('typedef struct\n{\n    const char *name;   // MAME set name = Darksoft folder name (see ng_game_aliases)\n'
                 '    const char *title;\n    const char *maker;\n    uint16_t year;\n'
                 '    int16_t parent;     // index, -1 for a parent set\n'
-                '    uint8_t machine;    // enum ng_machine\n    uint8_t not_working;\n} ng_game_t;\n\n')
+                '    uint8_t machine;    // enum ng_machine\n    uint8_t not_working;\n'
+                '    uint16_t mame_first; // its steps in ng_mame_steps (ng_mame.h)\n'
+                '    uint8_t mame_count;\n    uint8_t mame;       // enum ng_mame_kind\n} ng_game_t;\n\n')
         f.write('#define NG_GAME_COUNT %d\n\n' % len(games))
         f.write('static const ng_game_t ng_games[NG_GAME_COUNT] = {\n')
         for g in games:
             p = names.index(g['parent']) if g['parent'] in names else -1
-            f.write('    {%s, %s, %s, %s, %d, NG_M_%s, %d},\n' % (
+            sl = soft.get(g['name'])
+            f.write('    {%s, %s, %s, %s, %d, NG_M_%s, %d, %d, %d, NG_MAME_%s},\n' % (
                 c_str(g['name']), c_str(g['title']), c_str(g['maker']), g['year'], p,
-                g['machine'].upper(), int(g['not_working'])))
+                g['machine'].upper(), int(g['not_working']), g['mame_first'], g['mame_count'],
+                sl['kind'] if sl else 'NONE'))
         f.write('};\n\n')
         f.write('// Darksoft folder names for longer MAME names (from MiSTer\'s romsets.xml)\n'
                 'typedef struct\n{\n    const char *folder;\n    int16_t game; // ng_games[]\n} ng_alias_t;\n\n')
@@ -149,7 +326,13 @@ def main():
         for i in range(0, 65536, 32):
             f.write('    ' + ','.join('0x%02x' % b for b in l0[i:i + 32]) + ',\n')
         f.write('};\n\n#endif\n')
-    print('%d games, %d machines, %d Darksoft names -> %s' % (len(games), len(machines), len(aliases), outdir))
+    print('%d games (%d from the software list only), %d machines, %d Darksoft names -> %s' % (
+        len(games), len([g for g in soft_list if g['name'] not in driver]), len(machines), len(aliases), outdir))
+    kinds = {}
+    for g in soft_list:
+        kinds[g['kind']] = kinds.get(g['kind'], 0) + 1
+    print('software list: %d cartridges %s; %d loading steps, %d bytes of file names' % (
+        len(soft_list), ' '.join('%s %d' % kv for kv in sorted(kinds.items())), steps, pool))
     for a, m in aliases:
         print('  %-10s = %s' % (a, m))
 
