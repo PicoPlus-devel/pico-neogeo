@@ -87,6 +87,8 @@ tools/mkpictures.py /path/to/roms/neogeo /path/to/roms/neogeo/uni-bios-40.zip ne
 
 Copy the resulting `neogeo` folder to `/metadata/neogeo` on the SD card. It holds one file per game, `images/128/<first letter>/<set>.555`. `tools/mkpictures.py` runs each game's attract mode on the host up to the frame listed for it in `tools/pictures.txt`, usually its title screen, and stores that frame at 128 x 96 pixels. It takes Darksoft folders and `.neo` files; `--sheet FILE.ppm` also writes all pictures to one image for checking. A game without a picture, or whose frame shows nothing because its copy protection is not emulated yet, is shown with a placeholder. Without the `/metadata/neogeo/images/128` folder the list shows titles only.
 
+The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: for each file and folder there, by its name, size and date, the games it holds. At the next start, entries that are unchanged are taken from this index instead of being read again, so a card with many games is listed quickly. A folder's date does not change when the files in it do, so a game listed from the index is checked again when it is started; if its files have changed, the new ones are used and the index is made anew at the next start. The index is also made anew after a firmware update. Deleting the file makes the board read every entry again.
+
 ## Building
 
 ```sh

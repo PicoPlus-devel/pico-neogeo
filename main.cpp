@@ -344,6 +344,7 @@ struct Game
     uint32_t size[R_COUNT];  // 0: no such file (R_VB only)
     uint32_t stamp[R_COUNT]; // the files' FAT date and time
     bool ngoOnly;            // no Darksoft files, only the optimized copy
+    bool fromIndex;          // listed from the scan's index: looked at again when started
     int16_t pic;             // its carousel picture: 0 not looked for, 1 there, -1 none
     char title[61];          // what the list shows (gameTitle())
     char sub[19];            // year and maker, or for another version the folder
@@ -429,6 +430,61 @@ static bool sizesOk(const uint32_t *size)
            size[R_C] >= 0x80 && size[R_S] && size[R_VA];
 }
 
+// A folder's files, from one pass over it: each lookup of a name reads the
+// folder, and ROMROOT up to it, from its start (a card with hundreds of
+// folders took several milliseconds a lookup, seven lookups a game).
+struct FolderFiles
+{
+    uint32_t size[R_COUNT], stamp[R_COUNT]; // Darksoft's files, 0: not there
+    uint32_t p1Size, p1Stamp;               // prom1
+    bool romsetXml;                         // its own romset.xml
+    bool ngo;                               // the optimized copy, <set>.NGO
+    int others;                             // the files that are not the copy
+};
+
+static bool listFolder(const char *set, FolderFiles *ff)
+{
+    memset(ff, 0, sizeof(*ff));
+    char path[64], copy[32];
+    snprintf(path, sizeof(path), ROMROOT "/%s", set);
+    snprintf(copy, sizeof(copy), "%s.NGO", set);
+    DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    const bool ok = d && fno && f_opendir(d, path) == FR_OK;
+    if (ok)
+    {
+        while (f_readdir(d, fno) == FR_OK && fno->fname[0])
+        {
+            if (fno->fattrib & AM_DIR)
+                continue;
+            const uint32_t stamp = ((uint32_t)fno->fdate << 16) | fno->ftime;
+            if (strcasecmp(fno->fname, copy) == 0)
+            {
+                ff->ngo = true;
+                continue;
+            }
+            ff->others++;
+            for (int r = 0; r < R_COUNT; r++)
+                if (strcasecmp(fno->fname, regionFile[r]) == 0)
+                {
+                    ff->size[r] = (uint32_t)fno->fsize;
+                    ff->stamp[r] = stamp;
+                }
+            if (strcasecmp(fno->fname, NGO_PROM1) == 0)
+            {
+                ff->p1Size = (uint32_t)fno->fsize;
+                ff->p1Stamp = stamp;
+            }
+            else if (strcasecmp(fno->fname, "romset.xml") == 0)
+                ff->romsetXml = true;
+        }
+        f_closedir(d);
+    }
+    Frens::f_free(fno);
+    Frens::f_free(d);
+    return ok;
+}
+
 // A folder with only the optimized copy: its header whole.
 static bool probeNgo(const char *set, Game *g)
 {
@@ -490,7 +546,7 @@ static bool romsetsTried;
 // the split (ngo_vb_split()) by the table, the folder's own romset.xml, or
 // MiSTer's romsets.xml. A folder the table does not know takes its title,
 // year and maker from either.
-static void darksoftSplit(const char *set, Game *g)
+static void darksoftSplit(const char *set, Game *g, bool ownXml)
 {
     char path[64];
     snprintf(path, sizeof(path), ROMROOT "/%s/romset.xml", set);
@@ -498,7 +554,7 @@ static void darksoftSplit(const char *set, Game *g)
     if (!own)
         return;
     ngo_romset_t *list = own + 1;
-    char *x = readText(path, 16 * 1024);
+    char *x = ownXml ? readText(path, 16 * 1024) : nullptr;
     const bool hasOwn = x && ngo_romset(x, nullptr, own);
     Frens::f_free(x);
     bool hasList = false;
@@ -523,41 +579,28 @@ static void darksoftSplit(const char *set, Game *g)
     Frens::f_free(own);
 }
 
-// A folder's files: all there, the sizes as the machine takes them.
-static bool probeGame(const char *set, Game *g)
+// A folder's Darksoft files (listFolder()): all there, the sizes as the
+// machine takes them.
+static bool probeGame(const char *set, Game *g, const FolderFiles &ff)
 {
-    char path[64];
-    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
-    bool ok = fno != nullptr;
-    for (int r = 0; r < R_COUNT && ok; r++)
+    bool ok = true;
+    for (int r = 0; r < R_COUNT; r++)
     {
-        snprintf(path, sizeof(path), ROMROOT "/%s/%s", set, regionFile[r]);
-        if (f_stat(path, fno) != FR_OK || fno->fsize == 0)
-        {
-            g->size[r] = g->stamp[r] = 0;
-            if (r != R_VB)
-                ok = false;
-            continue;
-        }
-        g->size[r] = (uint32_t)fno->fsize;
-        g->stamp[r] = ((uint32_t)fno->fdate << 16) | fno->ftime;
+        g->size[r] = ff.size[r];
+        g->stamp[r] = ff.size[r] ? ff.stamp[r] : 0;
+        if (!ff.size[r] && r != R_VB)
+            ok = false;
     }
-    // the program's rest in prom1, after prom (Darksoft's SMA and PVC games;
-    // only looked for there, each lookup reads the folder)
+    // the program's rest in prom1, after prom (Darksoft's SMA and PVC games)
     const int prot = g->id >= 0 ? ng_protection(ng_machine_names[ng_games[g->id].machine]) : NG_PROT_NONE;
-    if (ok && prot >= NG_PROT_SMA_KOF99)
+    if (ok && prot >= NG_PROT_SMA_KOF99 && ff.p1Size)
     {
-        snprintf(path, sizeof(path), ROMROOT "/%s/" NGO_PROM1, set);
-        if (f_stat(path, fno) == FR_OK && fno->fsize > 0)
-        {
-            g->p1Ofs = g->size[R_P];
-            g->size[R_P] += (uint32_t)fno->fsize;
-            g->stamp[R_P] ^= ((uint32_t)fno->fdate << 16) | fno->ftime;
-        }
+        g->p1Ofs = g->size[R_P];
+        g->size[R_P] += ff.p1Size;
+        g->stamp[R_P] ^= ff.p1Stamp;
     }
-    Frens::f_free(fno);
     if (ok && !g->size[R_VB])
-        darksoftSplit(set, g);
+        darksoftSplit(set, g, ff.romsetXml);
     return ok && sizesOk(g->size);
 }
 
@@ -864,21 +907,275 @@ static bool probeNeo(const FILINFO *fno, Game *g)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// The scan's index, SAVEDIR/GAMES.IDX: what each entry of ROMROOT gave at the
+// last scan (its games as probed, before addGame() leaves out a set listed
+// twice), by the entry's name, size and date. An entry found as it was is
+// not looked into again, so a card with hundreds of games is listed in a
+// fraction of a second instead of several seconds. A folder's own date does
+// not change when the files in it do: a game from the index is looked at
+// again when it is started (recheckGame()), and a folder that gave no game is
+// looked into at every scan. Made anew when the firmware changes (a hash of
+// it) and when ROMROOT/romsets.xml does. Written header last: one cut short
+// has none and is not used.
+// ---------------------------------------------------------------------------
+#define INDEX_FILE SAVEDIR "/GAMES.IDX"
+#define INDEX_VERSION 1
+#define INDEX_MAX_RECS (2 * MAX_GAMES)
+struct IndexHead
+{
+    char magic[4]; // "NGIX"
+    uint32_t version, ident, gameSize, keys, recs;
+};
+struct IndexKey
+{
+    char name[sizeof(Game::neo)]; // the entry of ROMROOT
+    uint32_t size, stamp;
+    uint16_t first, count; // its games in the records
+    uint8_t dir;
+    uint8_t pad[3];
+};
+struct ScanIndex
+{
+    IndexKey *keys;
+    Game *recs;
+    int nkeys, nrecs;
+};
+static ScanIndex idxOld, idxNew; // the card's (valid or none), the one being made
+static bool idxFull;             // more records than INDEX_MAX_RECS: not written
+static int idxCur = -1;          // idxNew's key being probed
+static bool scanReplay;          // games from the index: their messages not again
+static int recheckFor = -1;      // recheckGame()'s game
+static bool recheckFound, recheckChanged;
+
+static void indexFree(ScanIndex &x)
+{
+    Frens::f_free(x.keys);
+    Frens::f_free(x.recs);
+    x = ScanIndex{};
+}
+
+// The firmware's hash (its table of games and the code that probes), and
+// romsets.xml's size and date
+static uint32_t indexIdent()
+{
+    uint32_t h = 2166136261u ^ (INDEX_VERSION << 16) ^ (uint32_t)sizeof(Game);
+    const uint32_t *p = (const uint32_t *)(const void *)&__flash_binary_start;
+    const uint32_t *e = p + (&__flash_binary_end - &__flash_binary_start) / 4;
+    for (; p < e; p++)
+        h = (h ^ *p) * 16777619u;
+    for (int i = 0; i < rootCount; i++)
+        if (!rootList[i].dir && strcasecmp(rootList[i].name, "romsets.xml") == 0)
+            h = ((h ^ rootList[i].size) * 16777619u ^ rootList[i].stamp) * 16777619u;
+    return h;
+}
+
+static bool indexRead(uint32_t ident)
+{
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    IndexHead h = {};
+    UINT br = 0;
+    bool ok = fil && f_open(fil, INDEX_FILE, FA_READ) == FR_OK;
+    if (!ok)
+    {
+        Frens::f_free(fil);
+        return false;
+    }
+    ok = f_read(fil, &h, sizeof(h), &br) == FR_OK && br == sizeof(h) && memcmp(h.magic, "NGIX", 4) == 0 &&
+         h.version == INDEX_VERSION && h.ident == ident && h.gameSize == sizeof(Game) && h.keys <= MAX_ROOT_ENTRIES &&
+         h.recs <= INDEX_MAX_RECS &&
+         f_size(fil) == sizeof(h) + h.keys * sizeof(IndexKey) + h.recs * sizeof(Game);
+    if (ok)
+    {
+        idxOld.keys = (IndexKey *)Frens::f_malloc(sizeof(IndexKey) * (h.keys ? h.keys : 1));
+        idxOld.recs = (Game *)Frens::f_malloc(sizeof(Game) * (h.recs ? h.recs : 1));
+        const UINT nk = h.keys * sizeof(IndexKey), nr = h.recs * sizeof(Game);
+        ok = idxOld.keys && idxOld.recs && f_read(fil, idxOld.keys, nk, &br) == FR_OK && br == nk &&
+             f_read(fil, idxOld.recs, nr, &br) == FR_OK && br == nr;
+    }
+    f_close(fil);
+    Frens::f_free(fil);
+    // what it holds as this firmware writes it
+    for (uint32_t k = 0; ok && k < h.keys; k++)
+    {
+        const IndexKey &x = idxOld.keys[k];
+        ok = memchr(x.name, 0, sizeof(x.name)) && (uint32_t)x.first + x.count <= h.recs;
+    }
+    for (uint32_t r = 0; ok && r < h.recs; r++)
+    {
+        const Game &g = idxOld.recs[r];
+        ok = g.id >= -1 && g.id < NG_GAME_COUNT && g.src <= SRC_ZIP && memchr(g.folder, 0, sizeof(g.folder)) &&
+             memchr(g.title, 0, sizeof(g.title)) && memchr(g.sub, 0, sizeof(g.sub)) && memchr(g.neo, 0, sizeof(g.neo));
+    }
+    if (!ok)
+    {
+        indexFree(idxOld);
+        printf(INDEX_FILE ": not usable, made anew\n");
+        return false;
+    }
+    idxOld.nkeys = (int)h.keys;
+    idxOld.nrecs = (int)h.recs;
+    return true;
+}
+
+static bool indexWrite(uint32_t ident)
+{
+    f_mkdir(GAMESAVEDIR);
+    f_mkdir(SAVEDIR);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    IndexHead h = {};
+    UINT bw = 0;
+    const UINT nk = (UINT)idxNew.nkeys * sizeof(IndexKey), nr = (UINT)idxNew.nrecs * sizeof(Game);
+    bool ok = fil && f_open(fil, INDEX_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
+    if (ok)
+    {
+        ok = f_write(fil, &h, sizeof(h), &bw) == FR_OK && bw == sizeof(h) &&
+             f_write(fil, idxNew.keys, nk, &bw) == FR_OK && bw == nk &&
+             f_write(fil, idxNew.recs, nr, &bw) == FR_OK && bw == nr && f_sync(fil) == FR_OK;
+        memcpy(h.magic, "NGIX", 4);
+        h.version = INDEX_VERSION;
+        h.ident = ident;
+        h.gameSize = sizeof(Game);
+        h.keys = (uint32_t)idxNew.nkeys;
+        h.recs = (uint32_t)idxNew.nrecs;
+        ok = ok && f_lseek(fil, 0) == FR_OK && f_write(fil, &h, sizeof(h), &bw) == FR_OK && bw == sizeof(h);
+        ok = f_close(fil) == FR_OK && ok;
+        if (!ok)
+            f_unlink(INDEX_FILE);
+    }
+    Frens::f_free(fil);
+    return ok;
+}
+
+// The card's key of an entry as it is now (in ROMROOT's order: the one after
+// the last found first), or -1
+static int indexFind(const RootEntry &re, int *cursor)
+{
+    auto same = [&](int k) {
+        const IndexKey &x = idxOld.keys[k];
+        return x.size == re.size && x.stamp == re.stamp && x.dir == (re.dir ? 1 : 0) && strcmp(x.name, re.name) == 0;
+    };
+    if (*cursor < idxOld.nkeys && same(*cursor))
+        return (*cursor)++;
+    for (int k = 0; k < idxOld.nkeys; k++)
+        if (same(k))
+        {
+            *cursor = k + 1;
+            return k;
+        }
+    return -1;
+}
+
 // games[ngames], just probed: listed, unless its set is there already. Of
 // the same set the lower GameSrc is listed: Darksoft's folder, a MAME folder,
 // a .neo file, a zip.
-static void addGame()
+static void listGame()
 {
     Game &n = games[ngames];
     for (int j = 0; j < ngames; j++)
         if (strcasecmp(games[j].folder, n.folder) == 0)
         {
-            printf("%s: the set %s is there already\n", n.neo[0] ? n.neo : n.folder, n.folder);
+            if (!scanReplay)
+                printf("%s: the set %s is there already\n", n.neo[0] ? n.neo : n.folder, n.folder);
             if (n.src < games[j].src)
                 games[j] = n;
             return;
         }
     ngames++;
+}
+
+// recheckGame()'s: what the entry gives now, for its game's set
+static void recheckGot()
+{
+    const Game &n = games[ngames];
+    Game &o = games[recheckFor];
+    if (strcasecmp(n.folder, o.folder) != 0)
+        return;
+    recheckFound = true;
+    const bool same = n.id == o.id && n.src == o.src && n.ngoOnly == o.ngoOnly && n.vbSplit == o.vbSplit &&
+                      n.p1Ofs == o.p1Ofs && !memcmp(n.size, o.size, sizeof(n.size)) &&
+                      !memcmp(n.stamp, o.stamp, sizeof(n.stamp)) && !memcmp(n.neoOfs, o.neoOfs, sizeof(n.neoOfs)) &&
+                      strcmp(n.neo, o.neo) == 0;
+    if (same)
+        return;
+    recheckChanged = true;
+    o.id = n.id;
+    o.src = n.src;
+    o.ngoOnly = n.ngoOnly;
+    o.vbSplit = n.vbSplit;
+    o.p1Ofs = n.p1Ofs;
+    memcpy(o.size, n.size, sizeof(o.size));
+    memcpy(o.stamp, n.stamp, sizeof(o.stamp));
+    memcpy(o.neoOfs, n.neoOfs, sizeof(o.neoOfs));
+    strcpy(o.neo, n.neo);
+}
+
+// games[ngames], just probed: into the index being made, and listed; when
+// a game is looked at again, compared instead
+static void addGame()
+{
+    if (recheckFor >= 0)
+    {
+        recheckGot();
+        return;
+    }
+    if (idxNew.keys && idxCur >= 0)
+    {
+        if (idxNew.nrecs < INDEX_MAX_RECS)
+        {
+            idxNew.recs[idxNew.nrecs++] = games[ngames];
+            idxNew.keys[idxCur].count++;
+        }
+        else
+            idxFull = true;
+    }
+    listGame();
+}
+
+// The games of an entry of ROMROOT (addGame() each)
+static void probeEntry(FILINFO *fno)
+{
+    Game &g = games[ngames];
+    if (!(fno->fattrib & AM_DIR))
+    {
+        if (probeNeo(fno, &g))
+            addGame();
+        else
+            probeZip(fno);
+        return;
+    }
+    // "menu": the Darksoft cartridge's own menu, not a game
+    if (strlen(fno->fname) >= sizeof(Game::folder) || strcasecmp(fno->fname, "menu") == 0)
+        return;
+    auto fresh = [&](GameSrc src) {
+        memset(&g, 0, sizeof(g));
+        g.id = (int16_t)findSet(fno->fname);
+        strcpy(g.folder, fno->fname);
+        g.pic = -1;
+        g.src = src;
+        gameNames(g);
+    };
+    fresh(SRC_DARKSOFT);
+    FolderFiles ff;
+    const bool listed = listFolder(g.folder, &ff);
+    if (listed && probeGame(g.folder, &g, ff))
+    {
+        addGame();
+        return;
+    }
+    // MAME's files unpacked (not when there is nothing but the copy), or only
+    // the copy
+    char err[96] = "no files";
+    fresh(SRC_MAMEDIR);
+    if ((!listed || ff.others) && probeMame(&g, err, sizeof(err)))
+        addGame();
+    else if (fresh(SRC_DARKSOFT), (!listed || ff.ngo) && probeNgo(g.folder, &g))
+    {
+        g.ngoOnly = true;
+        addGame();
+    }
+    else
+        printf("%s: neither Darksoft's files nor a MAME set (%s)\n", fno->fname, err);
 }
 
 static void scanGames()
@@ -917,73 +1214,120 @@ static void scanGames()
         }
         f_closedir(d);
     }
-    const uint32_t listMs = (uint32_t)((Frens::time_us() - t0) / 1000);
+    const uint64_t t1 = Frens::time_us();
+    // the index: the card's, and the one made as the entries are gone through
+    const uint32_t ident = indexIdent();
+    const uint64_t t2 = Frens::time_us();
+    const bool hadIndex = indexRead(ident);
+    idxFull = false;
+    idxNew.keys = (IndexKey *)Frens::f_malloc(sizeof(IndexKey) * (rootCount ? rootCount : 1));
+    idxNew.recs = (Game *)Frens::f_malloc(sizeof(Game) * INDEX_MAX_RECS);
+    if (!idxNew.keys || !idxNew.recs)
+        indexFree(idxNew);
+    const uint64_t t3 = Frens::time_us();
+    // each entry's key in the card's index; entries added or gone make the
+    // files that gave no game (a clone's zip without its parent's) looked into
+    int16_t *oldOf = hadIndex ? (int16_t *)Frens::f_malloc(sizeof(int16_t) * (rootCount ? rootCount : 1)) : nullptr;
+    int cursor = 0, kept = 0, probed = 0, replayed = 0;
+    for (int i = 0; oldOf && i < rootCount; i++)
+        if ((oldOf[i] = (int16_t)indexFind(rootList[i], &cursor)) >= 0)
+            kept++;
+    const bool entriesMoved = !oldOf || kept != rootCount || kept != idxOld.nkeys;
+    bool changed = !hadIndex || (oldOf && kept != idxOld.nkeys); // (entries gone)
+    for (int i = 0; i < rootCount && ngames < MAX_GAMES; i++)
     {
-        for (int i = 0; i < rootCount && ngames < MAX_GAMES; i++)
+        const RootEntry &re = rootList[i];
+        idxCur = -1;
+        if (idxNew.keys)
         {
-            const RootEntry &re = rootList[i];
-            strcpy(fno->fname, re.name);
-            fno->fsize = re.size;
-            fno->fdate = (WORD)(re.stamp >> 16);
-            fno->ftime = (WORD)re.stamp;
-            fno->fattrib = re.dir ? AM_DIR : 0;
-            Game &g = games[ngames];
-            if (!(fno->fattrib & AM_DIR))
-            {
-                if (probeNeo(fno, &g))
-                    addGame();
-                else
-                    probeZip(fno);
-                continue;
-            }
-            // "menu": the Darksoft cartridge's own menu, not a game
-            if (strlen(fno->fname) >= sizeof(Game::folder) || strcasecmp(fno->fname, "menu") == 0)
-                continue;
-            auto fresh = [&](GameSrc src) {
-                memset(&g, 0, sizeof(g));
-                g.id = (int16_t)findSet(fno->fname);
-                strcpy(g.folder, fno->fname);
-                g.pic = -1;
-                g.src = src;
-                gameNames(g);
-            };
-            fresh(SRC_DARKSOFT);
-            if (probeGame(g.folder, &g))
-                addGame();
-            else
-            {
-                // MAME's files unpacked, or only the copy
-                char err[96];
-                fresh(SRC_MAMEDIR);
-                if (probeMame(&g, err, sizeof(err)))
-                    addGame();
-                else if (fresh(SRC_DARKSOFT), probeNgo(g.folder, &g))
-                {
-                    g.ngoOnly = true;
-                    addGame();
-                }
-                else
-                    printf("%s: neither Darksoft's files nor a MAME set (%s)\n", fno->fname, err);
-            }
+            IndexKey &k = idxNew.keys[idxNew.nkeys];
+            memset(&k, 0, sizeof(k));
+            strcpy(k.name, re.name);
+            k.size = re.size;
+            k.stamp = re.stamp;
+            k.dir = re.dir ? 1 : 0;
+            k.first = (uint16_t)idxNew.nrecs;
+            idxCur = idxNew.nkeys++;
         }
+        const int old = oldOf ? oldOf[i] : -1;
+        // as it was: its games from the index (a folder that gave none looked
+        // into, and a file that gave none when entries were added or gone)
+        if (old >= 0 && (idxOld.keys[old].count || (!re.dir && !entriesMoved)))
+        {
+            scanReplay = true;
+            replayed++;
+            for (int r = 0; r < idxOld.keys[old].count && ngames < MAX_GAMES; r++)
+            {
+                games[ngames] = idxOld.recs[idxOld.keys[old].first + r];
+                games[ngames].fromIndex = true;
+                addGame();
+            }
+            scanReplay = false;
+            continue;
+        }
+        strcpy(fno->fname, re.name);
+        fno->fsize = re.size;
+        fno->fdate = (WORD)(re.stamp >> 16);
+        fno->ftime = (WORD)re.stamp;
+        fno->fattrib = re.dir ? AM_DIR : 0;
+        const int before = idxNew.nrecs;
+        probeEntry(fno);
+        probed++;
+        if (old < 0 || idxNew.nrecs != before)
+            changed = true;
     }
+    idxCur = -1;
+    Frens::f_free(oldOf);
+    const uint64_t t4 = Frens::time_us();
+    bool written = false;
+    if (changed && idxNew.keys && !idxFull)
+        written = indexWrite(ident);
+    else if (changed && hadIndex)
+        f_unlink(INDEX_FILE); // (its games no longer all there)
+    indexFree(idxOld);
+    indexFree(idxNew);
     Frens::f_free(rootList);
     rootList = nullptr;
+    const int entries = rootCount;
     rootCount = 0;
     Frens::f_free(romsetsList);
     romsetsList = nullptr;
     romsetsTried = false;
     Frens::f_free(fno);
     Frens::f_free(d);
-    // by title, A to Z
-    Game &t = games[MAX_GAMES];
-    for (int i = 1; i < ngames; i++)
-        for (int j = i; j > 0 && strcasecmp(gameTitle(j - 1), gameTitle(j)) > 0; j--)
+    // by title, A to Z: the order sorted, then the games moved once
+    {
+        uint16_t *order = (uint16_t *)Frens::f_malloc(sizeof(uint16_t) * (ngames ? ngames : 1));
+        Game *moved = order ? (Game *)Frens::f_malloc(sizeof(Game) * (ngames ? ngames : 1)) : nullptr;
+        if (moved)
         {
-            t = games[j];
-            games[j] = games[j - 1];
-            games[j - 1] = t;
+            for (int i = 0; i < ngames; i++)
+                order[i] = (uint16_t)i;
+            for (int i = 1; i < ngames; i++)
+                for (int j = i; j > 0 && strcasecmp(gameTitle(order[j - 1]), gameTitle(order[j])) > 0; j--)
+                {
+                    const uint16_t t = order[j];
+                    order[j] = order[j - 1];
+                    order[j - 1] = t;
+                }
+            for (int i = 0; i < ngames; i++)
+                moved[i] = games[order[i]];
+            memcpy(games, moved, sizeof(Game) * ngames);
         }
+        else
+        {
+            Game &t = games[MAX_GAMES];
+            for (int i = 1; i < ngames; i++)
+                for (int j = i; j > 0 && strcasecmp(gameTitle(j - 1), gameTitle(j)) > 0; j--)
+                {
+                    t = games[j];
+                    games[j] = games[j - 1];
+                    games[j - 1] = t;
+                }
+        }
+        Frens::f_free(moved);
+        Frens::f_free(order);
+    }
     // two games of one title whose lines read alike (one game in two sets:
     // xenocris and xenocrisis): the year and the set's name under each
     for (int i = 1; i < ngames; i++)
@@ -998,13 +1342,73 @@ static void scanGames()
                     memcpy(y, g.sub, 4);
                 snprintf(g.sub, sizeof(g.sub), "%s%s%s", y, year ? " " : "", g.folder);
             }
-    static const char *const srcName[] = {"Darksoft", "MAME folder", ".neo", "zip"};
+    const uint64_t t5 = Frens::time_us();
+    // a hash of the list as it is shown and started (the same from the index
+    // as from looking into each entry)
+    uint32_t lh = 2166136261u;
+    auto mix = [&](const void *v, size_t n) {
+        for (size_t b = 0; b < n; b++)
+            lh = (lh ^ ((const uint8_t *)v)[b]) * 16777619u;
+    };
     for (int i = 0; i < ngames; i++)
-        printf("%-10s %-40s %6lu KB  %s\n", gameSet(i), gameTitle(i), (unsigned long)(gameBytes(i) / 1024),
-               games[i].ngoOnly ? "copy only" : srcName[games[i].src]);
-    printf("%d games in %lu ms (the folder's list %lu ms, %lu zips looked into: %lu ms)\n", ngames,
-           (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)listMs, (unsigned long)zipsProbed,
-           (unsigned long)(zipProbeUs / 1000));
+    {
+        const Game &g = games[i];
+        mix(&g.id, sizeof(g.id));
+        mix(g.folder, strlen(g.folder));
+        mix(g.size, sizeof(g.size));
+        mix(g.stamp, sizeof(g.stamp));
+        mix(&g.ngoOnly, 1);
+        mix(g.title, strlen(g.title));
+        mix(g.sub, strlen(g.sub));
+        mix(g.neo, strlen(g.neo));
+        mix(&g.src, 1);
+        mix(&g.vbSplit, sizeof(g.vbSplit));
+        mix(&g.p1Ofs, sizeof(g.p1Ofs));
+        mix(g.neoOfs, sizeof(g.neoOfs));
+    }
+    // the list when it is new (over the serial port each line takes some
+    // milliseconds)
+    static const char *const srcName[] = {"Darksoft", "MAME folder", ".neo", "zip"};
+    if (changed)
+        for (int i = 0; i < ngames; i++)
+            printf("%-10s %-40s %6lu KB  %s\n", gameSet(i), gameTitle(i), (unsigned long)(gameBytes(i) / 1024),
+                   games[i].ngoOnly ? "copy only" : srcName[games[i].src]);
+    printf("%d games in %lu ms: the folder's list (%d entries) %lu ms, the firmware's hash %lu ms, %d from the "
+           "index%s, %d looked into %lu ms (%lu zips: %lu ms)%s; list %08lx\n",
+           ngames, (unsigned long)((t5 - t0) / 1000), entries, (unsigned long)((t1 - t0) / 1000),
+           (unsigned long)((t2 - t1) / 1000), replayed, hadIndex ? "" : " (none)", probed,
+           (unsigned long)((t4 - t3) / 1000), (unsigned long)zipsProbed, (unsigned long)(zipProbeUs / 1000),
+           written ? ", index written" : changed ? ", index NOT written" : "", (unsigned long)lh);
+}
+
+// A game listed from the index, as it is started: its entry looked into
+// again. What it gives now replaces the index's (made anew at the next
+// scan); nullptr, or why it cannot start.
+static const char *recheckGame(int g)
+{
+    if (!games[g].fromIndex)
+        return nullptr;
+    const uint64_t t0 = Frens::time_us();
+    games[g].fromIndex = false;
+    char path[sizeof(Game::neo) + 16];
+    snprintf(path, sizeof(path), ROMROOT "/%s", games[g].neo[0] ? games[g].neo : games[g].folder);
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    recheckFound = recheckChanged = false;
+    if (fno && f_stat(path, fno) == FR_OK && ngames <= MAX_GAMES)
+    {
+        recheckFor = g;
+        scanReplay = true; // (no "there already")
+        probeEntry(fno);
+        scanReplay = false;
+        recheckFor = -1;
+    }
+    Frens::f_free(fno);
+    printf("%s: %s (%lu ms)\n", path,
+           !recheckFound ? "the game is not there any more" : recheckChanged ? "changed since the scan" : "as listed",
+           (unsigned long)((Frens::time_us() - t0) / 1000));
+    if (!recheckFound || recheckChanged)
+        f_unlink(INDEX_FILE);
+    return recheckFound ? nullptr : "Its files are not on the card any more.";
 }
 
 // ---------------------------------------------------------------------------
@@ -3023,7 +3427,8 @@ static void startGame(int g)
     holdCore1(true);
     drawLoadingScreen(g);
     freePsramRegions();
-    if (const char *why = ensureNgo(g))
+    const char *gone = recheckGame(g);
+    if (const char *why = gone ? gone : ensureNgo(g))
     {
         drawFailedScreen(g, why);
         state = State::Failed;
