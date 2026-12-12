@@ -1901,7 +1901,9 @@ static void __not_in_flash_func(cpagerService)()
 
 // The picture's first line, a page it shows not here: the machine waits for
 // it (the last picture stays on the screen). Given up when the card does not
-// read (its pages pop in).
+// read, or when nothing is read and nothing can be: every slot of the cache
+// holds a page of this picture or the last (the MVS BIOS's memory check
+// shows sprites of every tile); its pages pop in.
 #define CPAGER_GIVE_UP_US 500000u
 static volatile bool cpHolding = false; // core1 makes the sound it has meanwhile (soundTask())
 static void afterHold();
@@ -1921,7 +1923,7 @@ static void __not_in_flash_func(cpagerHold)()
             pending = sdstream_c_pending();
             progress = now;
         }
-        if (!sdstream_active() || now - progress > CPAGER_GIVE_UP_US)
+        if (!sdstream_active() || now - progress > CPAGER_GIVE_UP_US || !sdstream_c_pending())
         {
             ng_cpager_unhold();
             cpst.gaveUp++;
@@ -2954,6 +2956,17 @@ static void waitSound()
     audioPending = false;
     if (!soundOnCore1)
         return;
+    // core1 makes a frame only into a free slot of the sound made
+    // (AUDIO_SLOTS, one fewer than the frames posted can be): nothing pushes
+    // now, so the frames made are dropped as it needs their slots - else it
+    // waits for a push that does not come and the sound goes to core0
+    const uint64_t t0 = Frens::time_us();
+    while (soundDone != soundPosted && Frens::time_us() - t0 < 100000)
+    {
+        if (soundDone - soundPushed >= AUDIO_SLOTS)
+            soundPushed = soundPushed + 1;
+        tight_loop_contents();
+    }
     waitSoundDone(soundPosted);
     soundPushed = soundPosted;
 }
