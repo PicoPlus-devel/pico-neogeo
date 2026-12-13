@@ -1,0 +1,76 @@
+# pico-neogeo
+
+An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with HDMI output, and for the Fruit Jam Touch Deck.
+
+# General Info
+
+[Binaries for each configuration are at the end of this page](#downloads___).
+
+[See the readme for the supported boards, the game data, the BIOS, the controls and the settings](https://github.com/PicoPlus-devel/pico-neogeo#readme)
+
+> [!IMPORTANT]
+> An **RP2350** board with HSTX video output **and 8 MB of PSRAM** is required: the Adafruit Fruit Jam (also with the Fruit Jam Touch Deck), a Pimoroni Pico Plus 2, the Murmulator M2, the Olimex RP2040-PICO-PC with a Pico Plus 2 or the Pico Computer 3. The larger games also need **16 MB of flash**, which the Fruit Jam and the Pico Plus 2 have; the Murmulator M2 and the Pico Computer 3 can be fitted with it. The original RP2040 (Pico 1) and boards without PSRAM, such as the Raspberry Pi Pico 2, are not supported.
+>
+> No game or BIOS data is included. The games need the UniBIOS (`uni-bios.rom`, or the zip that contains it) in `/bios/` on the SD card.
+
+# Changelog
+
+## v0.1
+
+- First release. The games run with sound at 60 frames per second on most games, with one or two players.
+- **Game formats:** Darksoft and MiSTer folders, NeoSD `.neo` files and MAME sets (zips or unpacked folders). Files named by title only, such as those of the Geolith pack, are renamed on a PC with a tool included in the repository. MAME sets that are stored encrypted are not supported yet; their Darksoft or `.neo` versions are.
+- **First start:** the first time a game is started, the board makes an optimized copy of it on the SD card, which takes up to about two minutes for the largest games. Later starts take a few seconds.
+- **Large games**, such as Metal Slug 2, Blazing Star and The King of Fighters '98, read part of their graphics from the SD card while they play.
+- **Copy protection:** the protection chips of Fatal Fury 2, Super Sidekicks, The King of Fighters '98, '99, 2000 and 2003, Garou - Mark of the Wolves, Metal Slug X, 3 and 5 and SNK vs. Capcom - SVC Chaos are emulated.
+- **Memory card:** each game has its own memory card on the SD card, ready for saving from the start.
+- **Region and mode:** the settings menu sets the region (Europe, USA or Japan) and the mode: home console, or arcade. In arcade mode, with MAME's `neogeo.zip` on the card, the arcade hardware is emulated, with its test menu, the soft DIP settings, bookkeeping and a high score memory for each game. Select inserts a coin.
+- **Game list:** a carousel shows the games with their title screens. The pictures are not included; they are made from your own games on a Linux PC (see the readme).
+- **Overclock:** a setting raises the clock from 384 MHz to 504 MHz, which the heaviest games, such as Metal Slug 2, need to keep full speed in busy scenes. It raises the chip's voltage far above its rating, which can shorten its life or damage it; use it at your own risk.
+- **Known issues:** on the title screen of Super Sidekicks, dark or torn lines appear now and then at 384 MHz. Jockey Grand Prix and V-Liner are not supported yet. The games cannot be started from pico-bootLoader yet.
+
+## Downloads by configuration
+
+Binaries for each configuration are listed below. Only RP2350-based boards with HSTX video output and PSRAM are supported.
+
+Wiring and assembly are the same as for the NES emulator; see the [pico-infonesPlus documentation](https://github.com/PicoPlus-devel/pico-infonesPlus#setup) for the RP2350 boards listed below.
+
+### Standalone boards
+
+| Board | Binary |
+|:--|:--|
+| Adafruit Fruit Jam | [picoNeoGeo_AdafruitFruitJam_arm_piousb.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_AdafruitFruitJam_arm_piousb.uf2) |
+| Adafruit Fruit Jam with the Fruit Jam Touch Deck | [picoNeoGeo_AdafruitFruitJamTouchDeck_arm_piousb.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_AdafruitFruitJamTouchDeck_arm_piousb.uf2) |
+
+### Breadboard
+
+| Board | Binary |
+|:--|:--|
+| Pimoroni Pico Plus 2 (a Raspberry Pi Pico 2 has no PSRAM) | [picoNeoGeo_AdafruitDVISD_pico2_arm.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_AdafruitDVISD_pico2_arm.uf2) |
+
+### PicoNES PCB (PCB required)
+
+| Board | Binary |
+|:--|:--|
+| Pimoroni Pico Plus 2 (a Raspberry Pi Pico 2 has no PSRAM) | [picoNeoGeo_AdafruitDVISD_pico2_arm.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_AdafruitDVISD_pico2_arm.uf2) |
+
+PCB: [pico_nesPCB_v2.6.zip](https://github.com/PicoPlus-devel/pico-infonesPlus/releases/latest/download/pico_nesPCB_v2.6.zip). [Readme](https://github.com/PicoPlus-devel/pico-infonesPlus#pcb-with-raspberry-pi-pico-or-pico-2-and-pimoroni-pico-plus-2)
+
+### Murmulator M2
+
+| Board | Binary |
+|:--|:--|
+| Murmulator M2 (16 MB of flash for the larger games) | [picoNeoGeo_MurmulatorM2_arm.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_MurmulatorM2_arm.uf2) |
+
+### Olimex RP2040-PICO-PC
+
+| Board | Binary |
+|:--|:--|
+| Olimex RP2040-PICO-PC with a Pimoroni Pico Plus 2 | [picoNeoGeo_OlimexPicoPC_arm.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_OlimexPicoPC_arm.uf2) |
+
+### Pico Computer 3
+
+For more info about the Pico Computer 3 see https://github.com/UKTailwind/Pico-Computer-3
+
+| Board | Binary |
+|:--|:--|
+| Pico Computer 3 (PC3) (16 MB of flash for the larger games) | [picoNeoGeo_PicoComputer3_arm.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_PicoComputer3_arm.uf2) |

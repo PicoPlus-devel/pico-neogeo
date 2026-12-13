@@ -1,18 +1,53 @@
 # pico-neogeo
 
-**pico-neogeo** is an emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with PSRAM, with video and audio over HDMI. It is in development; there is no release yet.
+**pico-neogeo** is an emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with PSRAM, with video and audio over HDMI, or on the display of the Fruit Jam Touch Deck. See [Supported hardware](#supported-hardware).
 
 It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switching, the YM2610 sound chip (FM, SSG, ADPCM-A and ADPCM-B), and the LSPC video chip with its sprites, shrinking, sprite chains, the 96-sprites-per-line limit and the fix layer, and the protection chips some cartridges use while the game runs (see Protection chips below). The emulation is based on the neogeo driver of [MAME](https://www.mamedev.org/), the 68000 core [Musashi](https://github.com/kstenerud/Musashi), and MAME's Z80 and YM2610 emulations.
 
 ## Status
 
-- Board: the [Adafruit Fruit Jam](https://www.adafruit.com/product/6200) (`HW_CONFIG` 8), with the RP2350 at 384 MHz, or at 504 MHz with the Overclock setting (see below). Other boards are not supported yet.
+- Boards: those listed under [Supported hardware](#supported-hardware), with the RP2350 at 384 MHz, or at 504 MHz with the Overclock setting (see below).
 - Tested games: Andro Dunos, Art of Fighting and Metal Slug, at 60 frames per second at 384 MHz. Metal Slug 2 drops frames in busy scenes at 384 MHz and runs at nearly 60 frames per second at 504 MHz.
 - A game runs when its program and graphics fit in the flash memory left by the firmware and in the 8 MB of PSRAM. The first start of a game copies its graphics into flash, which takes up to about a minute and a half; the board then restarts. ADPCM sample data that does not fit is read from the SD card while the game plays.
 - Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has been tested on the board with Metal Slug, Metal Slug 2 and The King of Fighters '98.
 - Known issue: on the title screen of Super Sidekicks, dark or torn lines appear now and then at 384 MHz. The screen shows many sprites on each line and changes the video memory while the picture is drawn, and the drawing does not always finish a line in time. At 504 MHz (Overclock) the lines do not appear.
 - Not supported yet: Jockey Grand Prix, whose cartridge has 8 KB of battery-backed RAM that is not emulated (the screen stays black), and V-Liner, whose MAME set has no sound ROMs.
 - Not yet implemented: start from pico-bootLoader.
+
+## Supported hardware
+
+An RP2350 board with 8 MB of PSRAM is required, and video must run over HSTX or go to the display of the [Fruit Jam Touch Deck](#fruit-jam-touch-deck). The games' data is kept in flash memory: the larger games need 16 MB of flash and do not start on a board with less ("It is too large for this board yet."). The six hardware configurations below are built; the build stops with an error for RP2040 boards and for the configurations that use the bit-banged PicoDVI driver.
+
+| HW_CONFIG | Hardware | Binary |
+| --- | --- | --- |
+| 2 | [Pimoroni Pico Plus 2](https://shop.pimoroni.com/products/pimoroni-pico-plus-2?variant=42092668289107) with the [Adafruit DVI Breakout](https://www.adafruit.com/product/4984) and a microSD breakout, on a breadboard or on the [PicoNES PCB](https://github.com/PicoPlus-devel/pico_shared/blob/main/PCB/README.md). A Raspberry Pi Pico 2 has no PSRAM and cannot run the games. | `picoNeoGeo_AdafruitDVISD_pico2_arm.uf2` |
+| 8 | [Adafruit Fruit Jam](https://www.adafruit.com/product/6200) | `picoNeoGeo_AdafruitFruitJam_arm_piousb.uf2` |
+| 13 | [Murmulator M2](https://murmulator.ru) | `picoNeoGeo_MurmulatorM2_arm.uf2` |
+| 15 | [Olimex RP2040-PICO-PC](https://www.olimex.com/Products/MicroPython/PICO/RP2040-PICO-PC/) with a Pimoroni Pico Plus 2 | `picoNeoGeo_OlimexPicoPC_arm.uf2` |
+| 17 | [Pico Computer 3](https://github.com/UKTailwind/Pico-Computer-3) | `picoNeoGeo_PicoComputer3_arm.uf2` |
+| 19 | [Adafruit Fruit Jam](https://www.adafruit.com/product/6200) with the [Fruit Jam Touch Deck 2.8"](https://www.adafruit.com/product/6562) | `picoNeoGeo_AdafruitFruitJamTouchDeck_arm_piousb.uf2` |
+
+Notes per configuration:
+
+- **Flash memory**: the Fruit Jam and the Pimoroni Pico Plus 2 (configurations 2, 8, 15 and 19) have 16 MB of flash. The Murmulator M2 and the Pico Computer 3 can be fitted with 16 MB of flash; with a smaller chip only the smaller games run.
+- **HW_CONFIG 8**: no additional hardware is required apart from one or two USB game controllers.
+- **HW_CONFIG 15**: a board with 8 MB of PSRAM is required, with its chip select on GPIO 8 or GPIO 47. A NES or SNES controller can be connected to the UEXT connector: clock on GPIO 5, latch on GPIO 9 and data on GPIO 20.
+- **HW_CONFIG 17**: the Pico Computer 3 has 8 MB of PSRAM on the board. Up to two NES or SNES controllers and a Wii Classic controller connect to its I/O header H4; see [Pico Computer 3](https://github.com/PicoPlus-devel/pico-infonesPlus#pico-computer-3) in the pico-infonesPlus readme.
+- **HW_CONFIG 19**: the Adafruit Fruit Jam with the [Fruit Jam Touch Deck 2.8"](https://www.adafruit.com/product/6562) display in place of a monitor; see [Fruit Jam Touch Deck](#fruit-jam-touch-deck).
+- **Audio** is sent over HDMI by default. Configurations 8, 13 and 17 also have an I2S audio output, selected with *External Audio* in the settings menu; on the Fruit Jam, plugging in headphones selects it automatically. Configuration 2 has HDMI audio only. Configuration 15 plays the sound through HDMI and the board's audio jack at the same time. Configuration 19 has no HDMI output and always plays the sound through the speaker or the headphone jack of the Fruit Jam.
+
+For wiring and assembly instructions, see the setup sections of the [pico-infonesPlus README](https://github.com/PicoPlus-devel/pico-infonesPlus#setup). Flashing works the same for every board: hold BOOTSEL while connecting the board over USB, then copy the `.uf2` file onto the USB drive that appears.
+
+## Fruit Jam Touch Deck
+
+<img src="docs/images/TouchDeck.jpg" width="400" alt="The Fruit Jam Touch Deck 2.8-inch display (Rev A) on a Fruit Jam">
+
+The [Adafruit Fruit Jam Touch Deck 2.8"](https://www.adafruit.com/product/6562) is a 320 x 240 display that plugs onto the Fruit Jam and is used instead of a monitor. There is no HDMI output. Flash `picoNeoGeo_AdafruitFruitJamTouchDeck_arm_piousb.uf2` instead of the Fruit Jam binary.
+
+- The games' 320 x 224 picture is shown pixel for pixel, with black lines above and below.
+- The settings menu does not offer the screen mode, the scanline type or *External Audio*: the display has no scanlines, and the sound always comes from the speaker or the headphone jack of the Fruit Jam.
+- The touch screen and the buttons of the Touch Deck are not used.
+- The USB-C port of the Fruit Jam appears on a computer as a serial port that carries the emulator's log messages.
 
 ## Overclock
 
@@ -101,7 +136,9 @@ The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: fo
 ## Building
 
 ```sh
-./bld.sh -c 8            # Fruit Jam -> releases/picoNeoGeo_AdafruitFruitJam_arm_piousb.uf2
+./bld.sh -c 8 -2         # Fruit Jam -> releases/picoNeoGeo_AdafruitFruitJam_arm_piousb.uf2
+./bld.sh -c 19 -2        # Fruit Jam with the Touch Deck
+./buildAll.sh            # every released configuration (2, 8, 13, 15, 17 and 19)
 ```
 
 The core can also be built and run on a Linux host, for testing:
