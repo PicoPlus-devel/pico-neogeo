@@ -24,11 +24,13 @@ An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system
 - **Copy protection:** the protection chips of Fatal Fury 2, Super Sidekicks, The King of Fighters '98, '99, 2000 and 2003, Garou - Mark of the Wolves, Metal Slug X, 3 and 5 and SNK vs. Capcom - SVC Chaos are emulated.
 - **Memory card:** each game has its own memory card on the SD card, ready for saving from the start.
 - **Region and mode:** the settings menu sets the region (Europe, USA or Japan) and the mode: home console, or arcade. In arcade mode, with MAME's `neogeo.zip` on the card, the arcade hardware is emulated, with its test menu, the soft DIP settings, bookkeeping and a high score memory for each game. Select inserts a coin.
-- **Game list:** a carousel shows the games with their title screens. The pictures are not included; they are made from your own games on a Linux PC (see the readme).
+- **Game list:** a carousel shows the games with their title screens. The pictures, for 306 sets, are a download of this release, [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip): unpack it to the root of the SD card. Without them the carousel shows the titles only.
 - **Overclock:** a setting raises the clock from 384 MHz to 504 MHz, which the heaviest games, such as Metal Slug 2, need to keep full speed in busy scenes. It raises the chip's voltage far above its rating, which can shorten its life or damage it; use it at your own risk.
 - **Known issues:** on the title screen of Super Sidekicks, dark or torn lines appear now and then at 384 MHz. Jockey Grand Prix and V-Liner are not supported yet. The games cannot be started from pico-bootLoader yet.
 
 ## Downloads by configuration
+
+The carousel pictures: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip). Unpack it to the root of the SD card; it holds the folder `Metadata/neogeo`.
 
 Binaries for each configuration are listed below. Only RP2350-based boards with HSTX video output and PSRAM are supported.
 

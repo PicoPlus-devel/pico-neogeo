@@ -122,7 +122,9 @@ On the MVS hardware:
 
 ## Game list
 
-The games are listed in a carousel with the title screen of each game. The pictures are not included; they are made from your own games on a Linux host and copied to the card's metadata folder, where the other emulators keep their artwork:
+The games are listed in a carousel with the title screen of each game. The pictures, for 306 sets, are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folder `Metadata/neogeo`, where the other emulators keep their artwork as well.
+
+The pictures can also be made from your own games on a Linux host, for example for a game the set lacks:
 
 ```sh
 OPT="-O2" OUT=hosttest/ng_host_o2 hosttest/build.sh   # once: the host test program (hosttest/README.md)

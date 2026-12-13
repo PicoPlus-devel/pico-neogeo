@@ -28,6 +28,9 @@ m1rom
 vroma0
 vromb0
 fpga
+# ... except the carousel pictures released with the emulator (made with
+# tools/mkpictures.py; no ROM data)
+!/metadata/NeoGeoMetadata.zip
 
 # Host harness (hosttest/) binaries and outputs
 hosttest/ng_host

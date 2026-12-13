@@ -11,8 +11,9 @@ zips, <bios> is the UniBIOS the frames in --picks were chosen with
 the host harness runs it to its frame, and the picture is that frame's
 304x224 window (x 8-311, as an MVS monitor shows it) shrunk to 128x96 by area
 averaging. Folders without a frame, missing or failing, get no picture: the
-board draws its placeholder for those. The ROMs and the pictures stay with
-you; nothing of them goes into this repository.
+board draws its placeholder for those. The ROMs stay with you. The
+pictures released with the emulator, metadata/NeoGeoMetadata.zip, were made
+this way, with tools/pictures.txt.
 
 The pictures go where pico_shared's emulators keep their artwork (menu.cpp,
 ARTWORKFILE), one file a game: <outdir>/images/128/<c>/<set>.555, <c> the

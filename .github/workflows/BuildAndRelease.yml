@@ -69,4 +69,5 @@ jobs:
             with:
               files: |
                 releases/*.uf2
+                metadata/NeoGeoMetadata.zip
               body_path: CHANGELOG.md
