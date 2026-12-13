@@ -1,19 +1,20 @@
-# The carousel's pictures: one line per Darksoft folder, the frame of its
-# attract mode that tools/mkpictures.py takes as the picture, usually the
-# title screen. The frame number counts from power-on, without input, as
-#   hosttest/ng_host <folder> <frame + 1> --bios uni-bios-40.zip --no-sound
-# runs it (UniBIOS 4.0, AES). "-" is a game without a usable frame (its copy
-# protection is not emulated yet, or it shows nothing): the board draws the
-# placeholder picture for it. "=other" gives a folder the picture of another
-# one, for a set that shows nothing on the PC (its copy protection is not
-# emulated yet) while another version of the game does.
+# The carousel's pictures: one line per game (its Darksoft folder's or its
+# MAME set's name), the frame of its attract mode that tools/mkpictures.py
+# takes as the picture, usually the title screen. The frame number counts
+# from power-on, without input, as
+#   hosttest/ng_host <game> <frame + 1> --bios uni-bios-40.zip --no-sound
+# runs it (UniBIOS 4.0, AES). Games without their own homebrew attract mode
+# show their title or menu screen at frame 3000. "-" is a game without a
+# usable frame (what its cartridge has besides the ROMs is not emulated yet,
+# such as Jockey Grand Prix's battery RAM, or it shows nothing): the board
+# draws the placeholder picture for it, or its parent's picture for a clone.
+# "=other" gives a game the picture of another one.
 #
-# folder     frame
+# game       frame
 2020bb       01740
 2020bba      01740
 2020bbh      01740
 3countb      05640
-MonitorTest  00600
 alpham2      01230
 alpham2p     01230
 androdun     02640
@@ -37,6 +38,7 @@ bstars       02040
 bstars2      01200
 bstarsh      02040
 burningf     01320
+cnbe         03000
 columnsn     00600
 crswd2bl     02040
 crsword      02940
@@ -52,6 +54,7 @@ fatfury1     01860
 fatfury2     02040
 fatfury3     03000
 fbfrenzy     03660
+ffeast       03000
 fghtfeva     02850
 fightfev     02850
 flipshot     01980
@@ -61,9 +64,9 @@ fswords      02190
 ftfurspa     01560
 galaxyfg     02130
 ganryu       04350
-garou        =garoubl
+garou        03000
 garoubl      02730
-garouh       =garoubl
+garouh       03000
 garoup       02730
 ghostlop     01710
 goalx3       01920
@@ -75,6 +78,8 @@ irnclado     02640
 ironclad     02640
 irrmaze      02850
 janshin      00810
+jockeygp     -
+jockeygpa    -
 joyjoy       02520
 kabukikl     02970
 karnovr      04260
@@ -82,11 +87,13 @@ kf10thep     02610
 kf2k2mp      02940
 kf2k2mp2     02940
 kizuna       02490
-kof2000      -
+kof2000      02100
+kof2000n     02100
 kof2001      03720
 kof2001h     03720
 kof2002      02940
-kof2003      -
+kof2003      03900
+kof2003h     03900
 kof2k4se     02850
 kof94        02880
 kof95        03510
@@ -103,8 +110,11 @@ kof98        00840
 kof98a       00840
 kof98h       00840
 kof98k       00840
-kof99        =kof99p
-kof99e       =kof99p
+kof99        01770
+kof99e       01770
+kof99h       01770
+kof99k       01770
+kof99ka      01770
 kof99p       06360
 kog          03600
 kotm         01500
@@ -114,12 +124,14 @@ kotmh        01500
 lans2004     06780
 lastblad     05940
 lastbld2     02970
+lasthope     00780
 lastsold     02610
 lbowling     04170
 legendos     02370
 lresort      01230
 lresortp     01230
 lstbladh     05940
+ltorb        03000
 magdrop2     03240
 magdrop3     01740
 maglord      00900
@@ -129,16 +141,18 @@ marukodq     07050
 matrim       02970
 miexchng     02970
 minasan      01800
+MonitorTest  00600
 moshougi     01920
 ms4plus      02550
 mslug        02100
 mslug2       01170
 mslug2t      06390
-mslug3       -
+mslug3       00840
+mslug3h      00840
 mslug4       02730
 mslug4h      02730
-mslug5       -
-mslug5h      -
+mslug5       01290
+mslug5h      01290
 mslugx       01200
 mutnat       02400
 nam1975      02250
@@ -150,7 +164,11 @@ neocup98     02640
 neodrift     02760
 neofight     01110
 neomrdo      01350
-neothund     -
+neonopon     03000
+neopong      00780
+neothund     03000
+ngem2k       03000
+ngtetris     03000
 ninjamas     02640
 nitd         03870
 nitdbl       03870
@@ -161,6 +179,7 @@ pbobbl2n     02460
 pbobblen     02370
 pgoal        01770
 pnyaa        04140
+poknight     03000
 popbounc     01650
 preisle2     04410
 pspikes2     02430
@@ -225,7 +244,7 @@ stakwin      01800
 stakwin2     02460
 strhoop      01710
 superspy     01500
-svc          =svcplus
+svc          03600
 svcplus      03810
 tetrismn     00600
 tophuntr     02070
@@ -246,6 +265,7 @@ wh2          01890
 wh2j         02100
 whp          02910
 wjammers     01080
+xenocris     02400
 zedblade     00840
 zintrckb     01290
 zupapa       01560

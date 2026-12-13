@@ -4,9 +4,10 @@
     tools/mkpictures.py <romroot> <bios> <outdir> [--host hosttest/ng_host_o2]
                         [--picks tools/pictures.txt] [--sheet review.ppm] [--jobs N]
 
-<romroot> holds the Darksoft folders or NeoSD .neo files (the set's name in
-parentheses at the end of the file's name), <bios> is the UniBIOS the frames
-in --picks were chosen with (uni-bios-40.zip). For each game that is there
+<romroot> holds the Darksoft folders, NeoSD .neo files (the set's name in
+parentheses at the end of the file's name, see tools/neoname.py) or MAME
+zips, <bios> is the UniBIOS the frames in --picks were chosen with
+(uni-bios-40.zip). For each game that is there
 the host harness runs it to its frame, and the picture is that frame's
 304x224 window (x 8-311, as an MVS monitor shows it) shrunk to 128x96 by area
 averaging. Folders without a frame, missing or failing, get no picture: the
@@ -19,7 +20,9 @@ set's first character; copy <outdir> to /metadata/neogeo on the SD card.
 A file is the width and the height (uint16 each), then width x height
 pixels, RGB555 (0RRRRRGGGGGBBBBB), all little endian. A Darksoft folder that
 MAME names differently gets its picture under both names, so a .neo file of
-the game finds it too.
+the game finds it too, and a clone in MAME's list without a picture of its
+own gets its parent's, so every set of the list that a picture was made for
+the parent of has one, whichever form of it is on the card.
 
 --sheet writes every picture with its folder name to one PPM, to check them.
 """
@@ -53,12 +56,16 @@ def read_picks(path):
 
 
 def mame_names():
-    """folder -> MAME set name, for the Darksoft folders named differently"""
+    """folder -> MAME set name, for the Darksoft folders named differently;
+    set -> its parent's name, for the clones"""
     src = open(os.path.join(ROOT, 'neogeo', 'ng_games.h')).read()
     body = src[src.index('ng_games[NG_GAME_COUNT] = {'):]
-    names = re.findall(r'^\s*\{"([^"]+)", "', body[:body.index('};')], re.M)
+    games = re.findall(r'^\s*\{"([^"]+)", "(?:[^"\\]|\\.)*", "(?:[^"\\]|\\.)*", \d+, (-?\d+),',
+                       body[:body.index('};')], re.M)
+    names = [n for n, _ in games]
     alias = re.findall(r'\{"([^"]+)", (\d+)\}', src[src.index('ng_game_aliases['):])
-    return {f.lower(): names[int(i)].lower() for f, i in alias}
+    parent = {n.lower(): names[int(p)].lower() for n, p in games if int(p) >= 0}
+    return {f.lower(): names[int(i)].lower() for f, i in alias}, parent
 
 
 def read_ppm(path):
@@ -104,12 +111,15 @@ def shrink(w, h, rgb):
 
 
 def neo_files(romroot):
-    """set name -> its .neo file, as the board names them"""
+    """set name -> its .neo file, as the board names them, else its MAME zip"""
     out = {}
     for f in sorted(os.listdir(romroot)):
         if f.lower().endswith('.neo'):
             m = re.search(r'\(([^()]+)\)\.neo$', f, re.I)
             out.setdefault((m.group(1) if m else f[:-4]).lower(), os.path.join(romroot, f))
+    for f in sorted(os.listdir(romroot)):
+        if f.lower().endswith('.zip') and f.lower() != 'neogeo.zip' and 'bios' not in f.lower():
+            out.setdefault(f[:-4].lower(), os.path.join(romroot, f))
     return out
 
 
@@ -163,10 +173,10 @@ def main():
     a = ap.parse_args()
 
     picks, same = read_picks(a.picks)
-    mame, neo = mame_names(), neo_files(a.romroot)
+    (mame, parent), neo = mame_names(), neo_files(a.romroot)
 
     def source(folder):
-        """the game's Darksoft folder, else its .neo file, else None"""
+        """the game's Darksoft folder, else its .neo file or MAME zip, else None"""
         if os.path.isdir(os.path.join(a.romroot, folder)):
             return os.path.join(a.romroot, folder)
         return neo.get(folder.lower()) or neo.get(mame.get(folder.lower(), ''))
@@ -187,6 +197,9 @@ def main():
     for folder, name in mame.items():
         if folder in pictures and name not in pictures:
             pictures[name] = pictures[folder]
+    for name, p in sorted(parent.items()):
+        if name not in pictures and p in pictures:
+            pictures[name] = pictures[p]
     for name, pix in sorted(pictures.items()):
         d = os.path.join(a.out, 'images', str(W), name[0])
         os.makedirs(d, exist_ok=True)
