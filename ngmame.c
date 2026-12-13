@@ -689,6 +689,19 @@ static void mslugx_program(uint8_t *b)
         }
 }
 
+int ngm_patch_needed(int kind)
+{
+    return kind == NG_MAME_KOF98 || kind == NG_MAME_MSLUGX;
+}
+
+void ngm_patch_program(int kind, uint8_t *p)
+{
+    if (kind == NG_MAME_KOF98 && word(p, 0xf6366 / 2) == 0x6000)
+        put_word(p, 0xf6366 / 2, 0x1c00);
+    else if (kind == NG_MAME_MSLUGX)
+        mslugx_program(p);
+}
+
 static int patch_program(ngm_t *m)
 {
     if (m->kind != NG_MAME_KOF98 && m->kind != NG_MAME_MSLUGX)
@@ -921,7 +934,14 @@ static int xml_steps(ngm_t *m, const char *x)
 /* a set without a table entry or a neogeo.xml: the usual names of its
  * files, in its own zip or folder: *.p1, *.p2 (or .sp2) one after the
  * other, *.s1, *.m1, *.v1... one after the other, *.c1 and *.c2 (and so
- * on) in pairs, byte by byte */
+ * on) in pairs, byte by byte. A file in a zip's subfolder is another
+ * version's (a merged zip's clone, such as neopong's neoponga/) and is left
+ * out. */
+static const char *own_ext(const char *name)
+{
+    return strchr(name, '/') ? NULL : strrchr(name, '.');
+}
+
 static int name_steps(ngm_t *m)
 {
     const where_t *w = &m->where[0];
@@ -930,7 +950,7 @@ static int name_steps(ngm_t *m)
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < w->n; j++)
         {
-            const char *d = strrchr(w->e[j].name, '.');
+            const char *d = own_ext(w->e[j].name);
             if (d && !strcasecmp(d + 1, pk[i]))
             {
                 const char *n = base_name(w->e[j].name);
@@ -950,7 +970,7 @@ static int name_steps(ngm_t *m)
         for (int i = 1; i <= 9; i++)
             for (int j = 0; j < w->n; j++)
             {
-                const char *d = strrchr(w->e[j].name, '.');
+                const char *d = own_ext(w->e[j].name);
                 char ext[4] = {one[k].ext, (char)('0' + i), 0, 0};
                 if (d && !strcasecmp(d + 1, ext))
                 {
@@ -967,7 +987,7 @@ static int name_steps(ngm_t *m)
         int a = -1, b = -1;
         for (int j = 0; j < w->n; j++)
         {
-            const char *d = strrchr(w->e[j].name, '.');
+            const char *d = own_ext(w->e[j].name);
             char ea[16], eb[16];
             snprintf(ea, sizeof(ea), "c%d", i);
             snprintf(eb, sizeof(eb), "c%d", i + 1);

@@ -751,7 +751,8 @@ static ngm_t *mameOpen(const Game &g, bool probe, char *err, size_t errLen)
 
 // A MAME set (g's src, folder, neo and id set): its files all there, its
 // sizes as the machine takes them. A set the table does not have takes its
-// name from its neogeo.xml, and the title, year and maker as well. err:
+// name from its neogeo.xml, and the title, year and maker as well, else its
+// folder's or zip's name (a homebrew set: the title shows the name). err:
 // why not. keep: the set left open there (when it is one).
 static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
 {
@@ -775,7 +776,7 @@ static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
     // the copy's header holds 15 letters of the set's name
     bool ok = true;
     if (!g->folder[0])
-        ok = snprintf(err, errLen, "no set name: rename it to its MAME set's") < 0;
+        ok = snprintf(err, errLen, "no set name: name it after its set (letters, digits and _, 15 at most)") < 0;
     else if (strlen(g->folder) > 15)
         ok = snprintf(err, errLen, "the set's name %s is too long (15 letters at most)", g->folder) < 0;
     else if (!sizesOk(g->size))
@@ -792,6 +793,17 @@ static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
 // neogeo.zip and the BIOS zips are not games.
 static void addGame();
 static uint32_t zipsProbed, zipProbeUs; // the scan's (its summary line)
+// A name as MAME names its sets: letters, digits and _, 15 at most (the
+// copy's header holds 15)
+static bool setLikeName(const char *s)
+{
+    size_t n = 0;
+    for (; s[n]; n++)
+        if (!isalnum((unsigned char)s[n]) && s[n] != '_')
+            return false;
+    return n && n <= 15;
+}
+
 static void probeZip(const FILINFO *fno)
 {
     const size_t len = strlen(fno->fname);
@@ -813,6 +825,9 @@ static void probeZip(const FILINFO *fno)
     g.id = (int16_t)(g.folder[0] ? findSet(g.folder) : -1);
     if (g.id >= 0)
         strcpy(g.folder, ng_games[g.id].name); // MAME's name, not Darksoft's short form
+    else if (setLikeName(g.folder))
+        for (char *c = g.folder; *c; c++) // a homebrew zip's name (its neogeo.xml's wins)
+            *c = (char)tolower((unsigned char)*c);
     else
         g.folder[0] = 0; // from its neogeo.xml, else none
     char err[96];
@@ -2526,10 +2541,12 @@ struct NgoMake
     FIL *src, *out;
     int srcRegion; // the region src is open for, or -1
     uint32_t shownKB;
-    ngm_t *mame; // a MAME set's files (ngmame.h), else nullptr
+    ngm_t *mame;   // a MAME set's files (ngmame.h), else nullptr
+    int patchKind; // a .neo file's program to be patched (ngm_patch_program()), else 0
+    uint8_t *pfix; // its first NGM_PATCH_BYTES, patched (PSRAM), once read
 };
 
-static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
+static int ngoReadFile(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
 {
     NgoMake *m = (NgoMake *)ctx;
     if (m->mame)
@@ -2543,7 +2560,7 @@ static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
     if (!g.neo[0] && r == R_P && g.p1Ofs && ofs < g.p1Ofs && ofs + n > g.p1Ofs)
     {
         const uint32_t k = g.p1Ofs - ofs; // across prom's end
-        return ngoRead(ctx, r, ofs, buf, k) && ngoRead(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
+        return ngoReadFile(ctx, r, ofs, buf, k) && ngoReadFile(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
     }
     const bool p1 = !g.neo[0] && r == R_P && g.p1Ofs && ofs >= g.p1Ofs;
     if (p1)
@@ -2569,6 +2586,25 @@ static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
     if (ok && g.neo[0] && r == R_C)
         neo_c_order((uint8_t *)buf, n); // into Darksoft's order, which the packing takes
     return ok;
+}
+
+// A .neo file's program lacks Darksoft's patches for KOF '98's and Metal
+// Slug X's protection checks: its first MB is read whole, patched and given
+// from there.
+static int ngoRead(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
+{
+    NgoMake *m = (NgoMake *)ctx;
+    if (!m->patchKind || r != R_P || ofs >= NGM_PATCH_BYTES)
+        return ngoReadFile(ctx, r, ofs, buf, n);
+    if (!m->pfix)
+    {
+        if (!(m->pfix = (uint8_t *)psramAlloc(NGM_PATCH_BYTES)) || !ngoReadFile(ctx, R_P, 0, m->pfix, NGM_PATCH_BYTES))
+            return 0;
+        ngm_patch_program(m->patchKind, m->pfix);
+    }
+    const uint32_t k = n < NGM_PATCH_BYTES - ofs ? n : NGM_PATCH_BYTES - ofs;
+    memcpy(buf, m->pfix + ofs, k);
+    return k == n || ngoReadFile(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
 }
 
 static int ngoWrite(void *ctx, uint32_t ofs, const void *buf, uint32_t n)
@@ -2632,7 +2668,10 @@ static const char *ensureNgo(int g)
     screenText(-1, 18, "Preparing the game for this board", SCR_FG, SCR_BG); // below the bar (lines 124-133)
     screenText(-1, 19, "(the first time only)...", SCR_FG, SCR_BG);
     printf("Making %s: %lu KB\n", path, (unsigned long)(h.total / 1024));
-    NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, ~0u, nullptr};
+    NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, ~0u, nullptr, 0, nullptr};
+    if (games[g].src == SRC_NEO && games[g].id >= 0 && games[g].size[R_P] >= NGM_PATCH_BYTES &&
+        ngm_patch_needed(ng_games[games[g].id].mame))
+        m.patchKind = ng_games[games[g].id].mame;
     uint8_t *buf = (uint8_t *)psramAlloc(NGO_BUFFER);
     const char *failed = nullptr;
     bool contiguous = false;
@@ -2689,6 +2728,7 @@ static const char *ensureNgo(int g)
                (unsigned long)(inflated >> 20), (unsigned long)restarts);
         ngm_close(m.mame);
     }
+    psramFree(m.pfix);
     psramFree(buf);
     Frens::f_free(m.out);
     Frens::f_free(m.src);

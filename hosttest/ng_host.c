@@ -684,9 +684,37 @@ typedef struct
     const neo_info_t *neo; /* a .neo file (dir), else NULL */
     uint32_t vb_split;     /* V-B from here in vroma0 (darksoft_split()), 0: none */
     uint32_t p1_ofs;       /* the program's from here in prom1 (its prom's size), 0: none */
+    int patch_kind;        /* a .neo's program to be patched (ngm_patch_program()), else 0 */
+    uint8_t *pfix;         /* its first NGM_PATCH_BYTES, patched, once read */
 } mk_t;
 
+static int mk_read_file(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n);
+
+/* as the board's ngoRead(): a .neo's program patched in its first MB */
 static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
+{
+    mk_t *m = (mk_t *)ctx;
+    if (!m->patch_kind || r != NGO_P || ofs >= NGM_PATCH_BYTES)
+        return mk_read_file(ctx, r, ofs, buf, n);
+    if (!m->pfix)
+    {
+        if (!(m->pfix = malloc(NGM_PATCH_BYTES)) || !mk_read_file(ctx, NGO_P, 0, m->pfix, NGM_PATCH_BYTES))
+            return 0;
+        ngm_patch_program(m->patch_kind, m->pfix);
+    }
+    const uint32_t k = n < NGM_PATCH_BYTES - ofs ? n : NGM_PATCH_BYTES - ofs;
+    memcpy(buf, m->pfix + ofs, k);
+    return k == n || mk_read_file(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
+}
+
+/* the kind of patch a .neo file of the set needs (ngm_patch_needed()), 0: none */
+static int neo_patch_kind(const char *set, uint32_t p_size)
+{
+    const int g = table_game(set);
+    return g >= 0 && p_size >= NGM_PATCH_BYTES && ngm_patch_needed(ng_games[g].mame) ? ng_games[g].mame : 0;
+}
+
+static int mk_read_file(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
 {
     mk_t *m = (mk_t *)ctx;
     if (m->neo)
@@ -707,7 +735,7 @@ static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
     if (r == NGO_P && m->p1_ofs && ofs < m->p1_ofs && ofs + n > m->p1_ofs)
     {
         const uint32_t k = m->p1_ofs - ofs; /* across prom's end */
-        return mk_read(ctx, r, ofs, buf, k) && mk_read(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
+        return mk_read_file(ctx, r, ofs, buf, k) && mk_read_file(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
     }
     const char *name = ngo_source[r];
     if (r == NGO_P && m->p1_ofs && ofs >= m->p1_ofs)
@@ -827,6 +855,7 @@ static int make_ngo_file(const char *dir, const char *out)
     memset(&m, 0, sizeof(m));
     m.dir = dir;
     m.neo = is_neo(dir) ? &neo : NULL;
+    m.patch_kind = m.neo ? neo_patch_kind(set, size[NGO_P]) : 0;
     m.vb_split = vb_split;
     m.p1_ofs = p1_ofs;
     if (!(m.out = fopen(out, "wb")))
@@ -838,6 +867,7 @@ static int make_ngo_file(const char *dir, const char *out)
     const ngo_io_t io = {&m, mk_read, mk_write, NULL, buf, sizeof(buf)};
     const double t0 = now_s();
     const char *err = ngo_make(&io, &h);
+    free(m.pfix);
     for (int r = 0; r <= NGO_REGIONS; r++)
         if (m.src[r])
             fclose(m.src[r]);
@@ -1380,6 +1410,8 @@ int main(int argc, char **argv)
         path_name(neo_path, file, sizeof(file));
         neo_set_name(file, set, sizeof(set));
         set_cartridge(set, &rom);
+        if (neo_patch_kind(set, neo.size[NGO_P]))
+            ngm_patch_program(neo_patch_kind(set, neo.size[NGO_P]), f + neo.ofs[NGO_P]);
         rom.p = (const uint16_t *)(f + neo.ofs[NGO_P]);
         rom.p_size = neo.size[NGO_P];
         rom.m1 = f + neo.ofs[NGO_M1];

@@ -96,6 +96,17 @@ void ngm_counts(const ngm_t *m, uint32_t *restarts, uint32_t *inflated);
 
 void ngm_close(ngm_t *m);
 
+/* Darksoft's patches of a program as MAME's decrypted data has it, which a
+ * .neo file holds (NeoSD's and Geolith's tools make them from MAME's
+ * sets): the protection's check of KOF '98 (at 0xf6366) and Metal Slug X's
+ * checks, which the core does not emulate (Metal Slug X stops at its
+ * warning screen without them). Whether a set of the enum ng_mame_kind
+ * kind needs them, and they applied to p, the program's first
+ * NGM_PATCH_BYTES. A program patched already is left as it is. */
+#define NGM_PATCH_BYTES 0x100000u
+int ngm_patch_needed(int kind);
+void ngm_patch_program(int kind, uint8_t *p);
+
 #ifdef __cplusplus
 }
 #endif
