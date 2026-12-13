@@ -60,19 +60,39 @@ void ngt_shrink(const uint16_t *fb, uint16_t *pic);
 #define NGT_PIC_FILE (4 + 2 * NGT_PIC_W * NGT_PIC_H)
 void ngt_pic_file(const uint16_t *pic, uint8_t *out);
 
-/* updateAll's Neo Geo UniBIOS (pico-bootLoader updateAll.json,
- * bios_neogeo_unibios): the Universe BIOS 4.0 from its author's site,
- * uni-bios.rom in the zip */
-#define NGT_UNIBIOS_URL "http://unibios.free.fr/download/uni-bios-40.zip"
+/* The BIOS files picoNeoGeo needs on the card, as updateAll installs them
+ * (pico-bootLoader updateAll.json, bios_neogeo_unibios, _sfix and _sm1), all
+ * NGT_BIOS_SIZE bytes, to /bios:
+ *   NGT_BIOS_UNI   uni-bios.rom, the Universe BIOS 4.0 (every game), in the
+ *                  zip from its author's site
+ *   NGT_BIOS_SFIX  sfix.sfix, the MVS's fix layer ROM (arcade mode)
+ *   NGT_BIOS_SM1   sm1.sm1, the MVS's sound program (arcade mode)
+ * The environment's NGT_UNIBIOS, NGT_SFIX and NGT_SM1 give other addresses
+ * or files (tests). */
+enum { NGT_BIOS_UNI, NGT_BIOS_SFIX, NGT_BIOS_SM1, NGT_BIOS_FILES };
 #define NGT_UNIBIOS_SITE "unibios.free.fr"
-#define NGT_UNIBIOS_CRC 0xa7aab458u
 
-/* Downloads it and writes it as bios/uni-bios.rom on the card at root, where
- * picoNeoGeo takes it too. progress (may be NULL) as ngt_fetch()'s: non-zero
- * stops, also before the file is written. The BIOS (malloc'd,
- * NGT_BIOS_SIZE bytes), path the file written; NULL: not (err). */
-uint8_t *ngt_bios_download(const char *root, int (*progress)(void *, uint64_t, uint64_t), void *ctx, char *path,
-                           size_t pathlen, char *err, size_t errlen);
+/* file i's name on the card, and the site it is downloaded from */
+const char *ngt_bios_name(int i);
+const char *ngt_bios_site(int i);
+
+/* The files the card at root lacks, as bits 1 << i, where the board looks
+ * for them (main.cpp loadUniBios(), mvsFile()): /bios, then /roms/neogeo;
+ * the UniBIOS as ngt_bios_on_card(), sfix.sfix and sm1.sm1 loose or in MAME's
+ * neogeo.zip. */
+int ngt_bios_missing(const char *root);
+
+/* Downloads file i, checks its CRC and writes it to bios/<name> on the card
+ * at root. progress (may be NULL) as ngt_fetch()'s: non-zero stops, also
+ * before the file is written. The file (malloc'd, NGT_BIOS_SIZE bytes), path
+ * the file written; NULL: not (err). */
+uint8_t *ngt_bios_download(const char *root, int i, int (*progress)(void *, uint64_t, uint64_t), void *ctx,
+                           char *path, size_t pathlen, char *err, size_t errlen);
+
+/* The note on BIOS files that updateAll gives too */
+#define NGT_BIOS_COPYRIGHT                                                                                         \
+    "BIOS files are copyright of their manufacturers and are not part of this project. Holding the rights to "  \
+    "them is your responsibility."
 
 /* The UniBIOS for a game: on the card at root (ngt_bios_on_card(); root may
  * be NULL), else in the folder of the game's path, as the board's ROM

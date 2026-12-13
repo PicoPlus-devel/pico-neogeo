@@ -170,44 +170,132 @@ uint8_t *ngt_find_bios(const char *root, const char *game_path, char *from, size
     return ngt_bios_in(dir, 0, from, fromlen);
 }
 
-uint8_t *ngt_bios_download(const char *root, int (*progress)(void *, uint64_t, uint64_t), void *ctx, char *path,
-                           size_t pathlen, char *err, size_t errlen)
+/* updateAll's (pico-bootLoader updateAll.json) */
+static const struct
 {
-    uint8_t *zip = NULL, *out = NULL;
+    const char *name, *site, *env, *url;
+    const char *member; /* the file in the download, a zip; NULL: the download is the file */
+    uint32_t crc;
+} bios_files[NGT_BIOS_FILES] = {
+    {"uni-bios.rom", NGT_UNIBIOS_SITE, "NGT_UNIBIOS", "http://unibios.free.fr/download/uni-bios-40.zip", "uni-bios.rom",
+     0xa7aab458u},
+    {"sfix.sfix", "archive.org", "NGT_SFIX", "https://archive.org/download/mister_bios_db/NeoGeo.zip/sfix.sfix", NULL,
+     0xc2ea0cfdu},
+    {"sm1.sm1", "github.com", "NGT_SM1",
+     "https://raw.githubusercontent.com/Abdess/retrobios/e9ef630b3afde71523b56c902bc79efda3abf4b4/bios/SNK/Neo%20Geo/"
+     "sm1.sm1",
+     NULL, 0x94416d67u},
+};
+
+const char *ngt_bios_name(int i)
+{
+    return bios_files[i].name;
+}
+
+const char *ngt_bios_site(int i)
+{
+    return bios_files[i].site;
+}
+
+/* name in the zip at path: a member of NGT_BIOS_SIZE bytes, stored or
+ * deflated (main.cpp zipRead()) */
+static int zip_holds(const char *path, const char *name)
+{
+    uint32_t n = 0;
+    uint8_t *d = read_file(path, BIOS_ZIP_MAX, &n);
+    mz_zip_archive z;
+    memset(&z, 0, sizeof(z));
+    int hit = 0;
+    if (d && mz_zip_reader_init_mem(&z, d, n, 0))
+    {
+        const int at = mz_zip_reader_locate_file(&z, name, NULL, 0); /* case ignored */
+        mz_zip_archive_file_stat st;
+        hit = at >= 0 && mz_zip_reader_file_stat(&z, (mz_uint)at, &st) && st.m_uncomp_size == NGT_BIOS_SIZE &&
+              (st.m_method == 0 || st.m_method == MZ_DEFLATED);
+        mz_zip_reader_end(&z);
+    }
+    free(d);
+    return hit;
+}
+
+/* an MVS file in dir: loose, or in MAME's neogeo.zip (main.cpp mvsFile()) */
+static int mvs_in(const char *dir, const char *name)
+{
+    char path[NGT_PATH];
+    ngt_stat_t st;
+    join_ci(path, sizeof(path), dir, name);
+    if (ngt_stat(path, &st) == 0 && !st.dir && st.size == NGT_BIOS_SIZE)
+        return 1;
+    join_ci(path, sizeof(path), dir, "neogeo.zip");
+    return ngt_stat(path, &st) == 0 && !st.dir && zip_holds(path, name);
+}
+
+int ngt_bios_missing(const char *root)
+{
+    char from[NGT_PATH], bios[NGT_PATH], roms[NGT_PATH], neogeo[NGT_PATH];
+    int missing = 0;
+    uint8_t *b = ngt_bios_on_card(root, from, sizeof(from));
+    if (!b)
+        missing |= 1 << NGT_BIOS_UNI;
+    free(b);
+    join_ci(bios, sizeof(bios), root, "bios");
+    join_ci(roms, sizeof(roms), root, "roms");
+    join_ci(neogeo, sizeof(neogeo), roms, "neogeo");
+    for (int i = NGT_BIOS_SFIX; i <= NGT_BIOS_SM1; i++)
+        if (!mvs_in(bios, bios_files[i].name) && !mvs_in(neogeo, bios_files[i].name))
+            missing |= 1 << i;
+    return missing;
+}
+
+uint8_t *ngt_bios_download(const char *root, int i, int (*progress)(void *, uint64_t, uint64_t), void *ctx,
+                           char *path, size_t pathlen, char *err, size_t errlen)
+{
+    uint8_t *got = NULL, *out = NULL;
     size_t len = 0;
-    int status = 0;
+    int status = 0, at = -1;
     char why[256];
     path[0] = 0;
-    const char *url = getenv("NGT_UNIBIOS"); /* tests: another address */
+    const char *url = getenv(bios_files[i].env); /* tests: another address */
     if (!url || !*url)
-        url = NGT_UNIBIOS_URL;
-    if (ngt_fetch(url, BIOS_ZIP_MAX, 30, progress, ctx, &zip, &len, &status, why, sizeof(why)) != 0)
+        url = bios_files[i].url;
+    if (ngt_fetch(url, BIOS_ZIP_MAX, 30, progress, ctx, &got, &len, &status, why, sizeof(why)) != 0)
     {
         snprintf(err, errlen, "%s: %s", url, why);
         return NULL;
     }
-    mz_zip_archive z;
-    memset(&z, 0, sizeof(z));
-    int at = -1;
-    if (mz_zip_reader_init_mem(&z, zip, len, 0))
+    if (!bios_files[i].member)
     {
-        at = mz_zip_reader_locate_file(&z, "uni-bios.rom", NULL, 0);
-        mz_zip_archive_file_stat st;
-        if (at >= 0 && (!mz_zip_reader_file_stat(&z, (mz_uint)at, &st) || st.m_uncomp_size != NGT_BIOS_SIZE))
-            at = -1;
-        if (at >= 0 && (out = (uint8_t *)malloc(NGT_BIOS_SIZE)) != NULL &&
-            !mz_zip_reader_extract_to_mem(&z, (mz_uint)at, out, NGT_BIOS_SIZE, 0))
-        {
-            free(out);
-            out = NULL;
-        }
-        mz_zip_reader_end(&z);
+        if (len == NGT_BIOS_SIZE)
+            out = got, got = NULL, at = 0;
     }
-    free(zip);
-    if (!out || mz_crc32(MZ_CRC32_INIT, out, NGT_BIOS_SIZE) != NGT_UNIBIOS_CRC)
+    else
     {
-        snprintf(err, errlen, "%s: %s", url,
-                 !out && at < 0 ? "no uni-bios.rom of 128 KB in it" : "its uni-bios.rom is not the one expected");
+        mz_zip_archive z;
+        memset(&z, 0, sizeof(z));
+        if (mz_zip_reader_init_mem(&z, got, len, 0))
+        {
+            at = mz_zip_reader_locate_file(&z, bios_files[i].member, NULL, 0);
+            mz_zip_archive_file_stat st;
+            if (at >= 0 && (!mz_zip_reader_file_stat(&z, (mz_uint)at, &st) || st.m_uncomp_size != NGT_BIOS_SIZE))
+                at = -1;
+            if (at >= 0 && (out = (uint8_t *)malloc(NGT_BIOS_SIZE)) != NULL &&
+                !mz_zip_reader_extract_to_mem(&z, (mz_uint)at, out, NGT_BIOS_SIZE, 0))
+            {
+                free(out);
+                out = NULL;
+            }
+            mz_zip_reader_end(&z);
+        }
+    }
+    free(got);
+    if (!out || mz_crc32(MZ_CRC32_INIT, out, NGT_BIOS_SIZE) != bios_files[i].crc)
+    {
+        if (at < 0 && bios_files[i].member)
+            snprintf(err, errlen, "%s: no %s of 128 KB in it", url, bios_files[i].member);
+        else if (at < 0)
+            snprintf(err, errlen, "%s: not a file of 128 KB", url);
+        else
+            snprintf(err, errlen, "%s: not the %s expected", url, bios_files[i].name);
         free(out);
         return NULL;
     }
@@ -219,7 +307,7 @@ uint8_t *ngt_bios_download(const char *root, int (*progress)(void *, uint64_t, u
     }
     char bios[NGT_PATH];
     join_ci(bios, sizeof(bios), root, "bios");
-    join_ci(path, pathlen, bios, "uni-bios.rom");
+    join_ci(path, pathlen, bios, bios_files[i].name);
     if (ngt_mkdirs(bios) != 0 || ngt_write_whole(path, out, NGT_BIOS_SIZE) != 0)
     {
         snprintf(err, errlen, "%s cannot be written", path);

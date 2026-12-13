@@ -1,29 +1,53 @@
 """ngoTool's command line (ngt_cli.h), the same as ngoTool.exe's:
 
-    ngotool convert SOURCE... (--card ROOT | --out DIR) [--sets A,B] [--list] [--force]
+    ngotool convert SOURCE... (--card ROOT [--get-bios] | --out DIR) [--sets A,B] [--list] [--force]
     ngotool list SOURCE...
-    ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine]
+    ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine] [--get-bios]
 """
 import sys
 
-from . import VERSION, convert, job, ngo, pictures
+from . import VERSION, bios, convert, job, ngo, pictures
 from .mame import _ieq
 
 
 def _usage(say):
     say('ngoTool %s: the optimized copies (.NGO) of Neo Geo games for picoNeoGeo, made on a PC' % VERSION)
-    say('usage: ngotool convert SOURCE... (--card ROOT | --out DIR) [--sets A,B] [--list] [--force]')
+    say('usage: ngotool convert SOURCE... (--card ROOT [--get-bios] | --out DIR) [--sets A,B] [--list] [--force]')
     say('       ngotool list SOURCE...')
-    say('       ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine]')
+    say('       ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine] [--get-bios]')
     say('SOURCE: a game (Darksoft or MAME folder, .neo file, MAME zip) or a folder of games')
     say('--card ROOT  the SD card: copies to ROOT/roms/neogeo/<set>/<set>.NGO')
     say("--out DIR    copies to DIR/<set>/<set>.NGO (copy DIR's folders to /roms/neogeo on the card)")
     say('--sets A,B   only these sets')
     say('--force      make copies that are current again; pictures: check every picture again')
+    say('--get-bios   download the BIOS files the SD card lacks to ROOT/bios: the UniBIOS (uni-bios.rom),')
+    say('             and sfix.sfix and sm1.sm1 for arcade mode (MVS), files that are copyright of their')
+    say('             manufacturers')
     say('pictures: the standard carousel pictures of the newest release onto the SD card at ROOT')
     say('--zip FILE       from this %s instead' % pictures.ASSET)
     say('--replace-mine   also replace pictures you picked or made yourself')
     return 2
+
+
+def _card_bios(say, card, get):
+    """the BIOS files the card lacks: downloaded (get), else named. The
+    number missing (not get) or not downloaded (get)."""
+    lack = bios.missing(card)
+    if not get:
+        if lack:
+            say('The card lacks %s (picoNeoGeo looks in /bios and /roms/neogeo): --get-bios downloads %s to /bios.'
+                % (', '.join(bios.name(i) for i in lack), 'them' if len(lack) > 1 else 'it'))
+        return len(lack)
+    if lack:
+        say(bios.COPYRIGHT)
+    failed = 0
+    for i in lack:
+        try:
+            say('%s from %s: %s' % (bios.name(i), bios.site(i), bios.download(card, i)))
+        except pictures._Error as e:
+            say('%s: not downloaded: %s' % (bios.name(i), e.args[0]))
+            failed += 1
+    return failed
 
 
 def _in_sets(sets, g):
@@ -46,13 +70,15 @@ def _list(say, games, sets):
     return 0
 
 
-def _convert(say, games, card, outdir, sets, force):
+def _convert(say, games, card, outdir, sets, force, get_bios):
     try:
         d = job.Dest(card, outdir, make=True)
     except OSError as x:
         say(str(x))
         return 1
     say(d.banner())
+    if card is not None:
+        _card_bios(say, card, get_bios)
     made = current = failed = skipped = 0
     for g in games:
         if not _in_sets(sets, g):
@@ -80,7 +106,7 @@ def _convert(say, games, card, outdir, sets, force):
 
 def _pictures(say, argv):
     card = zip_path = None
-    force = replace_mine = False
+    force = replace_mine = get_bios = False
     i = 2
     while i < len(argv):
         a = argv[i]
@@ -91,6 +117,8 @@ def _pictures(say, argv):
             force = True
         elif a == '--replace-mine':
             replace_mine = True
+        elif a == '--get-bios':
+            get_bios = True
         elif a.startswith('--') or card is not None:
             return _usage(say)
         else:
@@ -98,6 +126,7 @@ def _pictures(say, argv):
         i += 1
     if card is None:
         return _usage(say)
+    _card_bios(say, card, get_bios)
     r = pictures.update(card, zip_path, force, replace_mine, say)
     if r == 0:
         say('Nothing to do (--force checks every picture again).')
@@ -118,7 +147,7 @@ def main(argv=None, say=None):
     if not only_list and cmd != 'convert':
         return _usage(say)
     card = outdir = sets = None
-    force = False
+    force = get_bios = False
     src = []
     i = 2
     while i < len(argv):
@@ -137,14 +166,16 @@ def main(argv=None, say=None):
             only_list = True
         elif a == '--force':
             force = True
+        elif a == '--get-bios':
+            get_bios = True
         elif a.startswith('--'):
             return _usage(say)
         else:
             src.append(a)
         i += 1
-    if not src or (not only_list and (card is None) == (outdir is None)):
+    if not src or (not only_list and (card is None) == (outdir is None)) or (get_bios and card is None):
         return _usage(say)
     games = job.gather(src, say)
     if only_list:
         return _list(say, games, sets)
-    return _convert(say, games, card, outdir, sets, force)
+    return _convert(say, games, card, outdir, sets, force, get_bios)

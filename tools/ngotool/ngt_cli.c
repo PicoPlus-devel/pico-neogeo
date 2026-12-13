@@ -32,15 +32,18 @@ static void say(const cli_t *c, const char *fmt, ...)
 static int usage(const cli_t *c)
 {
     say(c, "ngoTool %s: the optimized copies (.NGO) of Neo Geo games for picoNeoGeo, made on a PC", NGT_VERSION);
-    say(c, "usage: ngotool convert SOURCE... (--card ROOT | --out DIR) [--sets A,B] [--list] [--force]");
+    say(c, "usage: ngotool convert SOURCE... (--card ROOT [--get-bios] | --out DIR) [--sets A,B] [--list] [--force]");
     say(c, "       ngotool list SOURCE...");
-    say(c, "       ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine]");
-    say(c, "       ngotool picture SOURCE SET FRAME --card ROOT [--bios FILE]");
+    say(c, "       ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine] [--get-bios]");
+    say(c, "       ngotool picture SOURCE SET FRAME --card ROOT [--bios FILE] [--get-bios]");
     say(c, "SOURCE: a game (Darksoft or MAME folder, .neo file, MAME zip) or a folder of games");
     say(c, "--card ROOT  the SD card: copies to ROOT/roms/neogeo/<set>/<set>.NGO");
     say(c, "--out DIR    copies to DIR/<set>/<set>.NGO (copy DIR's folders to /roms/neogeo on the card)");
     say(c, "--sets A,B   only these sets");
     say(c, "--force      make copies that are current again; pictures: check every picture again");
+    say(c, "--get-bios   download the BIOS files the SD card lacks to ROOT/bios: the UniBIOS (uni-bios.rom),");
+    say(c, "             and sfix.sfix and sm1.sm1 for arcade mode (MVS), files that are copyright of their");
+    say(c, "             manufacturers");
     say(c, "pictures: the standard carousel pictures of the newest release onto the SD card at ROOT");
     say(c, "--zip FILE       from this %s instead", NGT_PICTURES_ASSET);
     say(c, "--replace-mine   also replace pictures you picked or made yourself");
@@ -49,6 +52,38 @@ static int usage(const cli_t *c)
     say(c, "         SD card at ROOT, kept by the standard set; the UniBIOS from the card's /bios or /roms/neogeo,");
     say(c, "         the game's folder, or --bios FILE (uni-bios.rom or its zip)");
     return 2;
+}
+
+/* The BIOS files the card at root lacks: downloaded (get), else named. 0:
+ * the card has them all. */
+static int card_bios(const cli_t *c, const char *root, int get)
+{
+    const int missing = ngt_bios_missing(root);
+    char names[64] = "", path[NGT_PATH], err[512];
+    int failed = 0;
+    if (get && missing)
+        say(c, "%s", NGT_BIOS_COPYRIGHT);
+    for (int i = 0; i < NGT_BIOS_FILES; i++)
+        if (missing & 1 << i)
+        {
+            if (!get)
+            {
+                snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s", names[0] ? ", " : "",
+                         ngt_bios_name(i));
+                continue;
+            }
+            uint8_t *b = ngt_bios_download(root, i, NULL, NULL, path, sizeof(path), err, sizeof(err));
+            if (b)
+                say(c, "%s from %s: %s", ngt_bios_name(i), ngt_bios_site(i), path);
+            else
+                say(c, "%s: not downloaded: %s", ngt_bios_name(i), err);
+            failed += !b;
+            free(b);
+        }
+    if (!get && missing)
+        say(c, "The card lacks %s (picoNeoGeo looks in /bios and /roms/neogeo): --get-bios downloads %s to /bios.",
+            names, missing & (missing - 1) ? "them" : "it");
+    return get ? failed : missing;
 }
 
 static int in_sets(const char *sets, const ngt_game_t *g)
@@ -90,7 +125,7 @@ static void list_games(const cli_t *c, const ngt_list_t *list, const char *sets)
 }
 
 static int convert(const cli_t *c, const ngt_list_t *list, const char *card, const char *outdir, const char *sets,
-                   int force)
+                   int force, int get_bios)
 {
     ngt_dest_t d;
     char line[2 * NGT_PATH];
@@ -101,6 +136,8 @@ static int convert(const cli_t *c, const ngt_list_t *list, const char *card, con
     }
     ngt_banner(&d, line, sizeof(line));
     say(c, "%s", line);
+    if (card)
+        card_bios(c, card, get_bios);
     int made = 0, current = 0, failed = 0, skipped = 0;
     for (int i = 0; i < list->n; i++)
     {
@@ -135,7 +172,7 @@ static int convert(const cli_t *c, const ngt_list_t *list, const char *card, con
 static int pictures(const cli_t *c, int argc, char **argv)
 {
     const char *card = NULL, *zip = NULL;
-    int force = 0, replace_mine = 0;
+    int force = 0, replace_mine = 0, get_bios = 0;
     for (int i = 2; i < argc; i++)
     {
         const char *a = argv[i];
@@ -145,6 +182,8 @@ static int pictures(const cli_t *c, int argc, char **argv)
             force = 1;
         else if (!strcmp(a, "--replace-mine"))
             replace_mine = 1;
+        else if (!strcmp(a, "--get-bios"))
+            get_bios = 1;
         else if ((a[0] == '-' && a[1] == '-') || card)
             return usage(c);
         else
@@ -152,6 +191,7 @@ static int pictures(const cli_t *c, int argc, char **argv)
     }
     if (!card)
         return usage(c);
+    card_bios(c, card, get_bios);
     const int r = ngt_pictures_update(card, zip, NULL, force, replace_mine, NULL, NULL, c->out, c->ctx);
     if (r == 0)
         say(c, "%s", "Nothing to do (--force checks every picture again).");
@@ -178,7 +218,7 @@ static int grab(void *ctx, int f, const uint16_t *fb)
 static int picture(const cli_t *c, int argc, char **argv)
 {
     const char *arg[3] = {NULL, NULL, NULL}, *card = NULL, *bios_path = NULL;
-    int nargs = 0;
+    int nargs = 0, get_bios = 0;
     for (int i = 2; i < argc; i++)
     {
         const char *a = argv[i];
@@ -186,6 +226,8 @@ static int picture(const cli_t *c, int argc, char **argv)
             card = argv[++i];
         else if (!strcmp(a, "--bios") && i + 1 < argc)
             bios_path = argv[++i];
+        else if (!strcmp(a, "--get-bios"))
+            get_bios = 1;
         else if ((a[0] == '-' && a[1] == '-') || nargs == 3)
             return usage(c);
         else
@@ -205,11 +247,14 @@ static int picture(const cli_t *c, int argc, char **argv)
     char from[NGT_PATH] = "", why[256];
     uint8_t *bios = NULL, *copy = NULL;
     ngo_header_t h;
+    if (g && get_bios)
+        card_bios(c, card, 1);
     if (!g)
         say(c, "%s: not a game of %s", arg[1], arg[0]);
     else if (!(bios = bios_path ? ngt_bios_file(bios_path) : ngt_find_bios(card, g->path, from, sizeof(from))))
         say(c, "%s", bios_path ? "--bios: not the UniBIOS (uni-bios.rom, 128 KB, or a zip holding it)"
-                               : "no UniBIOS (uni-bios.rom or its zip) on the card or beside the game: give --bios");
+                               : "no UniBIOS (uni-bios.rom or its zip) on the card or beside the game: give --bios "
+                                 "FILE, or --get-bios");
     else if (!(copy = ngt_make_memory(g, NULL, NULL, &h, why, sizeof(why))))
         say(c, "%s: %s", g->set, why);
     else
@@ -242,7 +287,7 @@ int ngt_cli(int argc, char **argv, void (*out)(void *ctx, const char *line), voi
     if (!strcmp(argv[1], "picture"))
         return picture(&c, argc, argv);
     const char *cmd = argv[1], *card = NULL, *outdir = NULL, *sets = NULL;
-    int force = 0, only_list = !strcmp(cmd, "list");
+    int force = 0, get_bios = 0, only_list = !strcmp(cmd, "list");
     if (!only_list && strcmp(cmd, "convert"))
         return usage(&c);
     const char **src = (const char **)calloc((size_t)argc, sizeof(char *));
@@ -261,6 +306,8 @@ int ngt_cli(int argc, char **argv, void (*out)(void *ctx, const char *line), voi
             only_list = 1;
         else if (!strcmp(a, "--force"))
             force = 1;
+        else if (!strcmp(a, "--get-bios"))
+            get_bios = 1;
         else if (a[0] == '-' && a[1] == '-')
         {
             free(src);
@@ -269,14 +316,14 @@ int ngt_cli(int argc, char **argv, void (*out)(void *ctx, const char *line), voi
         else
             src[nsrc++] = argv[i];
     }
-    if (!src || !nsrc || (!only_list && !card == !outdir))
+    if (!src || !nsrc || (!only_list && !card == !outdir) || (get_bios && !card))
     {
         free(src);
         return usage(&c);
     }
     ngt_list_t list = {0};
     ngt_gather(src, nsrc, &list, out, ctx);
-    const int status = only_list ? (list_games(&c, &list, sets), 0) : convert(&c, &list, card, outdir, sets, force);
+    const int status = only_list ? (list_games(&c, &list, sets), 0) : convert(&c, &list, card, outdir, sets, force, get_bios);
     ngt_list_free(&list);
     free(src);
     return status;

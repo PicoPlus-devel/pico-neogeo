@@ -113,10 +113,16 @@ python3 ngotool.pyz pictures /media/sdcard                   # the carousel pict
 
 `--sets kof98,mslug` converts only the sets named, and `--force` makes current copies again. `help` lists all commands and options.
 
+The board also needs the BIOS files on the card (see [Game data](#game-data)): the UniBIOS, `uni-bios.rom`, to start a game, and `sfix.sfix` and `sm1.sm1` for arcade mode on the MVS hardware. ngoTool looks for them where the board does, in `/bios` and `/roms/neogeo`. When the card lacks any of them, the window asks whether to download them: when it starts, if the card it has chosen holds `/roms/neogeo`, and otherwise before it first converts to a card or installs pictures on it. On the command line `--get-bios` downloads them, and without it ngoTool only names the missing files. They are downloaded from the sites that updateAll uses, the UniBIOS from its author's site, checked against their CRC and written to `/bios`. BIOS files are copyright of their manufacturers; holding the rights to them is the user's responsibility.
+
+```sh
+python3 ngotool.pyz convert ~/neogeo --card /media/sdcard --get-bios    # the copies, and the BIOS files the card lacks
+```
+
 ngoTool also takes care of the carousel pictures (see [Game list](#game-list)):
 
 - `pictures` (*Standard pictures...* in the window) copies the pictures of the newest release, `NeoGeoMetadata.zip`, to `/metadata/neogeo` on the card, or brings them up to date; `--zip FILE` takes a downloaded zip instead. Pictures picked with ngoTool or made otherwise are kept, unless `--replace-mine` is given. What was installed is recorded in `release.txt`, `installed.txt` and `picked.txt` in that folder.
-- In `ngoTool.exe`, *Pick picture...* runs the selected game from power on for two minutes, as the board would, and shows a frame from every half second. The chosen frame becomes the game's picture on the card, and that of its other versions that have no picture of their own. This needs the UniBIOS, which ngoTool takes from the card's `/bios` or `/roms/neogeo` folder or from beside the games; when there is none, it offers to download it from its author's site onto the card as `/bios/uni-bios.rom`, or to choose the file. Its `picture` command does the same for a frame given by number.
+- In `ngoTool.exe`, *Pick picture...* runs the selected game from power on for two minutes, as the board would, and shows a frame from every half second. The chosen frame becomes the game's picture on the card, and that of its other versions that have no picture of their own. This needs the UniBIOS, which ngoTool takes from the card's `/bios` or `/roms/neogeo` folder or from beside the games; when there is none, it offers to download it from its author's site onto the card as `/bios/uni-bios.rom`, together with `sfix.sfix` and `sm1.sm1` when the card lacks them, or to choose the file. Its `picture` command does the same for a frame given by number.
 
 ## Protection chips
 

@@ -52,6 +52,7 @@ enum
     WM_APP_FRAME,            /* to the picker: lp: pick_frame_t *, freed there */
     WM_APP_PICK_TEXT,        /* to the picker: lp: its status line (wchar_t *, freed there) */
     WM_APP_PICK_END,         /* to the picker: lp: why the game did not run (wchar_t *, freed there), NULL: it ran */
+    WM_APP_CHECK_BIOS,       /* the window is up: the card's BIOS files (check_card_bios()) */
 };
 enum { JOB_NONE, JOB_SCAN, JOB_CONVERT, JOB_PICTURES };
 enum { RES_MADE, RES_FAILED, RES_STOPPED, RES_SKIPPED };
@@ -157,6 +158,7 @@ static struct
 {
     HWND dlg;
     wchar_t bios[NGT_PATH]; /* the UniBIOS the user chose, for this session ("": none) */
+    wchar_t bios_asked[NGT_PATH]; /* the card last asked about its BIOS files (ask_card_bios()) */
     int ready;
     RECT rects[NANCHORS];
     SIZE client0;
@@ -747,6 +749,269 @@ static void scanned(scan_t *s)
     scan_free(s);
 }
 
+/* ------------------------------------------------------------------------- */
+/* The BIOS files on the card                                                */
+/* ------------------------------------------------------------------------- */
+
+/* The download (ngt_bios_download()) on a thread while a task dialog shows
+ * its progress. Cancel leaves the thread to end on its own: whichever of the
+ * two comes last frees it. */
+enum { DL_RUNNING, DL_DONE, DL_LEFT };
+typedef struct
+{
+    char *card;
+    int mask;                 /* the files (bits 1 << i) */
+    volatile LONG state, cancel;
+    volatile LONG at;         /* the file being downloaded */
+    volatile LONG got, total; /* its bytes */
+    int shown;                /* the file the dialog names, -1: none */
+    wchar_t title[64];
+    uint8_t *bios;            /* the UniBIOS */
+    char path[NGT_BIOS_FILES][NGT_PATH], err[NGT_BIOS_FILES][512];
+} bios_dl_t;
+
+static void bios_dl_free(bios_dl_t *d)
+{
+    free(d->card);
+    free(d->bios);
+    free(d);
+}
+
+static int bios_dl_progress(void *ctx, uint64_t got, uint64_t total)
+{
+    bios_dl_t *d = (bios_dl_t *)ctx;
+    InterlockedExchange(&d->got, (LONG)got);
+    InterlockedExchange(&d->total, (LONG)total);
+    return d->cancel != 0;
+}
+
+static DWORD WINAPI bios_dl_worker(void *arg)
+{
+    bios_dl_t *d = (bios_dl_t *)arg;
+    for (int i = 0; i < NGT_BIOS_FILES && !d->cancel; i++)
+    {
+        if (!(d->mask & 1 << i))
+            continue;
+        InterlockedExchange(&d->total, 0);
+        InterlockedExchange(&d->got, 0);
+        InterlockedExchange(&d->at, i);
+        uint8_t *b = ngt_bios_download(d->card, i, bios_dl_progress, d, d->path[i], sizeof(d->path[i]), d->err[i],
+                                       sizeof(d->err[i]));
+        if (i == NGT_BIOS_UNI)
+            d->bios = b;
+        else
+            free(b);
+    }
+    if (InterlockedExchange(&d->state, DL_DONE) == DL_LEFT)
+        bios_dl_free(d);
+    return 0;
+}
+
+static HRESULT CALLBACK bios_dl_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, LONG_PTR ref)
+{
+    (void)lp;
+    bios_dl_t *d = (bios_dl_t *)ref;
+    switch (msg)
+    {
+    case TDN_CREATED:
+        SendMessageW(h, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 30);
+        break;
+    case TDN_TIMER:
+        if (d->at != d->shown)
+        {
+            int n = 0, k = 0;
+            for (int i = 0; i < NGT_BIOS_FILES; i++)
+                if (d->mask & 1 << i)
+                    n++, k += i <= d->at;
+            d->shown = d->at;
+            wchar_t *name = ngt_widen(ngt_bios_name(d->shown));
+            _snwprintf(d->title, 63, L"Downloading %ls (%d of %d)...", name, k, n);
+            free(name);
+            SendMessageW(h, TDM_SET_ELEMENT_TEXT, TDE_MAIN_INSTRUCTION, (LPARAM)d->title);
+        }
+        if (d->total > 0)
+        {
+            SendMessageW(h, TDM_SET_MARQUEE_PROGRESS_BAR, FALSE, 0);
+            SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 1000));
+            SendMessageW(h, TDM_SET_PROGRESS_BAR_POS, (WPARAM)((int64_t)d->got * 1000 / d->total), 0);
+        }
+        if (d->state == DL_DONE)
+            SendMessageW(h, TDM_CLICK_BUTTON, IDCANCEL, 0); /* its only button: closes it */
+        break;
+    case TDN_BUTTON_CLICKED:
+        if (wp == IDCANCEL && d->state != DL_DONE)
+            InterlockedExchange(&d->cancel, 1);
+        break;
+    }
+    return S_OK;
+}
+
+/* The files of mask (bits 1 << i) onto the card, with their progress, a line
+ * each in the log and a message for those that failed; title the dialogs'.
+ * The UniBIOS when it was one of them and came (uni_from its path, free()),
+ * else NULL. */
+static uint8_t *download_bios(const char *card, int mask, const wchar_t *title, wchar_t **uni_from)
+{
+    bios_dl_t *d = (bios_dl_t *)calloc(1, sizeof(bios_dl_t));
+    if (!d || !(d->card = _strdup(card)))
+    {
+        free(d);
+        return NULL;
+    }
+    d->mask = mask;
+    d->shown = -1;
+    wchar_t content[512];
+    int len = 0;
+    for (int i = 0; i < NGT_BIOS_FILES; i++)
+        if (mask & 1 << i)
+        {
+            wchar_t *name = ngt_widen(ngt_bios_name(i)), *site = ngt_widen(ngt_bios_site(i));
+            len += _snwprintf(content + len, 511 - len, L"%ls%ls%ls from %ls", len ? L", " : L"",
+                              i == NGT_BIOS_UNI ? L"the Universe BIOS 4.0, " : L"", name, site);
+            free(name);
+            free(site);
+        }
+    _snwprintf(content + len, 511 - len, L"; onto the SD card in \\bios.");
+    content[511] = 0;
+    HANDLE t = CreateThread(NULL, 0, bios_dl_worker, d, 0, NULL);
+    if (!t)
+    {
+        bios_dl_free(d);
+        return NULL;
+    }
+    CloseHandle(t);
+    TASKDIALOGCONFIG c;
+    memset(&c, 0, sizeof(c));
+    c.cbSize = sizeof(c);
+    c.hwndParent = app.dlg;
+    c.dwFlags = TDF_SHOW_MARQUEE_PROGRESS_BAR | TDF_CALLBACK_TIMER | TDF_POSITION_RELATIVE_TO_WINDOW |
+                TDF_ALLOW_DIALOG_CANCELLATION;
+    c.pszWindowTitle = title;
+    c.pszMainInstruction = L"Downloading the Neo Geo BIOS...";
+    c.pszContent = content;
+    c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    c.pfCallback = bios_dl_proc;
+    c.lpCallbackData = (LONG_PTR)d;
+    TaskDialogIndirect(&c, NULL, NULL, NULL);
+    if (InterlockedCompareExchange(&d->state, DL_LEFT, DL_RUNNING) == DL_RUNNING)
+    {
+        log_line(L"");
+        log_line(L"The BIOS download is stopped.");
+        return NULL; /* the thread frees it */
+    }
+    uint8_t *b = d->bios;
+    d->bios = NULL;
+    wchar_t failed[1024] = L"";
+    log_line(L"");
+    for (int i = 0; i < NGT_BIOS_FILES; i++)
+    {
+        if (!(d->mask & 1 << i) || (!d->path[i][0] && !d->err[i][0]))
+            continue; /* not this one, or not reached */
+        wchar_t *name = ngt_widen(ngt_bios_name(i)), *site = ngt_widen(ngt_bios_site(i));
+        wchar_t *path = ngt_widen(d->path[i]);
+        wchar_t *why = ngt_widen(d->err[i]);
+        const int ok = d->path[i][0] && !d->err[i][0];
+        wchar_t *line = ok ? wformat(L"%ls from %ls: %ls", name, site, path)
+                           : wformat(L"%ls: not downloaded: %ls", name, why);
+        log_line(line);
+        if (!ok && !d->cancel)
+        {
+            const size_t l = wcslen(failed);
+            _snwprintf(failed + l, 1023 - l, L"%ls\n\n", line);
+        }
+        if (ok && i == NGT_BIOS_UNI && uni_from)
+            *uni_from = path, path = NULL;
+        free(line);
+        free(why);
+        free(path);
+        free(site);
+        free(name);
+    }
+    if (failed[0])
+    {
+        failed[1023] = 0;
+        wchar_t *text = wformat(L"Not every BIOS file could be downloaded:\n\n%ls", failed);
+        MessageBoxW(app.dlg, text, title, MB_OK | MB_ICONWARNING);
+        free(text);
+    }
+    if (d->cancel)
+        log_line(L"The BIOS download is stopped.");
+    bios_dl_free(d);
+    return b;
+}
+
+/* The BIOS files the card at card lacks: the user is asked, once a session
+ * for a card, and those wanted are downloaded onto it */
+static void ask_card_bios(const char *card)
+{
+    wchar_t *wcard = ngt_widen(card);
+    const int asked = !_wcsicmp(wcard, app.bios_asked);
+    const int missing = asked ? 0 : ngt_bios_missing(card);
+    if (!missing)
+    {
+        free(wcard);
+        return;
+    }
+    wcsncpy(app.bios_asked, wcard, NGT_PATH - 1);
+    wchar_t files[512] = L"";
+    int n = 0;
+    for (int i = 0; i < NGT_BIOS_FILES; i++)
+        if (missing & 1 << i)
+        {
+            wchar_t *name = ngt_widen(ngt_bios_name(i)), *site = ngt_widen(ngt_bios_site(i));
+            const size_t l = wcslen(files);
+            _snwprintf(files + l, 512 - l - 1, L"•  %ls, from %ls\n", name, site);
+            free(name);
+            free(site);
+            n++;
+        }
+    wchar_t *text = wformat(L"picoNeoGeo needs the UniBIOS (uni-bios.rom) to start a game, and sfix.sfix and "
+                            L"sm1.sm1 for the arcade mode (MVS). The SD card in %ls lacks, in \\bios and "
+                            L"\\roms\\neogeo:\n\n%ls\nDownload %ls into \\bios on the card, where updateAll puts "
+                            L"%ls too?",
+                            wcard, files, n > 1 ? L"them" : L"it", n > 1 ? L"them" : L"it");
+    free(wcard);
+    TASKDIALOGCONFIG c;
+    memset(&c, 0, sizeof(c));
+    c.cbSize = sizeof(c);
+    c.hwndParent = app.dlg;
+    c.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    c.pszWindowTitle = L"ngoTool";
+    c.pszMainIcon = TD_INFORMATION_ICON;
+    c.pszMainInstruction = L"The SD card lacks Neo Geo BIOS files";
+    c.pszContent = text;
+    c.pszFooterIcon = TD_WARNING_ICON;
+    c.pszFooter = WIDEN(NGT_BIOS_COPYRIGHT);
+    c.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+    c.nDefaultButton = IDYES;
+    int pressed = IDNO;
+    if (FAILED(TaskDialogIndirect(&c, &pressed, NULL, NULL)))
+        pressed = IDNO;
+    free(text);
+    if (pressed == IDYES)
+        free(download_bios(card, missing, L"ngoTool", NULL));
+}
+
+/* At the start: the card chosen, when it holds /roms/neogeo (a card for
+ * picoNeoGeo, not just the first removable drive) */
+static void check_card_bios(void)
+{
+    wchar_t card[NGT_PATH], dir[NGT_PATH + 16];
+    if (!to_card())
+        return;
+    card_path(card, NGT_PATH);
+    _snwprintf(dir, NGT_PATH + 15, L"%ls%lsroms\\neogeo", card,
+               card[0] && card[wcslen(card) - 1] == L'\\' ? L"" : L"\\");
+    dir[NGT_PATH + 15] = 0;
+    const DWORD a = card[0] ? GetFileAttributesW(dir) : INVALID_FILE_ATTRIBUTES;
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
+        return;
+    char *c = ngt_narrow(card);
+    if (c)
+        ask_card_bios(c);
+    free(c);
+}
+
 static void convert(void)
 {
     convert_t *c = (convert_t *)calloc(1, sizeof(convert_t));
@@ -770,6 +1035,8 @@ static void convert(void)
             c->index[c->n] = r;
             c->g[c->n++] = app.list.g[r];
         }
+    if (c->card)
+        ask_card_bios(c->card);
     app.cancel = 0;
     app.job = JOB_CONVERT;
     SendMessageW(item(IDC_PROGRESS), PBM_SETPOS, 0, 0);
@@ -954,6 +1221,7 @@ static void pictures(void)
         pictures_free(p);
         return;
     }
+    ask_card_bios(p->card);
     app.cancel = 0;
     app.job = JOB_PICTURES;
     SendMessageW(item(IDC_PROGRESS), PBM_SETPOS, 0, 0);
@@ -1326,129 +1594,6 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
-/* the UniBIOS: on the card, beside the game, in the folder of games, the one
- * chosen before; else the user chooses it */
-/* The UniBIOS download (ngt_bios_download()) on a thread while a task
- * dialog shows its progress. Cancel leaves the thread to end on its own:
- * whichever of the two comes last frees it. */
-enum { DL_RUNNING, DL_DONE, DL_LEFT };
-typedef struct
-{
-    char *card;
-    volatile LONG state, cancel;
-    volatile LONG got, total; /* bytes */
-    uint8_t *bios;
-    char path[NGT_PATH], err[512];
-} bios_dl_t;
-
-static void bios_dl_free(bios_dl_t *d)
-{
-    free(d->card);
-    free(d->bios);
-    free(d);
-}
-
-static int bios_dl_progress(void *ctx, uint64_t got, uint64_t total)
-{
-    bios_dl_t *d = (bios_dl_t *)ctx;
-    InterlockedExchange(&d->got, (LONG)got);
-    InterlockedExchange(&d->total, (LONG)total);
-    return d->cancel != 0;
-}
-
-static DWORD WINAPI bios_dl_worker(void *arg)
-{
-    bios_dl_t *d = (bios_dl_t *)arg;
-    d->bios = ngt_bios_download(d->card, bios_dl_progress, d, d->path, sizeof(d->path), d->err, sizeof(d->err));
-    if (InterlockedExchange(&d->state, DL_DONE) == DL_LEFT)
-        bios_dl_free(d);
-    return 0;
-}
-
-static HRESULT CALLBACK bios_dl_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, LONG_PTR ref)
-{
-    (void)lp;
-    bios_dl_t *d = (bios_dl_t *)ref;
-    switch (msg)
-    {
-    case TDN_CREATED:
-        SendMessageW(h, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 30);
-        break;
-    case TDN_TIMER:
-        if (d->total > 0)
-        {
-            SendMessageW(h, TDM_SET_MARQUEE_PROGRESS_BAR, FALSE, 0);
-            SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 1000));
-            SendMessageW(h, TDM_SET_PROGRESS_BAR_POS, (WPARAM)((int64_t)d->got * 1000 / d->total), 0);
-        }
-        if (d->state == DL_DONE)
-            SendMessageW(h, TDM_CLICK_BUTTON, IDCANCEL, 0); /* its only button: closes it */
-        break;
-    case TDN_BUTTON_CLICKED:
-        if (wp == IDCANCEL && d->state != DL_DONE)
-            InterlockedExchange(&d->cancel, 1);
-        break;
-    }
-    return S_OK;
-}
-
-/* The UniBIOS onto the card (p->card), with its progress: the BIOS, NULL
- * when it could not be had (a message says why) or the user stopped it */
-static uint8_t *bios_download(pick_t *p)
-{
-    bios_dl_t *d = (bios_dl_t *)calloc(1, sizeof(bios_dl_t));
-    if (!d || !(d->card = _strdup(p->card)))
-    {
-        free(d);
-        return NULL;
-    }
-    HANDLE t = CreateThread(NULL, 0, bios_dl_worker, d, 0, NULL);
-    if (!t)
-    {
-        bios_dl_free(d);
-        return NULL;
-    }
-    CloseHandle(t);
-    TASKDIALOGCONFIG c;
-    memset(&c, 0, sizeof(c));
-    c.cbSize = sizeof(c);
-    c.hwndParent = app.dlg;
-    c.dwFlags = TDF_SHOW_MARQUEE_PROGRESS_BAR | TDF_CALLBACK_TIMER | TDF_POSITION_RELATIVE_TO_WINDOW |
-                TDF_ALLOW_DIALOG_CANCELLATION;
-    c.pszWindowTitle = L"Pick a picture";
-    c.pszMainInstruction = L"Downloading the UniBIOS...";
-    c.pszContent = L"The Universe BIOS 4.0 from " NGT_UNIBIOS_SITE_W L", onto the SD card as \\bios\\uni-bios.rom.";
-    c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    c.pfCallback = bios_dl_proc;
-    c.lpCallbackData = (LONG_PTR)d;
-    TaskDialogIndirect(&c, NULL, NULL, NULL);
-    if (InterlockedCompareExchange(&d->state, DL_LEFT, DL_RUNNING) == DL_RUNNING)
-        return NULL; /* stopped: the thread frees it */
-    uint8_t *b = d->bios;
-    d->bios = NULL;
-    if (b)
-    {
-        wchar_t *path = ngt_widen(d->path);
-        wchar_t *line = wformat(L"The UniBIOS from " NGT_UNIBIOS_SITE_W L" is on the card: %ls", path);
-        log_line(L"");
-        log_line(line);
-        free(line);
-        p->bios_from = path;
-    }
-    else if (!d->cancel)
-    {
-        wchar_t *why = ngt_widen(d->err);
-        wchar_t *text = wformat(L"The UniBIOS could not be downloaded:\n\n%ls\n\nYou can choose the file yourself "
-                                L"instead.",
-                                why);
-        MessageBoxW(app.dlg, text, L"Pick a picture", MB_OK | MB_ICONWARNING);
-        free(text);
-        free(why);
-    }
-    bios_dl_free(d);
-    return b;
-}
-
 /* No UniBIOS on the card or beside the games: what to do */
 enum { BIOS_DOWNLOAD = 101, BIOS_CHOOSE = 102 };
 static int ask_bios(void)
@@ -1456,7 +1601,8 @@ static int ask_bios(void)
     static const TASKDIALOG_BUTTON buttons[] = {
         {BIOS_DOWNLOAD, L"Download it onto the SD card\n"
                         L"The Universe BIOS 4.0 from its author's site (" NGT_UNIBIOS_SITE_W L"), the file updateAll "
-                        L"installs. It goes to \\bios\\uni-bios.rom, where picoNeoGeo uses it too."},
+                        L"installs, with the MVS's sfix.sfix and sm1.sm1 when the card lacks them. They go to "
+                        L"\\bios, where picoNeoGeo uses them too."},
         {BIOS_CHOOSE, L"Choose the file\nuni-bios.rom, or a zip that holds it, such as uni-bios-40.zip."},
     };
     TASKDIALOGCONFIG c;
@@ -1469,6 +1615,8 @@ static int ask_bios(void)
     c.pszMainInstruction = L"The Neo Geo UniBIOS is needed";
     c.pszContent = L"To pick a picture, ngoTool plays the game's demo as picoNeoGeo does, with the Universe BIOS "
                    L"(uni-bios.rom). It is not on the SD card, in \\bios or \\roms\\neogeo, nor beside your games.";
+    c.pszFooterIcon = TD_WARNING_ICON;
+    c.pszFooter = WIDEN(NGT_BIOS_COPYRIGHT);
     c.pButtons = buttons;
     c.cButtons = 2;
     c.nDefaultButton = BIOS_DOWNLOAD;
@@ -1517,7 +1665,8 @@ static uint8_t *pick_bios(pick_t *p)
         const int choice = ask_bios();
         if (choice == BIOS_DOWNLOAD)
         {
-            if ((b = bios_download(p)) != NULL)
+            const int missing = ngt_bios_missing(p->card) | 1 << NGT_BIOS_UNI;
+            if ((b = download_bios(p->card, missing, L"Pick a picture", &p->bios_from)) != NULL)
                 return b;
             continue;
         }
@@ -1727,6 +1876,11 @@ static const wchar_t help_text[] =
     L"must lie in few pieces on the card. ngoTool writes each copy in one piece where it can, and says so in the "
     L"log when one lies in too many. Then empty or format the card, put your files back, and convert again.\r\n"
     L"\r\n"
+    L"The board needs the Neo Geo BIOS on the card: the UniBIOS (uni-bios.rom) to start a game, and sfix.sfix "
+    L"and sm1.sm1 for the arcade mode (MVS). ngoTool checks for them when it starts, if the card chosen holds "
+    L"\\roms\\neogeo, and otherwise before it first converts to a card or installs pictures on it. When the card "
+    L"lacks them, it offers to download them into \\bios, from the sites updateAll uses too.\r\n"
+    L"\r\n"
     L"CAROUSEL PICTURES\r\n"
     L"Standard pictures... installs the carousel pictures released with picoNeoGeo into \\metadata\\neogeo on "
     L"the card, or updates them. Pictures you picked or made yourself are kept.\r\n"
@@ -1737,7 +1891,7 @@ static const wchar_t help_text[] =
     L"\r\n"
     L"This needs the Neo Geo UniBIOS (uni-bios.rom), as the board does. ngoTool takes it from the card's \\bios or "
     L"\\roms\\neogeo folder, or from beside your games. When there is none, it offers to download it onto the card "
-    L"from its author's site, or to let you choose the file.\r\n"
+    L"from its author's site, with the MVS files the card lacks, or to let you choose the file.\r\n"
     L"\r\n"
     L"COMMAND LINE\r\n"
     L"ngoTool.exe also runs in a command window: ngoTool.exe help lists its commands (convert, list, pictures, "
@@ -1853,6 +2007,7 @@ static void init_dialog(HWND dlg)
     layout();
     update_buttons();
     start_scan();
+    PostMessageW(dlg, WM_APP_CHECK_BIOS, 0, 0);
 }
 
 static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
@@ -1979,6 +2134,10 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_LOG:
         log_line((const wchar_t *)lp);
         free((void *)lp);
+        return TRUE;
+
+    case WM_APP_CHECK_BIOS:
+        check_card_bios();
         return TRUE;
 
     case WM_APP_SCANNED:
