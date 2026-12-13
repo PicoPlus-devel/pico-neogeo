@@ -28,7 +28,8 @@ OUT=${OUT:-hosttest/ng_host}
 COMMON=(
   $OPT -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
   -D_DEFAULT_SOURCE -DNG_M68K_PROFILE=1 -DNG_TRACE=1 ${DEFS:-}
-  -I . -I neogeo -I neogeo/musashi -I hosttest -I third_party/miniz -I third_party/ymfm/src -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES
+  -I . -I neogeo -I neogeo/musashi -I hosttest -I third_party/miniz -I third_party/ymfm/src -I tools/ngotool
+  -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES
 )
 CFLAGS=("${COMMON[@]}" -std=c11)
 CXXFLAGS=("${COMMON[@]}" -std=c++17)
@@ -36,7 +37,7 @@ CXXFLAGS=("${COMMON[@]}" -std=c++17)
 MUSASHI_FLAGS=(-Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -Wno-implicit-fallthrough)
 
 C_SRC=(neogeo/ng.c neogeo/ng_rtc.c neogeo/ng_prot.c neogeo/ng_video.c neogeo/ng_fetch.c neogeo/ng_vcache.c neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c
-       neogeo/z80.c third_party/miniz/miniz.c ngo.c ngmame.c)
+       neogeo/z80.c third_party/miniz/miniz.c ngo.c ngmame.c tools/ngotool/ngt_convert.c tools/ngotool/ngt_posix.c)
 MUSASHI=(neogeo/musashi/m68kcpu.c neogeo/musashi/m68kops.c)
 CXX_SRC=(hosttest/ng_ymfm.cpp third_party/ymfm/src/ymfm_opn.cpp third_party/ymfm/src/ymfm_adpcm.cpp
          third_party/ymfm/src/ymfm_ssg.cpp)

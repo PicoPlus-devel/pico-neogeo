@@ -515,14 +515,15 @@ static const ng_game_t ng_games[NG_GAME_COUNT] = {
     {"badapple", "Bad Apple Demo", "", 0, -1, NG_M_NEOBASE, 0, 2597, 0, NG_MAME_NONE, 0},
 };
 
-// Darksoft folder names for longer MAME names (from MiSTer's romsets.xml)
+// Darksoft folder names for longer MAME names (from MiSTer's romsets.xml), and
+// publishers' own names for MAME's sets
 typedef struct
 {
     const char *folder;
     int16_t game; // ng_games[]
 } ng_alias_t;
 
-#define NG_ALIAS_COUNT 18
+#define NG_ALIAS_COUNT 19
 
 static const ng_alias_t ng_game_aliases[NG_ALIAS_COUNT ? NG_ALIAS_COUNT : 1] = {
     {"brningfh", 17},
@@ -543,6 +544,7 @@ static const ng_alias_t ng_game_aliases[NG_ALIAS_COUNT ? NG_ALIAS_COUNT : 1] = {
     {"mslug6", 126},
     {"smsh5sph", 167},
     {"smsh5spo", 168},
+    {"xenocrisis", 314},
 };
 
 #endif

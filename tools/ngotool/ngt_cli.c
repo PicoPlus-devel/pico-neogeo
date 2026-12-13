@@ -1,0 +1,283 @@
+/*
+ * ngoTool's command line: see ngt_cli.h.
+ */
+#include "ngt_cli.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "ngt_job.h"
+#include "ngt_pictures.h"
+#include "ngt_picker.h"
+
+typedef struct
+{
+    void (*out)(void *, const char *);
+    void *ctx;
+} cli_t;
+
+static void say(const cli_t *c, const char *fmt, ...)
+{
+    char line[2 * NGT_PATH];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    c->out(c->ctx, line);
+}
+
+static int usage(const cli_t *c)
+{
+    say(c, "ngoTool %s: the optimized copies (.NGO) of Neo Geo games for picoNeoGeo, made on a PC", NGT_VERSION);
+    say(c, "usage: ngotool convert SOURCE... (--card ROOT | --out DIR) [--sets A,B] [--list] [--force]");
+    say(c, "       ngotool list SOURCE...");
+    say(c, "       ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine]");
+    say(c, "       ngotool picture SOURCE SET FRAME --card ROOT [--bios FILE]");
+    say(c, "SOURCE: a game (Darksoft or MAME folder, .neo file, MAME zip) or a folder of games");
+    say(c, "--card ROOT  the SD card: copies to ROOT/roms/neogeo/<set>/<set>.NGO");
+    say(c, "--out DIR    copies to DIR/<set>/<set>.NGO (copy DIR's folders to /roms/neogeo on the card)");
+    say(c, "--sets A,B   only these sets");
+    say(c, "--force      make copies that are current again; pictures: check every picture again");
+    say(c, "pictures: the standard carousel pictures of the newest release onto the SD card at ROOT");
+    say(c, "--zip FILE       from this %s instead", NGT_PICTURES_ASSET);
+    say(c, "--replace-mine   also replace pictures you picked or made yourself");
+    say(c, "picture: frame FRAME of SET's attract mode (from power on, %d to %d) as its carousel picture on the",
+        NGT_FIRST_FRAME, NGT_LAST_FRAME);
+    say(c, "         SD card at ROOT, kept by the standard set; the UniBIOS from the card's /bios or /roms/neogeo,");
+    say(c, "         the game's folder, or --bios FILE (uni-bios.rom or its zip)");
+    return 2;
+}
+
+static int in_sets(const char *sets, const ngt_game_t *g)
+{
+    if (!sets)
+        return 1;
+    for (const char *s = sets; *s;)
+    {
+        const char *e = strchr(s, ',');
+        const size_t l = e ? (size_t)(e - s) : strlen(s);
+        if ((strlen(g->set) == l && !strncasecmp(g->set, s, l)) || (strlen(g->name) == l && !strncasecmp(g->name, s, l)))
+            return 1;
+        s += l + (e ? 1 : 0);
+    }
+    return 0;
+}
+
+static uint32_t total_kb(const ngt_game_t *g)
+{
+    uint64_t t = 0;
+    for (int r = 0; r < NGO_REGIONS; r++)
+        t += g->size[r];
+    return (uint32_t)(t >> 10);
+}
+
+static void list_games(const cli_t *c, const ngt_list_t *list, const char *sets)
+{
+    int n = 0;
+    for (int i = 0; i < list->n; i++)
+    {
+        const ngt_game_t *g = &list->g[i];
+        if (!in_sets(sets, g))
+            continue;
+        say(c, "%-12s %-15s %6u KB  %4s %-20.20s %s%s", g->set, g->copy_only ? "copy" : ngt_form_name[g->form],
+            total_kb(g), g->year, g->maker, g->title, g->id < 0 ? " (not in MAME's list)" : "");
+        n++;
+    }
+    say(c, "%d games", n);
+}
+
+static int convert(const cli_t *c, const ngt_list_t *list, const char *card, const char *outdir, const char *sets,
+                   int force)
+{
+    ngt_dest_t d;
+    char line[2 * NGT_PATH];
+    if (ngt_dest_open(&d, card, outdir, 1) != 0)
+    {
+        say(c, "%s: cannot be made", d.dir);
+        return 1;
+    }
+    ngt_banner(&d, line, sizeof(line));
+    say(c, "%s", line);
+    int made = 0, current = 0, failed = 0, skipped = 0;
+    for (int i = 0; i < list->n; i++)
+    {
+        const ngt_game_t *g = &list->g[i];
+        if (!in_sets(sets, g))
+            continue;
+        const int state = ngt_dest_state(&d, g, line, sizeof(line));
+        if (line[0])
+            say(c, "%s", line);
+        if (state == NGT_ONLY_COPY)
+            continue; /* nothing to make it from */
+        if (state == NGT_LEFT_OUT)
+            skipped++;
+        else if (state == NGT_CURRENT && !force)
+        {
+            say(c, "%s: current", g->set);
+            current++;
+        }
+        else if (ngt_make_copy(&d, g, NULL, NULL, c->out, c->ctx) > 0)
+            made++;
+        else
+            failed++;
+    }
+    say(c, "%d made, %d current, %d failed, %d left out", made, current, failed, skipped);
+    ngt_dest_count(&d, line, sizeof(line));
+    if (line[0])
+        say(c, "%s", line);
+    ngt_dest_close(&d);
+    return failed ? 1 : 0;
+}
+
+static int pictures(const cli_t *c, int argc, char **argv)
+{
+    const char *card = NULL, *zip = NULL;
+    int force = 0, replace_mine = 0;
+    for (int i = 2; i < argc; i++)
+    {
+        const char *a = argv[i];
+        if (!strcmp(a, "--zip") && i + 1 < argc)
+            zip = argv[++i];
+        else if (!strcmp(a, "--force"))
+            force = 1;
+        else if (!strcmp(a, "--replace-mine"))
+            replace_mine = 1;
+        else if ((a[0] == '-' && a[1] == '-') || card)
+            return usage(c);
+        else
+            card = a;
+    }
+    if (!card)
+        return usage(c);
+    const int r = ngt_pictures_update(card, zip, NULL, force, replace_mine, NULL, NULL, c->out, c->ctx);
+    if (r == 0)
+        say(c, "%s", "Nothing to do (--force checks every picture again).");
+    return r < 0 ? 1 : 0;
+}
+
+typedef struct
+{
+    int frame;
+    uint16_t pic[NGT_PIC_W * NGT_PIC_H];
+    int got;
+} grab_t;
+
+static int grab(void *ctx, int f, const uint16_t *fb)
+{
+    grab_t *g = (grab_t *)ctx;
+    if (f != g->frame)
+        return 0;
+    ngt_shrink(fb, g->pic);
+    g->got = 1;
+    return 1;
+}
+
+static int picture(const cli_t *c, int argc, char **argv)
+{
+    const char *arg[3] = {NULL, NULL, NULL}, *card = NULL, *bios_path = NULL;
+    int nargs = 0;
+    for (int i = 2; i < argc; i++)
+    {
+        const char *a = argv[i];
+        if (!strcmp(a, "--card") && i + 1 < argc)
+            card = argv[++i];
+        else if (!strcmp(a, "--bios") && i + 1 < argc)
+            bios_path = argv[++i];
+        else if ((a[0] == '-' && a[1] == '-') || nargs == 3)
+            return usage(c);
+        else
+            arg[nargs++] = a;
+    }
+    char *end;
+    const long frame = nargs == 3 ? strtol(arg[2], &end, 10) : -1;
+    if (!card || nargs != 3 || *end || frame < 0 || frame > NGT_LAST_FRAME)
+        return usage(c);
+    ngt_list_t list = {0};
+    ngt_gather(&arg[0], 1, &list, c->out, c->ctx);
+    const ngt_game_t *g = NULL;
+    for (int i = 0; i < list.n && !g; i++)
+        if (in_sets(arg[1], &list.g[i]))
+            g = &list.g[i];
+    int status = 1;
+    char from[NGT_PATH] = "", why[256];
+    uint8_t *bios = NULL, *copy = NULL;
+    ngo_header_t h;
+    if (!g)
+        say(c, "%s: not a game of %s", arg[1], arg[0]);
+    else if (!(bios = bios_path ? ngt_bios_file(bios_path) : ngt_find_bios(card, g->path, from, sizeof(from))))
+        say(c, "%s", bios_path ? "--bios: not the UniBIOS (uni-bios.rom, 128 KB, or a zip holding it)"
+                               : "no UniBIOS (uni-bios.rom or its zip) on the card or beside the game: give --bios");
+    else if (!(copy = ngt_make_memory(g, NULL, NULL, &h, why, sizeof(why))))
+        say(c, "%s: %s", g->set, why);
+    else
+    {
+        say(c, "%s: frame %ld, with the UniBIOS of %s", g->set, frame, bios_path ? bios_path : from);
+        grab_t *gr = (grab_t *)calloc(1, sizeof(grab_t));
+        if (gr)
+            gr->frame = (int)frame;
+        if (!gr || !ngt_run_attract(copy, bios, (int)frame, 1, (int)frame, grab, gr) || !gr->got)
+            say(c, "%s: %s", g->set, "the game does not run");
+        else if (ngt_picker_write(card, g, gr->pic, c->out, c->ctx, why, sizeof(why)) < 0)
+            say(c, "%s", why);
+        else
+            status = 0;
+        free(gr);
+    }
+    free(copy);
+    free(bios);
+    ngt_list_free(&list);
+    return status;
+}
+
+int ngt_cli(int argc, char **argv, void (*out)(void *ctx, const char *line), void *ctx)
+{
+    const cli_t c = {out, ctx};
+    if (argc < 2)
+        return usage(&c);
+    if (!strcmp(argv[1], "pictures"))
+        return pictures(&c, argc, argv);
+    if (!strcmp(argv[1], "picture"))
+        return picture(&c, argc, argv);
+    const char *cmd = argv[1], *card = NULL, *outdir = NULL, *sets = NULL;
+    int force = 0, only_list = !strcmp(cmd, "list");
+    if (!only_list && strcmp(cmd, "convert"))
+        return usage(&c);
+    const char **src = (const char **)calloc((size_t)argc, sizeof(char *));
+    int nsrc = 0;
+    for (int i = 2; src && i < argc; i++)
+    {
+        const char *a = argv[i];
+        const int more = i + 1 < argc;
+        if (!strcmp(a, "--card") && more)
+            card = argv[++i];
+        else if (!strcmp(a, "--out") && more)
+            outdir = argv[++i];
+        else if (!strcmp(a, "--sets") && more)
+            sets = argv[++i];
+        else if (!strcmp(a, "--list"))
+            only_list = 1;
+        else if (!strcmp(a, "--force"))
+            force = 1;
+        else if (a[0] == '-' && a[1] == '-')
+        {
+            free(src);
+            return usage(&c);
+        }
+        else
+            src[nsrc++] = argv[i];
+    }
+    if (!src || !nsrc || (!only_list && !card == !outdir))
+    {
+        free(src);
+        return usage(&c);
+    }
+    ngt_list_t list = {0};
+    ngt_gather(src, nsrc, &list, out, ctx);
+    const int status = only_list ? (list_games(&c, &list, sets), 0) : convert(&c, &list, card, outdir, sets, force);
+    ngt_list_free(&list);
+    free(src);
+    return status;
+}

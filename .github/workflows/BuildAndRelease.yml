@@ -62,6 +62,18 @@ jobs:
                  export PICO_PIO_USB_PATH=/datalocal/Pico-PIO-USB
                  ./buildAll.sh
 
+          # ngoTool, the converter for a PC (tools/ngotool): ngoTool.exe, built with
+          # mingw-w64 on the runner as pico-bootLoader's updateAll.exe is, and
+          # ngotool.pyz, for Python 3. Both carry the tag as their version. Built
+          # after buildAll.sh, which deletes releases/.
+          - name: Build ngoTool.exe and ngotool.pyz
+            run: |
+                 tag=dev
+                 if [[ "${{ github.ref }}" == refs/tags/* ]]; then tag="${GITHUB_REF#refs/tags/}"; fi
+                 NGT_VERSION="$tag" bash tools/ngotool/win/build.sh
+                 NGT_VERSION="$tag" python3 tools/ngotool/py/build.py
+                 cp tools/ngotool/win/build/ngoTool.exe tools/ngotool/py/build/ngotool.pyz releases/
+                 ls -l releases/
 
           - name: Create release
             uses: softprops/action-gh-release@v3
@@ -69,5 +81,7 @@ jobs:
             with:
               files: |
                 releases/*.uf2
+                releases/ngoTool.exe
+                releases/ngotool.pyz
                 metadata/NeoGeoMetadata.zip
               body_path: CHANGELOG.md

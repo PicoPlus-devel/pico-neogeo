@@ -138,6 +138,7 @@
 #include "ng_ymfm.h"
 #include "ngo.h"
 #include "ngmame.h"
+#include "ngt_convert.h"
 #include "ng_games.h"
 #ifdef HOST_SDL
 #include "host_sdl.h"
@@ -676,37 +677,6 @@ static void trace_delta(FILE *f, int s, const uint32_t *tiles, int n)
     fwrite(dels, 4, nd, f);
 }
 
-/* --make-ngo: the folder's optimized copy, made as the board makes it */
-typedef struct
-{
-    const char *dir;
-    FILE *src[NGO_REGIONS + 1], *out; /* + 1: prom1 */
-    const neo_info_t *neo; /* a .neo file (dir), else NULL */
-    uint32_t vb_split;     /* V-B from here in vroma0 (darksoft_split()), 0: none */
-    uint32_t p1_ofs;       /* the program's from here in prom1 (its prom's size), 0: none */
-    int patch_kind;        /* a .neo's program to be patched (ngm_patch_program()), else 0 */
-    uint8_t *pfix;         /* its first NGM_PATCH_BYTES, patched, once read */
-} mk_t;
-
-static int mk_read_file(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n);
-
-/* as the board's ngoRead(): a .neo's program patched in its first MB */
-static int mk_read(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
-{
-    mk_t *m = (mk_t *)ctx;
-    if (!m->patch_kind || r != NGO_P || ofs >= NGM_PATCH_BYTES)
-        return mk_read_file(ctx, r, ofs, buf, n);
-    if (!m->pfix)
-    {
-        if (!(m->pfix = malloc(NGM_PATCH_BYTES)) || !mk_read_file(ctx, NGO_P, 0, m->pfix, NGM_PATCH_BYTES))
-            return 0;
-        ngm_patch_program(m->patch_kind, m->pfix);
-    }
-    const uint32_t k = n < NGM_PATCH_BYTES - ofs ? n : NGM_PATCH_BYTES - ofs;
-    memcpy(buf, m->pfix + ofs, k);
-    return k == n || mk_read_file(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
-}
-
 /* the kind of patch a .neo file of the set needs (ngm_patch_needed()), 0: none */
 static int neo_patch_kind(const char *set, uint32_t p_size)
 {
@@ -714,235 +684,10 @@ static int neo_patch_kind(const char *set, uint32_t p_size)
     return g >= 0 && p_size >= NGM_PATCH_BYTES && ngm_patch_needed(ng_games[g].mame) ? ng_games[g].mame : 0;
 }
 
-static int mk_read_file(void *ctx, int r, uint32_t ofs, void *buf, uint32_t n)
-{
-    mk_t *m = (mk_t *)ctx;
-    if (m->neo)
-    {
-        if (!m->src[0] && !(m->src[0] = fopen(m->dir, "rb")))
-            return 0;
-        if (fseek(m->src[0], (long)(m->neo->ofs[r] + ofs), SEEK_SET) != 0 || fread(buf, 1, n, m->src[0]) != n)
-            return 0;
-        if (r == NGO_C)
-            neo_c_order((uint8_t *)buf, n);
-        return 1;
-    }
-    if (r == NGO_VB && m->vb_split)
-    {
-        r = NGO_VA;
-        ofs += m->vb_split;
-    }
-    if (r == NGO_P && m->p1_ofs && ofs < m->p1_ofs && ofs + n > m->p1_ofs)
-    {
-        const uint32_t k = m->p1_ofs - ofs; /* across prom's end */
-        return mk_read_file(ctx, r, ofs, buf, k) && mk_read_file(ctx, r, ofs + k, (uint8_t *)buf + k, n - k);
-    }
-    const char *name = ngo_source[r];
-    if (r == NGO_P && m->p1_ofs && ofs >= m->p1_ofs)
-    {
-        r = NGO_REGIONS;
-        ofs -= m->p1_ofs;
-        name = NGO_PROM1;
-    }
-    if (!m->src[r])
-    {
-        char p[4096];
-        snprintf(p, sizeof(p), "%s/%s", m->dir, name);
-        if (!(m->src[r] = fopen(p, "rb")))
-            return 0;
-    }
-    return fseek(m->src[r], (long)ofs, SEEK_SET) == 0 && fread(buf, 1, n, m->src[r]) == n;
-}
-
-static int mk_write(void *ctx, uint32_t ofs, const void *buf, uint32_t n)
-{
-    mk_t *m = (mk_t *)ctx;
-    return fseek(m->out, (long)ofs, SEEK_SET) == 0 && fwrite(buf, 1, n, m->out) == n;
-}
-
-/* the FAT date and time (local) of a file, as FatFs gives them */
-static uint32_t fat_stamp(const struct stat *st)
-{
-    struct tm tm;
-    localtime_r(&st->st_mtime, &tm);
-    return ((uint32_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday) << 16) |
-           (uint32_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
-}
-
 static int is_neo(const char *path)
 {
     const size_t n = strlen(path);
     return n > 4 && !strcasecmp(path + n - 4, ".neo");
-}
-
-/* a .neo file's header; 0: not a cartridge's */
-static int read_neo_info(const char *path, neo_info_t *info, struct stat *st)
-{
-    uint8_t hdr[128];
-    FILE *f = fopen(path, "rb");
-    const int ok = f && fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) && stat(path, st) == 0 &&
-                   neo_parse(hdr, (uint32_t)st->st_size, info);
-    if (f)
-        fclose(f);
-    return ok;
-}
-
-static int make_ngo_file(const char *dir, const char *out)
-{
-    /* the set: the folder's name, or what a .neo's name gives */
-    char set[64];
-    const char *b = dir + strlen(dir);
-    while (b > dir && b[-1] == '/')
-        b--;
-    const char *e = b;
-    while (b > dir && b[-1] != '/')
-        b--;
-    snprintf(set, sizeof(set), "%.*s", (int)(e - b), b);
-    uint32_t size[NGO_REGIONS], stamp[NGO_REGIONS];
-    neo_info_t neo;
-    if (is_neo(dir))
-    {
-        struct stat st;
-        neo_set_name(b, set, 16);
-        if (!set[0] || !read_neo_info(dir, &neo, &st))
-        {
-            fprintf(stderr, "%s: not a cartridge's .neo file\n", dir);
-            return 1;
-        }
-        for (int r = 0; r < NGO_REGIONS; r++)
-        {
-            size[r] = neo.size[r];
-            stamp[r] = size[r] ? fat_stamp(&st) : 0;
-        }
-    }
-    else
-        for (int r = 0; r < NGO_REGIONS; r++)
-        {
-            char p[4096];
-            struct stat st;
-            snprintf(p, sizeof(p), "%s/%s", dir, ngo_source[r]);
-            size[r] = stamp[r] = 0;
-            if (stat(p, &st) != 0)
-            {
-                if (r == NGO_VB)
-                    continue;
-                fprintf(stderr, "%s: no %s\n", dir, ngo_source[r]);
-                return 1;
-            }
-            size[r] = (uint32_t)st.st_size;
-            stamp[r] = fat_stamp(&st);
-        }
-    uint32_t vb_split = 0, p1_ofs = 0;
-    if (!is_neo(dir))
-    {
-        ngo_romset_t own;
-        if ((vb_split = darksoft_split(dir, size, &own)))
-            stamp[NGO_VB] = stamp[NGO_VA];
-        char p[4096];
-        struct stat st;
-        snprintf(p, sizeof(p), "%s/" NGO_PROM1, dir);
-        if (stat(p, &st) == 0 && st.st_size > 0)
-        {
-            /* the program's rest (Darksoft's SMA and PVC games), after prom */
-            p1_ofs = size[NGO_P];
-            size[NGO_P] += (uint32_t)st.st_size;
-            stamp[NGO_P] ^= fat_stamp(&st);
-        }
-    }
-    ngo_header_t h;
-    ngo_layout(&h, set, size, stamp);
-    mk_t m;
-    memset(&m, 0, sizeof(m));
-    m.dir = dir;
-    m.neo = is_neo(dir) ? &neo : NULL;
-    m.patch_kind = m.neo ? neo_patch_kind(set, size[NGO_P]) : 0;
-    m.vb_split = vb_split;
-    m.p1_ofs = p1_ofs;
-    if (!(m.out = fopen(out, "wb")))
-    {
-        perror(out);
-        return 1;
-    }
-    static uint8_t buf[256 * 1024];
-    const ngo_io_t io = {&m, mk_read, mk_write, NULL, buf, sizeof(buf)};
-    const double t0 = now_s();
-    const char *err = ngo_make(&io, &h);
-    free(m.pfix);
-    for (int r = 0; r <= NGO_REGIONS; r++)
-        if (m.src[r])
-            fclose(m.src[r]);
-    if (fclose(m.out) != 0 && !err)
-        err = "write";
-    if (err)
-    {
-        fprintf(stderr, "%s: %s failed\n", out, err);
-        return 1;
-    }
-    printf("%s: %s, %u KB, data CRC %08x, %.2f s\n", out, set, h.total >> 10, h.data_crc, now_s() - t0);
-    return 0;
-}
-
-/* ------------------------------------------------------------------------- */
-/* MAME's sets (ngmame.h) on the PC's disk                                    */
-/* ------------------------------------------------------------------------- */
-static FILE *mame_fh[16];
-
-static int mame_open(void *ctx, const char *path, uint32_t *size, uint32_t *stamp)
-{
-    struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
-        return -1;
-    for (int i = 0; i < 16; i++)
-        if (!mame_fh[i])
-        {
-            if (!(mame_fh[i] = fopen(path, "rb")))
-                return -1;
-            *size = (uint32_t)st.st_size;
-            *stamp = fat_stamp(&st);
-            return i;
-        }
-    return -1;
-}
-
-static int mame_read(void *ctx, int h, uint32_t ofs, void *buf, uint32_t n)
-{
-    return fseek(mame_fh[h], (long)ofs, SEEK_SET) == 0 && fread(buf, 1, n, mame_fh[h]) == n;
-}
-
-static void mame_close(void *ctx, int h)
-{
-    fclose(mame_fh[h]);
-    mame_fh[h] = NULL;
-}
-
-static int mame_list(void *ctx, const char *dir, void (*each)(void *, const char *, uint32_t, uint32_t), void *arg)
-{
-    DIR *d = opendir(dir);
-    if (!d)
-        return 0;
-    struct dirent *e;
-    while ((e = readdir(d)))
-    {
-        char p[4096];
-        struct stat st;
-        snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
-        if (stat(p, &st) == 0 && S_ISREG(st.st_mode))
-            each(arg, e->d_name, (uint32_t)st.st_size, fat_stamp(&st));
-    }
-    closedir(d);
-    return 1;
-}
-
-static void *mame_alloc(uint32_t n)
-{
-    return malloc(n);
-}
-
-static FILE *mame_out; /* the copy being made */
-
-static int mame_write(void *ctx, uint32_t ofs, const void *buf, uint32_t n)
-{
-    return fseek(mame_out, (long)ofs, SEEK_SET) == 0 && fwrite(buf, 1, n, mame_out) == n;
 }
 
 /* a MAME set: a zip, or a folder without Darksoft's prom (and not a copy
@@ -958,99 +703,43 @@ static int is_mame(const char *path)
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode) && stat(p, &st) != 0;
 }
 
-/* The MAME set at src made into its optimized copy, out; the set's name
- * into set. 0: failed. */
-static int make_mame_ngo(const char *src, const char *set_arg, const char *const *extra, int nextra, const char *out,
-                         char *set, size_t set_len)
+/* --make-ngo, and a MAME set before it runs: src's optimized copy into out,
+ * made as the board makes it, by ngoTool's converter (tools/ngotool/
+ * ngt_convert.h); the set's name into set. set_arg and extra: --mame-set and
+ * --mame-parent. 0: failed. */
+static int make_copy(const char *src, const char *set_arg, const char *const *extra, int nextra, const char *out,
+                     char *set, size_t set_len)
 {
-    char name[256], dir[4096];
-    snprintf(dir, sizeof(dir), "%s", src);
-    size_t l = strlen(dir);
-    while (l > 1 && dir[l - 1] == '/')
-        dir[--l] = 0;
-    const char *b = strrchr(dir, '/');
-    snprintf(name, sizeof(name), "%s", b ? b + 1 : dir);
-    l = strlen(name);
-    if (l > 4 && !strcasecmp(name + l - 4, ".zip"))
-        name[l - 4] = 0;
-    if (b)
-        dir[b - dir] = 0;
-    else
-        strcpy(dir, ".");
-    if (set_arg)
-        snprintf(name, sizeof(name), "%s", set_arg);
-    int g = -1;
-    for (int i = 0; i < NG_GAME_COUNT && g < 0; i++)
-        if (!strcasecmp(ng_games[i].name, name))
-            g = i;
-    /* where its files are: its own zip or folder, its parent's beside it */
-    static char places[4][4096];
-    const char *where[4];
-    int nwhere = 0;
-    snprintf(places[nwhere], sizeof(places[0]), "%s", src);
-    where[nwhere] = places[nwhere];
-    nwhere++;
-    if (g >= 0 && ng_games[g].parent >= 0)
+    enum { MAX_ENTRY = 64 };
+    static ngt_game_t g[MAX_ENTRY];
+    const ngt_opts_t o = {set_arg, extra, nextra};
+    char err[256], why[256];
+    if (!ngt_probe(src, &o, g, MAX_ENTRY, err, sizeof(err)))
     {
-        struct stat st;
-        const char *pn = ng_games[ng_games[g].parent].name;
-        snprintf(places[nwhere], sizeof(places[0]), "%s/%s.zip", dir, pn);
-        if (stat(places[nwhere], &st) != 0)
-            snprintf(places[nwhere], sizeof(places[0]), "%s/%s", dir, pn);
-        if (stat(places[nwhere], &st) == 0)
-        {
-            where[nwhere] = places[nwhere];
-            nwhere++;
-        }
-    }
-    for (int i = 0; i < nextra && nwhere < 4; i++)
-        where[nwhere++] = extra[i];
-    const ngm_fs_t fs = {NULL, mame_open, mame_read, mame_close, mame_list, mame_alloc, free};
-    char err[160];
-    const double t0 = now_s();
-    ngm_t *m = g >= 0 ? ngm_open(&fs, ng_games[g].mame_first, ng_games[g].mame_count, ng_games[g].mame, where, nwhere,
-                                 0, err, sizeof(err))
-                      : ngm_open(&fs, 0, 0, NG_MAME_NONE, where, nwhere, 0, err, sizeof(err));
-    if (!m)
-    {
-        fprintf(stderr, "%s: %s\n", src, err);
+        fprintf(stderr, "%s: %s\n", src, err[0] ? err : "not a game");
         return 0;
     }
-    snprintf(set, set_len, "%.15s", g >= 0 ? ng_games[g].name : ngm_name(m)[0] ? ngm_name(m) : name);
-    printf("%s: MAME set %s (%s)%s%s%s, from", src, set,
-           g >= 0 ? (ng_games[g].mame_count ? "MAME's table" : "not in MAME's table") : "not in the table",
-           ngm_title(m)[0] ? ": " : "", ngm_title(m), ngm_maker(m)[0] ? "," : "");
-    if (ngm_maker(m)[0])
-        printf(" %s %s,", ngm_year(m), ngm_maker(m));
-    for (int i = 0; i < nwhere; i++)
-        printf(" %s", where[i]);
-    printf("\n");
-    uint32_t size[NGO_REGIONS], stamp[NGO_REGIONS];
-    ngm_sizes(m, size, stamp);
+    if (g[0].form == NGT_MAMEDIR || g[0].form == NGT_ZIP)
+    {
+        printf("%s: MAME set %s (%s)%s%s, %s %s, from", src, g[0].set,
+               g[0].id >= 0 ? (ng_games[g[0].id].mame_count ? "MAME's table" : "not in MAME's table") : "not in the table",
+               g[0].title[0] ? ": " : "", g[0].title, g[0].year, g[0].maker);
+        for (int i = 0; i < 4; i++)
+            if (g[0].where[i][0])
+                printf(" %s", g[0].where[i]);
+        printf("\n");
+    }
     ngo_header_t h;
-    ngo_layout(&h, set, size, stamp);
-    FILE *o = fopen(out, "wb");
-    if (!o)
+    const double t0 = now_s();
+    const char *e = ngt_make(&g[0], out, NULL, NULL, &h, why, sizeof(why));
+    if (e)
     {
-        perror(out);
-        ngm_close(m);
+        fprintf(stderr, "%s: %s failed: %s\n", out, g[0].set, e);
         return 0;
     }
-    static uint8_t buf[256 * 1024];
-    mame_out = o; /* the io's ctx is the ngm_t, which ngm_read() takes */
-    const ngo_io_t io = {m, ngm_read, mame_write, NULL, buf, sizeof(buf)};
-    const char *err2 = ngo_make(&io, &h);
-    if (fclose(o) != 0 && !err2)
-        err2 = "write";
-    uint32_t restarts = 0, inflated = 0;
-    ngm_counts(m, &restarts, &inflated);
-    if (err2)
-        fprintf(stderr, "%s: %s failed%s%s\n", out, err2, ngm_error(m)[0] ? ": " : "", ngm_error(m));
-    else
-        printf("%s: %s, %u KB, data CRC %08x, %.2f s (%u MB inflated, %u times a file from its start again)\n", out, set,
-               h.total >> 10, h.data_crc, now_s() - t0, inflated >> 20, restarts);
-    ngm_close(m);
-    return !err2;
+    printf("%s: %s, %u KB, data CRC %08x, %.2f s\n", out, h.set, h.total >> 10, h.data_crc, now_s() - t0);
+    snprintf(set, set_len, "%s", g[0].set);
+    return 1;
 }
 
 int main(int argc, char **argv)
@@ -1248,10 +937,10 @@ int main(int argc, char **argv)
     {
         char set[16];
         if (make_ngo)
-            return make_mame_ngo(dir, mame_set, mame_extra, nmame_extra, make_ngo, set, sizeof(set)) ? 0 : 1;
+            return make_copy(dir, mame_set, mame_extra, nmame_extra, make_ngo, set, sizeof(set)) ? 0 : 1;
         mkdir(outdir, 0755);
         snprintf(mame_ngo, sizeof(mame_ngo), "%s/mame.NGO", outdir);
-        if (!make_mame_ngo(dir, mame_set, mame_extra, nmame_extra, mame_ngo, set, sizeof(set)))
+        if (!make_copy(dir, mame_set, mame_extra, nmame_extra, mame_ngo, set, sizeof(set)))
             return 1;
         /* the BIOS (and neogeo.zip) beside the zip or the folder, not the copy */
         static char bios_dir[4096], bios_at[4096 + 32], zip_at[4096 + 32];
@@ -1280,7 +969,10 @@ int main(int argc, char **argv)
         dir = mame_ngo;
     }
     else if (make_ngo)
-        return make_ngo_file(dir, make_ngo);
+    {
+        char set[16];
+        return make_copy(dir, NULL, NULL, 0, make_ngo, set, sizeof(set)) ? 0 : 1;
+    }
     /* an optimized copy or a .neo file instead of a folder: the BIOS as for
      * a folder beside it */
     const char *ngo_path = NULL, *neo_path = NULL;

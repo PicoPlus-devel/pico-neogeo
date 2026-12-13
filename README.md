@@ -1,13 +1,13 @@
 # pico-neogeo
 
-**pico-neogeo** is an emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with PSRAM, with video and audio over HDMI, or on the display of the Fruit Jam Touch Deck. See [Supported hardware](#supported-hardware).
+**pico-neogeo** is an emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with PSRAM, with video and audio over HDMI. LCD screens are supported as well, starting with the 2.8" display of the [Adafruit Fruit Jam Touch Deck](#fruit-jam-touch-deck). See [Supported hardware](#supported-hardware).
 
 It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switching, the YM2610 sound chip (FM, SSG, ADPCM-A and ADPCM-B), and the LSPC video chip with its sprites, shrinking, sprite chains, the 96-sprites-per-line limit and the fix layer, and the protection chips some cartridges use while the game runs (see Protection chips below). The emulation is based on the neogeo driver of [MAME](https://www.mamedev.org/), the 68000 core [Musashi](https://github.com/kstenerud/Musashi), and MAME's Z80 and YM2610 emulations.
 
 ## Status
 
 - Boards: those listed under [Supported hardware](#supported-hardware), with the RP2350 at 384 MHz, or at 504 MHz with the Overclock setting (see below).
-- Tested games: Andro Dunos, Art of Fighting and Metal Slug, at 60 frames per second at 384 MHz. Metal Slug 2 drops frames in busy scenes at 384 MHz and runs at nearly 60 frames per second at 504 MHz.
+- Speed: not every game has been tested. Lighter games, such as Andro Dunos, Art of Fighting and Metal Slug, run at or near full speed at 384 MHz. Heavier games, such as Metal Slug 2 and The King of Fighters '98, drop frames in busy scenes; at 504 MHz (Overclock) they drop fewer.
 - A game runs when its program and graphics fit in the flash memory left by the firmware and in the 8 MB of PSRAM. The first start of a game copies its graphics into flash, which takes up to about a minute and a half; the board then restarts. ADPCM sample data that does not fit is read from the SD card while the game plays.
 - Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has been tested on the board with Metal Slug, Metal Slug 2 and The King of Fighters '98.
 - Known issue: on the title screen of Super Sidekicks, dark or torn lines appear now and then at 384 MHz. The screen shows many sprites on each line and changes the video memory while the picture is drawn, and the drawing does not always finish a line in time. At 504 MHz (Overclock) the lines do not appear.
@@ -51,7 +51,7 @@ The [Adafruit Fruit Jam Touch Deck 2.8"](https://www.adafruit.com/product/6562) 
 
 ## Overclock
 
-The Overclock entry of the settings menu raises the clock from 384 MHz to 504 MHz, which the heavier games need to keep 60 frames per second in busy scenes. The board restarts to apply it.
+The Overclock entry of the settings menu raises the clock from 384 MHz to 504 MHz, with which the heavier games drop fewer frames in busy scenes. The board restarts to apply it.
 
 At 504 MHz the core voltage is set to 1.70 V, far above the RP2350's rating. This can shorten the life of the chip or damage it; use it at your own risk. At lower voltages the emulator crashed in busy scenes. The menu shows a warning before the setting is applied.
 
@@ -86,7 +86,38 @@ No ROM or BIOS data is included in this repository or its releases.
     - **The BIOS:** `neogeo.zip` and zips with "bios" in their name are not games.
     - **Not supported yet:** sets that MAME stores encrypted, such as the later KOF and Metal Slug games. Use their Darksoft or NeoSD version.
   - When a game is present in more than one format, the first of these is used: Darksoft or MiSTer folder, unpacked MAME folder, `.neo` file, MAME zip.
-- The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file or a zip beside it (`/roms/neogeo/mslug.NGO`). Over the Fruit Jam's SD card interface this takes about 0.75 MB a second from Darksoft's files, and about 20% longer from MAME's: Metal Slug from its MAME zip about 42 seconds, The King of Fighters '98 about 2 minutes 20 seconds. This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`.
+- The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file or a zip beside it (`/roms/neogeo/mslug.NGO`). Over the Fruit Jam's SD card interface this takes about 0.75 MB a second from Darksoft's files, and about 20% longer from MAME's: Metal Slug from its MAME zip about 42 seconds, The King of Fighters '98 about 2 minutes 20 seconds. This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`. ngoTool makes these copies on a PC, for all games at once; see [PC converter (ngoTool)](#pc-converter-ngotool).
+
+## PC converter (ngoTool)
+
+ngoTool makes the optimized copies of the games on a PC, so that the board does not have to make them when a game is first started. Each release has two versions:
+
+- `ngoTool.exe`, for 64-bit Windows. Started without arguments it opens a window; with a command it runs in a command window. It needs nothing else installed. Its Help button, or F1, explains its use.
+- `ngotool.pyz`, for Linux, macOS and Windows: a command-line program that needs Python 3.8 or later and nothing else. It is run with `python3 ngotool.pyz`.
+
+ngoTool reads a folder of games in the formats the board takes (see [Game data](#game-data)): Darksoft and MiSTer folders, `.neo` files, and MAME zips and folders, including homebrew zips with their own `neogeo.xml`. The encrypted MAME sets are not taken; their Darksoft, MiSTer or NeoSD versions are. It writes each game's copy to the SD card as `/roms/neogeo/<set>/<set>.NGO`, in a folder that holds only the copy. The board lists such a folder ahead of a `.neo` file or a zip of the same game and starts the game from the copy; the game's own files need not be on the card.
+
+- A copy that is current is left as it is, so ngoTool can be run again after games are added.
+- A game whose folder on the card holds its Darksoft files is left out: the board makes the copy in that folder itself.
+- For a game that MAME's list lacks, such as Xeno Crisis, a `romset.xml` with the title, publisher and year is written beside the copy, so that the list shows the title.
+- The larger games read part of their graphics from the card while they play, which the board can do only from a file that lies in few pieces on the card. ngoTool writes each copy in one piece where it can, and reports a copy that lies in too many; in that case empty or format the card (FAT32), put the files back and convert again.
+
+On the command line:
+
+```sh
+ngoTool.exe convert D:\neogeo --card F:\                    # Windows: every game in D:\neogeo onto the card in F:
+python3 ngotool.pyz convert ~/neogeo --card /media/sdcard    # Linux or macOS
+python3 ngotool.pyz convert ~/neogeo --out ~/copies          # into ~/copies/<set>/; copy its folders to /roms/neogeo
+python3 ngotool.pyz list ~/neogeo                            # the games found and their sets, without converting
+python3 ngotool.pyz pictures /media/sdcard                   # the carousel pictures, see below
+```
+
+`--sets kof98,mslug` converts only the sets named, and `--force` makes current copies again. `help` lists all commands and options.
+
+ngoTool also takes care of the carousel pictures (see [Game list](#game-list)):
+
+- `pictures` (*Standard pictures...* in the window) copies the pictures of the newest release, `NeoGeoMetadata.zip`, to `/metadata/neogeo` on the card, or brings them up to date; `--zip FILE` takes a downloaded zip instead. Pictures picked with ngoTool or made otherwise are kept, unless `--replace-mine` is given. What was installed is recorded in `release.txt`, `installed.txt` and `picked.txt` in that folder.
+- In `ngoTool.exe`, *Pick picture...* runs the selected game from power on for two minutes, as the board would, and shows a frame from every half second. The chosen frame becomes the game's picture on the card, and that of its other versions that have no picture of their own. This needs the UniBIOS, which ngoTool takes from the card's `/bios` or `/roms/neogeo` folder or from beside the games; when there is none, it offers to download it from its author's site onto the card as `/bios/uni-bios.rom`, or to choose the file. Its `picture` command does the same for a frame given by number.
 
 ## Protection chips
 
@@ -122,9 +153,11 @@ On the MVS hardware:
 
 ## Game list
 
-The games are listed in a carousel with the title screen of each game. The pictures, for 306 sets, are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folder `Metadata/neogeo`, where the other emulators keep their artwork as well.
+The games are listed in a carousel with the title screen of each game. The pictures, for 306 sets, are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folder `Metadata/neogeo`, where the other emulators keep their artwork as well. ngoTool can install and update the pictures as well; see [PC converter (ngoTool)](#pc-converter-ngotool).
 
-The pictures can also be made from your own games on a Linux host, for example for a game the set lacks:
+In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT three games at a time; held for 1.5 seconds, they scroll on quickly until they are released. A or Start starts the selected game.
+
+On Windows, ngoTool picks a game's picture from its demo (see [PC converter (ngoTool)](#pc-converter-ngotool)). The pictures can also be made from your own games on a Linux host, for example for a game the set lacks:
 
 ```sh
 OPT="-O2" OUT=hosttest/ng_host_o2 hosttest/build.sh   # once: the host test program (hosttest/README.md)
@@ -133,7 +166,7 @@ tools/mkpictures.py /path/to/roms/neogeo /path/to/roms/neogeo/uni-bios-40.zip ne
 
 Copy the resulting `neogeo` folder to `/metadata/neogeo` on the SD card. It holds one file per game, `images/128/<first letter>/<set>.555`. `tools/mkpictures.py` runs each game's attract mode on the host up to the frame listed for it in `tools/pictures.txt`, usually its title screen, and stores that frame at 128 x 96 pixels. It takes Darksoft folders, `.neo` files and MAME zips; `--sheet FILE.ppm` also writes all pictures to one image for checking. A clone without a picture of its own gets its parent's. A game without a picture, or whose frame shows nothing because part of its cartridge is not emulated yet, is shown with a placeholder. `tools/art_frames.sh` keeps a game's frames of its first 50 seconds, from which the frame for `tools/pictures.txt` is chosen. Without the `/metadata/neogeo/images/128` folder the list shows titles only.
 
-The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: for each file and folder there, by its name, size and date, the games it holds. At the next start, entries that are unchanged are taken from this index instead of being read again, so a card with many games is listed quickly. A folder's date does not change when the files in it do, so a game listed from the index is checked again when it is started; if its files have changed, the new ones are used and the index is made anew at the next start. The index is also made anew after a firmware update. Deleting the file makes the board read every entry again.
+The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: for each file and folder there, by its name, size and date, the games it holds. At the next start, entries that are unchanged are taken from this index instead of being read again, so a card with many games is listed quickly. A folder's date does not change when the files in it do, so a game listed from the index is checked again when it is started; if its files have changed, the new ones are used and the index is made anew at the next start. The index is also made anew after a firmware update. Deleting the file makes the board read every entry again. While it reads the entries, which on a card with many games can take half a minute, the board shows a progress bar.
 
 ## Building
 
@@ -153,6 +186,16 @@ hosttest/build.sh                                       # -> hosttest/ng_host
 
 [hosttest/README.md](hosttest/README.md) describes the host programs, their options and examples.
 
+ngoTool is built apart from the firmware:
+
+```sh
+tools/ngotool/win/build.sh            # -> tools/ngotool/win/build/ngoTool.exe (needs mingw-w64)
+python3 tools/ngotool/py/build.py     # -> tools/ngotool/py/build/ngotool.pyz
+tools/ngotool/hosttest/build.sh       # -> ngt_host: the converter of ngoTool.exe on Linux, for testing
+```
+
+`NGT_VERSION=v0.2` before the first two sets the version the programs report; the release workflow sets it from the tag.
+
 ## Licence
 
-pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). The host harness also uses ymfm (BSD-3-Clause) as a reference.
+pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). ngoTool also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference.

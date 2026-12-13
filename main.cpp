@@ -300,6 +300,7 @@ static void screenText(int col, int row, const char *s, uint16_t fg, uint16_t bg
 #define SCR_FG rgb(200, 200, 200)
 #define SCR_HI rgb(255, 64, 64)
 #define SCR_FILE rgb(255, 255, 255)
+#define SCR_TIP rgb(255, 200, 0)
 
 // ---------------------------------------------------------------------------
 // The games on the card, in ROMROOT: a folder named after a MAME set of
@@ -439,7 +440,7 @@ struct FolderFiles
     uint32_t p1Size, p1Stamp;               // prom1
     bool romsetXml;                         // its own romset.xml
     bool ngo;                               // the optimized copy, <set>.NGO
-    int others;                             // the files that are not the copy
+    int others;                             // the files that are not the copy nor romset.xml
 };
 
 static bool listFolder(const char *set, FolderFiles *ff)
@@ -463,6 +464,11 @@ static bool listFolder(const char *set, FolderFiles *ff)
                 ff->ngo = true;
                 continue;
             }
+            if (strcasecmp(fno->fname, "romset.xml") == 0)
+            {
+                ff->romsetXml = true; // its names, not one of its files
+                continue;
+            }
             ff->others++;
             for (int r = 0; r < R_COUNT; r++)
                 if (strcasecmp(fno->fname, regionFile[r]) == 0)
@@ -475,8 +481,6 @@ static bool listFolder(const char *set, FolderFiles *ff)
                 ff->p1Size = (uint32_t)fno->fsize;
                 ff->p1Stamp = stamp;
             }
-            else if (strcasecmp(fno->fname, "romset.xml") == 0)
-                ff->romsetXml = true;
         }
         f_closedir(d);
     }
@@ -542,6 +546,17 @@ static char *readText(const char *path, uint32_t max)
 static char *romsetsList;
 static bool romsetsTried;
 
+// The title, year and maker of a game the table does not know, from its
+// romset.xml entry rs (none: nullptr)
+static void romsetNames(Game *g, const ngo_romset_t *rs)
+{
+    if (g->id < 0 && rs && rs->title[0])
+    {
+        snprintf(g->title, sizeof(g->title), "%s", rs->title);
+        snprintf(g->sub, sizeof(g->sub), "%s %s", rs->year, rs->maker);
+    }
+}
+
 // A Darksoft (or MiSTer) folder without vromb0 whose vroma0 holds V-B too:
 // the split (ngo_vb_split()) by the table, the folder's own romset.xml, or
 // MiSTer's romsets.xml. A folder the table does not know takes its title,
@@ -570,13 +585,25 @@ static void darksoftSplit(const char *set, Game *g, bool ownXml)
     const uint32_t kb = g->id >= 0 ? ng_games[g->id].vb_kb : 0;
     if ((g->vbSplit = ngo_vb_split(g->size, kb, hasOwn ? own : nullptr, hasList ? list : nullptr)) != 0)
         g->stamp[R_VB] = g->stamp[R_VA];
-    const ngo_romset_t *rs = hasOwn ? own : hasList ? list : nullptr;
-    if (g->id < 0 && rs && rs->title[0])
-    {
-        snprintf(g->title, sizeof(g->title), "%s", rs->title);
-        snprintf(g->sub, sizeof(g->sub), "%s %s", rs->year, rs->maker);
-    }
+    romsetNames(g, hasOwn ? own : hasList ? list : nullptr);
     Frens::f_free(own);
+}
+
+// A folder with only the optimized copy of a game the table does not know:
+// its title, year and maker from the folder's romset.xml, which ngoTool
+// writes beside the copy
+static void copyNames(Game *g)
+{
+    if (g->id >= 0)
+        return;
+    char path[64];
+    snprintf(path, sizeof(path), ROMROOT "/%s/romset.xml", g->folder);
+    ngo_romset_t *rs = (ngo_romset_t *)Frens::f_malloc(sizeof(ngo_romset_t));
+    char *x = rs ? readText(path, 16 * 1024) : nullptr;
+    if (x && ngo_romset(x, nullptr, rs))
+        romsetNames(g, rs);
+    Frens::f_free(x);
+    Frens::f_free(rs);
 }
 
 // A folder's Darksoft files (listFolder()): all there, the sizes as the
@@ -743,17 +770,23 @@ static ngm_t *mameOpen(const Game &g, bool probe, char *err, size_t errLen)
     char buf[2][96];
     const char *where[2];
     const int n = mameWhere(g, buf, where);
-    const int kind = g.id >= 0 ? ng_games[g.id].mame : NG_MAME_NONE;
     const int count = g.id >= 0 ? ng_games[g.id].mame_count : 0;
-    return ngm_open(&ngmFs, count ? ng_games[g.id].mame_first : 0, count, count ? kind : NG_MAME_NONE, where, n,
-                    probe, err, (uint32_t)errLen);
+    // an encrypted set (no steps in the table) is refused by name, not read
+    // by its files' usual names (as tools/ngotool)
+    const int kind = g.id < 0                                ? NG_MAME_NONE
+                     : count                                  ? ng_games[g.id].mame
+                     : ng_games[g.id].mame == NG_MAME_LATER ? NG_MAME_LATER
+                                                              : NG_MAME_NONE;
+    return ngm_open(&ngmFs, count ? ng_games[g.id].mame_first : 0, count, kind, where, n, probe, err,
+                    (uint32_t)errLen);
 }
 
 // A MAME set (g's src, folder, neo and id set): its files all there, its
 // sizes as the machine takes them. A set the table does not have takes its
 // name from its neogeo.xml, and the title, year and maker as well, else its
-// folder's or zip's name (a homebrew set: the title shows the name). err:
-// why not. keep: the set left open there (when it is one).
+// folder's or zip's name (a homebrew set: the title shows the name); a
+// folder keeps its own name, the path to its files and its copy. err: why
+// not. keep: the set left open there (when it is one).
 static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
 {
     ngm_t *m = mameOpen(*g, true, err, errLen);
@@ -762,8 +795,9 @@ static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
     ngm_sizes(m, g->size, g->stamp);
     if (g->id < 0 && ngm_name(m)[0])
     {
-        snprintf(g->folder, sizeof(g->folder), "%s", ngm_name(m));
-        g->id = (int16_t)findSet(g->folder);
+        g->id = (int16_t)findSet(ngm_name(m));
+        if (g->src == SRC_ZIP) // MAME's name, not its publisher's (ng_game_aliases)
+            snprintf(g->folder, sizeof(g->folder), "%s", g->id >= 0 ? ng_games[g->id].name : ngm_name(m));
     }
     gameNames(*g);
     if (g->id < 0 && ngm_title(m)[0])
@@ -778,7 +812,8 @@ static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
     if (!g->folder[0])
         ok = snprintf(err, errLen, "no set name: name it after its set (letters, digits and _, 15 at most)") < 0;
     else if (strlen(g->folder) > 15)
-        ok = snprintf(err, errLen, "the set's name %s is too long (15 letters at most)", g->folder) < 0;
+        ok = snprintf(err, errLen, "the %s name %s is too long (15 letters at most)",
+                      g->src == SRC_MAMEDIR ? "folder's" : "set's", g->folder) < 0;
     else if (!sizesOk(g->size))
         ok = snprintf(err, errLen, "too large for this board") < 0;
     if (ok && keep)
@@ -1187,10 +1222,34 @@ static void probeEntry(FILINFO *fno)
     else if (fresh(SRC_DARKSOFT), (!listed || ff.ngo) && probeNgo(g.folder, &g))
     {
         g.ngoOnly = true;
+        if (ff.romsetXml)
+            copyNames(&g);
         addGame();
     }
     else
         printf("%s: neither Darksoft's files nor a MAME set (%s)\n", fno->fname, err);
+}
+
+static void drawLoadBar(uint32_t done, uint32_t total);
+
+// The scan looking into the entries (the first start of a firmware, or with
+// games added): a screen and a bar once it takes longer than SCAN_SCREEN_US,
+// entries done of total
+#define SCAN_SCREEN_US 300000
+static void drawScanScreen(int done, int total, bool first)
+{
+    if (first)
+    {
+        screenClear(SCR_BG);
+        screenText(-1, 11, "Looking for games", SCR_FILE, SCR_BG);
+        screenText(-1, 18, "Making the list of games (the first", SCR_FG, SCR_BG); // below the bar
+        screenText(-1, 19, "start only, and when games change)...", SCR_FG, SCR_BG);
+    }
+    drawLoadBar((uint32_t)done, (uint32_t)total);
+    char line[41];
+    snprintf(line, sizeof(line), "%d of %d", done, total);
+    screenText(-1, 21, "                    ", SCR_FG, SCR_BG);
+    screenText(-1, 21, line, SCR_FG, SCR_BG);
 }
 
 static void scanGames()
@@ -1249,8 +1308,14 @@ static void scanGames()
             kept++;
     const bool entriesMoved = !oldOf || kept != rootCount || kept != idxOld.nkeys;
     bool changed = !hadIndex || (oldOf && kept != idxOld.nkeys); // (entries gone)
+    bool shown = false;
     for (int i = 0; i < rootCount && ngames < MAX_GAMES; i++)
     {
+        if (shown || Frens::time_us() - t3 > SCAN_SCREEN_US)
+        {
+            drawScanScreen(i, rootCount, !shown);
+            shown = true;
+        }
         const RootEntry &re = rootList[i];
         idxCur = -1;
         if (idxNew.keys)
@@ -1292,6 +1357,8 @@ static void scanGames()
             changed = true;
     }
     idxCur = -1;
+    if (shown)
+        drawScanScreen(rootCount, rootCount, false);
     Frens::f_free(oldOf);
     const uint64_t t4 = Frens::time_us();
     bool written = false;
@@ -2667,6 +2734,11 @@ static const char *ensureNgo(int g)
     drawLoadBar(0, 1);
     screenText(-1, 18, "Preparing the game for this board", SCR_FG, SCR_BG); // below the bar (lines 124-133)
     screenText(-1, 19, "(the first time only)...", SCR_FG, SCR_BG);
+    // ngoTool (tools/ngotool) makes the same copies on a PC; below the
+    // progress line (ngoProgress(), line 21)
+    screenText(-1, 23, "Tip: prepare all your games at once", SCR_TIP, SCR_BG);
+    screenText(-1, 24, "on a PC with ngoTool, from the", SCR_TIP, SCR_BG);
+    screenText(-1, 25, "picoNeoGeo releases on GitHub.", SCR_TIP, SCR_BG);
     printf("Making %s: %lu KB\n", path, (unsigned long)(h.total / 1024));
     NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, ~0u, nullptr, 0, nullptr};
     if (games[g].src == SRC_NEO && games[g].id >= 0 && games[g].size[R_P] >= NGM_PATCH_BYTES &&

@@ -254,10 +254,10 @@ From MAME's zip the copy holds the same data; only the source files' dates in it
 
 ```sh
 ./hosttest/ng_host $ROMS/mslug.zip 0 --make-ngo mslug.NGO
-#   mslug.NGO: mslug, 26884 KB, data CRC 13005600, 0.35 s (27 MB inflated, 1 times a file from its start again)
+#   mslug.NGO: mslug, 26884 KB, data CRC 13005600, 0.35 s
 ```
 
-The data CRC printed by both is the one the board logs when it makes the copy, so the board's file and the PC's can be compared. A game started from its copy gives the same pictures and sound as from its Darksoft folder. The file format is described in `ngo.h`.
+The data CRC printed by both is the one the board logs when it makes the copy, so the board's file and the PC's can be compared. `--make-ngo` uses the converter of ngoTool (`tools/ngotool/ngt_convert.c`), which finds a game's files by the board's rules; the set's name in the copy's header is MAME's, also for a Darksoft folder that carries a short form of it. A game started from its copy gives the same pictures and sound as from its Darksoft folder. The file format is described in `ngo.h`.
 
 ## The paging simulator
 

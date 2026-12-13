@@ -1,0 +1,126 @@
+#include <windows.h>
+#include <commctrl.h>
+#include "resource.h"
+#include "version.h"
+
+#ifndef NGT_VERSION
+#define NGT_VERSION "dev"
+#endif
+#ifndef NGT_VERSION_NUM
+#define NGT_VERSION_NUM 0,0,0,0
+#endif
+
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "ngoTool.manifest"
+
+/* Drawn by make_icon.py. */
+IDI_APP ICON "ngoTool.ico"
+
+IDD_MAIN DIALOGEX 0, 0, 440, 338
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
+      WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN
+CAPTION "ngoTool"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Games in:", -1, 7, 9, 60, 8
+    EDITTEXT        IDC_SRC, 70, 7, 300, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "&Browse...", IDC_SRC_BROWSE, 376, 6, 57, 14
+    /* The two choices next to each other: one group, whose arrow keys move between them */
+    AUTORADIOBUTTON "Copies to the &SD card:", IDC_TO_CARD, 7, 27, 90, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Copies to a &folder:", IDC_TO_FOLDER, 7, 45, 90, 10
+    COMBOBOX        IDC_CARD, 100, 25, 270, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP | WS_GROUP
+    PUSHBUTTON      "B&rowse...", IDC_CARD_BROWSE, 376, 24, 57, 14
+    EDITTEXT        IDC_FOLDER, 100, 43, 270, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Br&owse...", IDC_FOLDER_BROWSE, 376, 42, 57, 14
+    /* The games it takes: its text set by ngt_gui.c (formats_text) */
+    LTEXT           "", IDC_FORMATS, 7, 62, 426, 42, SS_NOPREFIX
+    CONTROL         "Select &all", IDC_SELECT_ALL, "Button", BS_3STATE | WS_TABSTOP, 7, 108, 70, 10
+    LTEXT           "", IDC_NOTICE, 80, 109, 353, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    CONTROL         "", IDC_GAMES, WC_LISTVIEW, LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL |
+                    LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 7, 120, 426, 106
+    LTEXT           "&Log:", IDC_LOG_LABEL, 7, 231, 60, 8
+    EDITTEXT        IDC_LOG, 7, 241, 426, 61, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
+                    WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_STATUS, 7, 307, 426, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    CONTROL         "", IDC_PROGRESS, PROGRESS_CLASS, PBS_SMOOTH, 7, 321, 110, 12
+    PUSHBUTTON      "&Help", IDC_SHOW_HELP, 121, 319, 44, 14
+    PUSHBUTTON      "Pic&k picture...", IDC_PICK, 169, 319, 64, 14
+    PUSHBUTTON      "Standard &pictures...", IDC_PICTURES, 236, 319, 77, 14
+    DEFPUSHBUTTON   "&Convert", IDOK, 316, 319, 57, 14
+    PUSHBUTTON      "Close", IDCANCEL, 376, 319, 57, 14
+END
+
+/* The standard pictures: what the card has, the newest release, and where to
+   install them from */
+IDD_PICTURES DIALOGEX 0, 0, 320, 122
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Standard pictures"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "The carousel pictures released with picoNeoGeo, for /metadata/neogeo on the SD card. "
+                    "Pictures you picked or made yourself are kept.", -1, 7, 7, 306, 18
+    LTEXT           "On the card:", -1, 7, 32, 62, 8
+    LTEXT           "", IDC_PIC_CARD, 72, 32, 241, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT           "Newest release:", -1, 7, 45, 62, 8
+    LTEXT           "", IDC_PIC_LATEST, 72, 45, 241, 26, SS_NOPREFIX
+    AUTOCHECKBOX    "&Also replace the pictures I picked or made myself", IDC_PIC_REPLACE, 7, 78, 306, 10
+    DEFPUSHBUTTON   "&Install", IDOK, 107, 101, 80, 14
+    PUSHBUTTON      "From a &zip file...", IDC_PIC_ZIP, 191, 101, 70, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 265, 101, 48, 14
+END
+
+/* The picture picker: the frames of a game's attract mode, one to pick.
+   Laid out by ngt_gui.c (pick_layout()) for the size of its pictures. */
+IDD_PICK DIALOGEX 0, 0, 470, 300
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX |
+      WS_CLIPCHILDREN
+CAPTION "Pick a picture"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_PK_INFO, 7, 7, 456, 18, SS_NOPREFIX
+    LTEXT           "On the card now:", IDC_PK_NOW_LABEL, 7, 30, 80, 8
+    CONTROL         "", IDC_PK_NOW, "Static", SS_OWNERDRAW, 7, 40, 80, 60
+    CONTROL         "", IDC_PK_FRAMES, WC_LISTVIEW, LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE |
+                    WS_BORDER | WS_TABSTOP, 95, 30, 368, 240
+    LTEXT           "", IDC_PK_STATUS, 7, 281, 300, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    DEFPUSHBUTTON   "&Use this picture", IDOK, 316, 279, 90, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 410, 279, 53, 14
+END
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION NGT_VERSION_NUM
+ PRODUCTVERSION NGT_VERSION_NUM
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "PicoPlus-devel"
+            VALUE "FileDescription", "ngoTool - makes the optimized copies of Neo Geo games for picoNeoGeo"
+            VALUE "FileVersion", NGT_VERSION
+            VALUE "InternalName", "ngoTool"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Frank Hoedemakers"
+            VALUE "OriginalFilename", "ngoTool.exe"
+            VALUE "ProductName", "pico-neogeo"
+            VALUE "ProductVersion", NGT_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+/* The help: its text set by ngt_gui.c (help_text) */
+IDD_HELP DIALOGEX 0, 0, 380, 300
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX
+CAPTION "ngoTool help"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    EDITTEXT        IDC_HELP_TEXT, 7, 7, 366, 265, ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "Close", IDOK, 316, 279, 57, 14
+END
