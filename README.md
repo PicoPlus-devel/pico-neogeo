@@ -12,7 +12,6 @@ It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switchin
 - Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has been tested on the board with Metal Slug, Metal Slug 2 and The King of Fighters '98.
 - Known issue: on the title screen of Super Sidekicks, dark or torn lines appear now and then at 384 MHz. The screen shows many sprites on each line and changes the video memory while the picture is drawn, and the drawing does not always finish a line in time. At 504 MHz (Overclock) the lines do not appear.
 - Not supported yet: Jockey Grand Prix, whose cartridge has 8 KB of battery-backed RAM that is not emulated (the screen stays black), and V-Liner, whose MAME set has no sound ROMs.
-- Not yet implemented: start from pico-bootLoader.
 
 ## Supported hardware
 

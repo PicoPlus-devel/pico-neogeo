@@ -27,7 +27,7 @@ An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system
 - **Region and mode:** the settings menu sets the region (Europe, USA or Japan) and the mode: home console, or arcade. In arcade mode, with MAME's `neogeo.zip` on the card, the arcade hardware is emulated, with its test menu, the soft DIP settings, bookkeeping and a high score memory for each game. Select inserts a coin.
 - **Game list:** a carousel shows the games with their title screens. The pictures, for 306 sets, are a download of this release, [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip): unpack it to the root of the SD card. Without them the carousel shows the titles only. Holding the d-pad for 1.5 seconds scrolls quickly through the games. While the board makes its list of games, which takes longer the first time and after an update, a progress bar is shown.
 - **Overclock:** a setting raises the clock from 384 MHz to 504 MHz, with which the heaviest games, such as Metal Slug 2, drop fewer frames in busy scenes. It raises the chip's voltage far above its rating, which can shorten its life or damage it; use it at your own risk.
-- **Known issues:** on the title screen of Super Sidekicks, dark or torn lines appear now and then at 384 MHz. Jockey Grand Prix and V-Liner are not supported yet. The games cannot be started from pico-bootLoader yet.
+- **Known issues:** on the title screen of Super Sidekicks, dark or torn lines appear now and then at 384 MHz. Jockey Grand Prix and V-Liner are not supported yet.
 
 ## Downloads by configuration
 
