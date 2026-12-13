@@ -4,6 +4,8 @@
 
 It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switching, the YM2610 sound chip (FM, SSG, ADPCM-A and ADPCM-B), and the LSPC video chip with its sprites, shrinking, sprite chains, the 96-sprites-per-line limit and the fix layer, and the protection chips some cartridges use while the game runs (see Protection chips below). The emulation is based on the neogeo driver of [MAME](https://www.mamedev.org/), the 68000 core [Musashi](https://github.com/kstenerud/Musashi), and MAME's Z80 and YM2610 emulations.
 
+The PC converter ngoTool, for Windows, Linux and macOS, prepares the SD card on a computer: it makes the optimized copies of the games, installs the carousel pictures, and downloads the BIOS files the card lacks. See [PC converter (ngoTool)](#pc-converter-ngotool).
+
 ## Status
 
 - Boards: those listed under [Supported hardware](#supported-hardware), with the RP2350 at 384 MHz, or at 504 MHz with the Overclock setting (see below).
@@ -67,6 +69,7 @@ No ROM or BIOS data is included in this repository or its releases.
 - BIOS files go in `/bios/` on the SD card, the folder the other emulators of this family use for theirs. They are also accepted in `/roms/neogeo/`, which is searched when `/bios/` does not have them.
   - `uni-bios.rom`, or the archive that contains it, such as `uni-bios-40.zip` (in `/bios/` its name must contain "uni" and "bios").
   - For arcade mode on the MVS hardware only (see below): `sfix.sfix` and `sm1.sm1` (128 KB each), as loose files or in MAME's `neogeo.zip`. Each is taken from the first place that has it: a loose file in `/bios/`, `neogeo.zip` in `/bios/`, a loose file in `/roms/neogeo/`, `neogeo.zip` in `/roms/neogeo/`. The other files of `neogeo.zip` are not used.
+  - The PC converter [ngoTool](#pc-converter-ngotool) checks the card for these files and offers to download the missing ones into `/bios/`.
 - Games, in any of these formats in `/roms/neogeo/`:
   - Darksoft format: one folder per game, named after the MAME set (for example `/roms/neogeo/mslug/`), holding `prom`, `crom0`, `srom`, `m1rom`, `vroma0`, optionally `vromb0`, and `fpga`. Darksoft's shortened folder names (such as `brningfh` for `burningfh`) are recognised.
     - **Both sample ROMs in `vroma0`:** in Darksoft's pack, 14 early games (among them NAM-1975, Magician Lord, Ninja Combat, Riding Hero and Blues Journey) and their clones keep both sample ROMs in `vroma0`, the second (ADPCM-B) from a fixed offset on. The offsets are built in, taken from MiSTer's `romsets.xml`.
