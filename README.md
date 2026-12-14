@@ -104,7 +104,7 @@ ngoTool reads a folder of games in the formats the board takes (see [Game data](
 - A copy that is current is left as it is, so ngoTool can be run again after games are added.
 - A game whose folder on the card holds its Darksoft files is left out: the board makes the copy in that folder itself.
 - For a game that MAME's list lacks, such as Xeno Crisis, a `romset.xml` with the title, publisher and year is written beside the copy, so that the list shows the title.
-- The larger games read part of their graphics from the card while they play, which the board can do only from a file that lies in few pieces on the card. ngoTool writes each copy in one piece where it can, and reports a copy that lies in too many; in that case empty or format the card (FAT32), put the files back and convert again.
+- An SD card can become fragmented over time: after files have been added and deleted many times, its free space is scattered in small parts, and a new file is split over them. The larger games read part of their graphics from the card while they play, which the board can do only when the game's copy is not split into too many parts. ngoTool writes each copy in one piece when the card has room for it, and reports a copy that is split into too many parts. In that case, copy the files off the card, format it as FAT32, put the files back and convert the games again.
 
 On the command line:
 
