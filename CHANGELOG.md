@@ -9,11 +9,15 @@ An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system
 [See the readme for the supported boards, the game data, the BIOS, the controls and the settings](https://github.com/PicoPlus-devel/pico-neogeo#readme)
 
 > [!IMPORTANT]
-> An **RP2350** board with HSTX video output **and 8 MB of PSRAM** is required: the Adafruit Fruit Jam (also with the Fruit Jam Touch Deck), a Pimoroni Pico Plus 2, the Murmulator M2, the Olimex RP2040-PICO-PC with a Pico Plus 2 or the Pico Computer 3. The larger games also need **16 MB of flash**, which the Fruit Jam and the Pico Plus 2 have; the Murmulator M2 and the Pico Computer 3 can be fitted with it. The original RP2040 (Pico 1) and boards without PSRAM, such as the Raspberry Pi Pico 2, are not supported.
+> An **RP2350** board with HSTX video output **and 8 MB of PSRAM** is required: the Adafruit Fruit Jam (also with the Fruit Jam Touch Deck), a Pimoroni Pico Plus 2, the Murmulator M2, the Olimex RP2040-PICO-PC with a Pico Plus 2, the Pico Computer 3 or the PCB for the Waveshare RP2350-PiZero (with an 8 MB PSRAM chip soldered on). The larger games also need **16 MB of flash**, which the Fruit Jam, the Pico Plus 2 and the RP2350-PiZero have; the Murmulator M2 and the Pico Computer 3 can be fitted with it. The original RP2040 (Pico 1) and boards without PSRAM, such as the Raspberry Pi Pico 2, are not supported.
 >
 > No game or BIOS data is included. The games need the UniBIOS (`uni-bios.rom`, or the zip that contains it) in `/bios/` on the SD card.
 
 # Changelog
+
+## v0.1.1
+
+- **PCB for the Waveshare RP2350-PiZero.** The emulator now runs on a PCB for the Waveshare RP2350-PiZero, designed by Liu Szuping: HDMI, sound through HDMI or the audio jack, a USB controller on the PIO-USB port, NES and SNES controller ports, and a socket for an ESP32 module that connects Bluetooth controllers through [BlueRetro](https://github.com/darthcloud/blueretro). An 8 MB PSRAM chip must be soldered onto the RP2350-PiZero. The PCB design is not yet available. See [Supported hardware](https://github.com/PicoPlus-devel/pico-neogeo#supported-hardware). **Known issue:** on this board, some TVs and monitors lose the picture for a few seconds at a time during play; others show it without interruption. This is a limitation of the RP2350-PiZero at 384 MHz, the clock this emulator needs.
 
 ## v0.1
 
@@ -79,3 +83,11 @@ For more info about the Pico Computer 3 see https://github.com/UKTailwind/Pico-C
 | Board | Binary |
 |:--|:--|
 | Pico Computer 3 (PC3) (16 MB of flash for the larger games) | [picoNeoGeo_PicoComputer3_arm.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_PicoComputer3_arm.uf2) |
+
+### PCB for the Waveshare RP2350-PiZero
+
+A PCB designed by Liu Szuping; the PCB design is not yet available. [Readme](https://github.com/PicoPlus-devel/pico-infonesPlus#pcb-with-waveshare-rp2350-pizero)
+
+| Board | Binary |
+|:--|:--|
+| Waveshare RP2350-PiZero, with an 8 MB PSRAM chip soldered on | [picoNeoGeo_WaveShareRP2350PiZeroLiuPCB_arm_piousb.uf2](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/picoNeoGeo_WaveShareRP2350PiZeroLiuPCB_arm_piousb.uf2) |

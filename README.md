@@ -17,7 +17,7 @@ The PC converter ngoTool, for Windows, Linux and macOS, prepares the SD card on 
 
 ## Supported hardware
 
-An RP2350 board with 8 MB of PSRAM is required, and video must run over HSTX or go to the display of the [Fruit Jam Touch Deck](#fruit-jam-touch-deck). The games' data is kept in flash memory: the larger games need 16 MB of flash and do not start on a board with less ("It is too large for this board yet."). The six hardware configurations below are built; the build stops with an error for RP2040 boards and for the configurations that use the bit-banged PicoDVI driver.
+An RP2350 board with 8 MB of PSRAM is required, and video must run over HSTX or go to the display of the [Fruit Jam Touch Deck](#fruit-jam-touch-deck). The games' data is kept in flash memory: the larger games need 16 MB of flash and do not start on a board with less ("It is too large for this board yet."). The seven hardware configurations below are built; the build stops with an error for RP2040 boards and for the configurations that use the bit-banged PicoDVI driver.
 
 | HW_CONFIG | Hardware | Binary |
 | --- | --- | --- |
@@ -26,16 +26,18 @@ An RP2350 board with 8 MB of PSRAM is required, and video must run over HSTX or 
 | 13 | [Murmulator M2](https://murmulator.ru) | `picoNeoGeo_MurmulatorM2_arm.uf2` |
 | 15 | [Olimex RP2040-PICO-PC](https://www.olimex.com/Products/MicroPython/PICO/RP2040-PICO-PC/) with a Pimoroni Pico Plus 2 | `picoNeoGeo_OlimexPicoPC_arm.uf2` |
 | 17 | [Pico Computer 3](https://github.com/UKTailwind/Pico-Computer-3) | `picoNeoGeo_PicoComputer3_arm.uf2` |
+| 18 | [PCB for the Waveshare RP2350-PiZero](https://github.com/PicoPlus-devel/pico-infonesPlus#pcb-with-waveshare-rp2350-pizero), designed by Liu Szuping, with an 8 MB PSRAM chip soldered onto the RP2350-PiZero | `picoNeoGeo_WaveShareRP2350PiZeroLiuPCB_arm_piousb.uf2` |
 | 19 | [Adafruit Fruit Jam](https://www.adafruit.com/product/6200) with the [Fruit Jam Touch Deck 2.8"](https://www.adafruit.com/product/6562) | `picoNeoGeo_AdafruitFruitJamTouchDeck_arm_piousb.uf2` |
 
 Notes per configuration:
 
-- **Flash memory**: the Fruit Jam and the Pimoroni Pico Plus 2 (configurations 2, 8, 15 and 19) have 16 MB of flash. The Murmulator M2 and the Pico Computer 3 can be fitted with 16 MB of flash; with a smaller chip only the smaller games run.
+- **Flash memory**: the Fruit Jam, the Pimoroni Pico Plus 2 and the Waveshare RP2350-PiZero (configurations 2, 8, 15, 18 and 19) have 16 MB of flash. The Murmulator M2 and the Pico Computer 3 can be fitted with 16 MB of flash; with a smaller chip only the smaller games run.
 - **HW_CONFIG 8**: no additional hardware is required apart from one or two USB game controllers.
 - **HW_CONFIG 15**: a board with 8 MB of PSRAM is required, with its chip select on GPIO 8 or GPIO 47. A NES or SNES controller can be connected to the UEXT connector: clock on GPIO 5, latch on GPIO 9 and data on GPIO 20.
 - **HW_CONFIG 17**: the Pico Computer 3 has 8 MB of PSRAM on the board. Up to two NES or SNES controllers and a Wii Classic controller connect to its I/O header H4; see [Pico Computer 3](https://github.com/PicoPlus-devel/pico-infonesPlus#pico-computer-3) in the pico-infonesPlus readme.
+- **HW_CONFIG 18**: a PCB for the [Waveshare RP2350-PiZero](https://www.waveshare.com/rp2350-pizero.htm), designed by Liu Szuping; the PCB design is not yet available. The RP2350-PiZero comes without PSRAM, so an 8 MB PSRAM chip must be soldered onto it. If its flash chip is not a Winbond chip, apply the [flash_config fix](https://github.com/PicoPlus-devel/pico-infonesPlus#psram-with-a-non-winbond-flash-chip) before flashing the emulator. Video goes through the HDMI port of the PCB, not the mini HDMI port of the RP2350-PiZero. A USB controller connects to the PIO-USB port of the RP2350-PiZero, and up to two NES or SNES controllers to the controller ports of the PCB. With an ESP32 module running [BlueRetro](https://github.com/darthcloud/blueretro) in the socket of the PCB, Bluetooth controllers are used instead of the controller ports; remove the module to use the ports. During play, some TVs and monitors lose the picture for a few seconds at a time, while others show it without interruption. This is a limitation of the RP2350-PiZero at 384 MHz, the clock this emulator requires. See [PCB with Waveshare RP2350-PiZero](https://github.com/PicoPlus-devel/pico-infonesPlus#pcb-with-waveshare-rp2350-pizero) in the pico-infonesPlus readme.
 - **HW_CONFIG 19**: the Adafruit Fruit Jam with the [Fruit Jam Touch Deck 2.8"](https://www.adafruit.com/product/6562) display in place of a monitor; see [Fruit Jam Touch Deck](#fruit-jam-touch-deck).
-- **Audio** is sent over HDMI by default. Configurations 8, 13 and 17 also have an I2S audio output, selected with *External Audio* in the settings menu; on the Fruit Jam, plugging in headphones selects it automatically. Configuration 2 has HDMI audio only. Configuration 15 plays the sound through HDMI and the board's audio jack at the same time. Configuration 19 has no HDMI output and always plays the sound through the speaker or the headphone jack of the Fruit Jam.
+- **Audio** is sent over HDMI by default. Configurations 8, 13, 17 and 18 also have an I2S audio output, selected with *External Audio* in the settings menu; on the Fruit Jam, plugging in headphones selects it automatically. Configuration 2 has HDMI audio only. Configuration 15 plays the sound through HDMI and the board's audio jack at the same time. Configuration 19 has no HDMI output and always plays the sound through the speaker or the headphone jack of the Fruit Jam.
 
 For wiring and assembly instructions, see the setup sections of the [pico-infonesPlus README](https://github.com/PicoPlus-devel/pico-infonesPlus#setup). Flashing works the same for every board: hold BOOTSEL while connecting the board over USB, then copy the `.uf2` file onto the USB drive that appears.
 
@@ -181,7 +183,7 @@ The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: fo
 ```sh
 ./bld.sh -c 8 -2         # Fruit Jam -> releases/picoNeoGeo_AdafruitFruitJam_arm_piousb.uf2
 ./bld.sh -c 19 -2        # Fruit Jam with the Touch Deck
-./buildAll.sh            # every released configuration (2, 8, 13, 15, 17 and 19)
+./buildAll.sh            # every released configuration (2, 8, 13, 15, 17, 18 and 19)
 ```
 
 The core can also be built and run on a Linux host, for testing:
