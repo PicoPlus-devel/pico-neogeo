@@ -1,6 +1,6 @@
 # pico-neogeo
 
-**v0.1.2** extends the volume setting to the audio jack of the Olimex RP2040-PICO-PC.
+**v0.1.2** extends the volume setting to the audio jack of the Olimex RP2040-PICO-PC, and lets ngoTool install the standard pictures right away.
 
 An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with HDMI output, and for LCD screens, starting with the Fruit Jam Touch Deck.
 
@@ -20,6 +20,7 @@ An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system
 ## v0.1.2
 
 - **Volume.** *Fruit Jam Volume Control* in the settings menu is now called *Volume* and also sets the level of the audio jack of the Olimex RP2040-PICO-PC. A short tune plays while it is selected, so you can hear the level.
+- **ngoTool: Standard pictures.** The *Standard pictures...* button can be used as soon as an SD card or a folder is chosen, also while ngoTool is still looking for games. With *Copies to a folder*, the pictures go to a `Metadata` folder there, which is then copied to the root of the SD card. An SD card chosen with *Browse...* is now read right away.
 
 ## v0.1.1
 

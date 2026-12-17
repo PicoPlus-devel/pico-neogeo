@@ -51,21 +51,21 @@ END
 
 /* The standard pictures: what the card has, the newest release, and where to
    install them from */
-IDD_PICTURES DIALOGEX 0, 0, 320, 122
+IDD_PICTURES DIALOGEX 0, 0, 320, 130
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Standard pictures"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "The carousel pictures released with picoNeoGeo, for /metadata/neogeo on the SD card. "
-                    "Pictures you picked or made yourself are kept.", -1, 7, 7, 306, 18
-    LTEXT           "On the card:", -1, 7, 32, 62, 8
-    LTEXT           "", IDC_PIC_CARD, 72, 32, 241, 8, SS_ENDELLIPSIS | SS_NOPREFIX
-    LTEXT           "Newest release:", -1, 7, 45, 62, 8
-    LTEXT           "", IDC_PIC_LATEST, 72, 45, 241, 26, SS_NOPREFIX
-    AUTOCHECKBOX    "&Also replace the pictures I picked or made myself", IDC_PIC_REPLACE, 7, 78, 306, 10
-    DEFPUSHBUTTON   "&Install", IDOK, 107, 101, 80, 14
-    PUSHBUTTON      "From a &zip file...", IDC_PIC_ZIP, 191, 101, 70, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 265, 101, 48, 14
+    LTEXT           "The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo on the SD card. "
+                    "Pictures you picked or made yourself are kept.", IDC_PIC_INTRO, 7, 7, 306, 26, SS_NOPREFIX
+    LTEXT           "On the card:", IDC_PIC_WHERE, 7, 40, 62, 8
+    LTEXT           "", IDC_PIC_CARD, 72, 40, 241, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT           "Newest release:", -1, 7, 53, 62, 8
+    LTEXT           "", IDC_PIC_LATEST, 72, 53, 241, 26, SS_NOPREFIX
+    AUTOCHECKBOX    "&Also replace the pictures I picked or made myself", IDC_PIC_REPLACE, 7, 86, 306, 10
+    DEFPUSHBUTTON   "&Install", IDOK, 107, 109, 80, 14
+    PUSHBUTTON      "From a &zip file...", IDC_PIC_ZIP, 191, 109, 70, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 265, 109, 48, 14
 END
 
 /* The picture picker: the frames of a game's attract mode, one to pick.

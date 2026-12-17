@@ -105,7 +105,8 @@ typedef struct
 /* The standard pictures: the card's set, the newest release, the user's choice */
 typedef struct
 {
-    char *card;            /* the card's root */
+    char *card;            /* the card's root, or the folder for the copies */
+    int in_folder;         /* card is the folder for the copies */
     char tag[32];          /* the card's set, "" none */
     int files;
     ngt_release_t rel;     /* the newest release, when have_rel */
@@ -163,8 +164,9 @@ static struct
     RECT rects[NANCHORS];
     SIZE client0;
     POINT min_track;
-    int job;            /* the worker's job, JOB_NONE: idle */
-    int scan_again;     /* the inputs changed while the worker was busy */
+    int job;            /* the worker's job, JOB_NONE: idle; the scan runs beside it (scanning) */
+    int scanning;       /* the scan's worker runs: the list is not yet that of the inputs */
+    int scan_again;     /* the inputs changed while a worker was busy */
     int src_changed;    /* the source changed since the last scan */
     int card_changed;   /* another card was chosen: its games may be the source */
     int after_convert;  /* the scan after a conversion: what failed stays shown */
@@ -363,6 +365,13 @@ static unsigned __stdcall pictures_worker(void *arg)
     char *zip = p->zip[0] ? ngt_narrow(p->zip) : NULL;
     wchar_t *tag = ngt_widen(p->rel.tag);
     post_log(NULL, "");
+    if (p->in_folder)
+    {
+        char line[NGT_PATH + 128];
+        snprintf(line, sizeof(line), "Into %s%sMetadata\\neogeo: copy the Metadata folder to the root of the SD card",
+                 p->card, p->card[0] && p->card[strlen(p->card) - 1] == '\\' ? "" : "\\");
+        post_log(NULL, line);
+    }
     PostMessageW(app.dlg, WM_APP_PROGRESS, 0,
                  (LPARAM)(zip ? wformat(L"Installing the pictures from the zip file...")
                               : wformat(L"Downloading the pictures of %ls...", tag)));
@@ -373,7 +382,7 @@ static unsigned __stdcall pictures_worker(void *arg)
     PostMessageW(app.dlg, WM_APP_PROGRESS, r >= 0 ? 1000 : (WPARAM)p->permille, 0);
     PostMessageW(app.dlg, WM_APP_STATUS, 0,
                  (LPARAM)wformat(r > 0            ? L"The pictures are installed."
-                                 : r == 0         ? L"The card has these pictures."
+                                 : r == 0         ? L"These pictures are already installed."
                                  : app.cancel     ? L"Stopped: the pictures are not installed."
                                                   : L"The pictures are not installed: see the log."));
     free(zip);
@@ -570,13 +579,17 @@ static int can_tick(int r)
 static void update_buttons(void)
 {
     const int working = busy();
-    wchar_t card[NGT_PATH] = L"";
+    wchar_t card[NGT_PATH] = L"", folder[NGT_PATH] = L"";
     if (to_card())
         card_path(card, NGT_PATH);
-    EnableWindow(item(IDOK), app.job == JOB_NONE && checked_count() > 0);
-    EnableWindow(item(IDC_PICTURES), app.job == JOB_NONE && card[0]);
+    else
+        field_path(IDC_FOLDER, folder, NGT_PATH);
+    const int idle = app.job == JOB_NONE && !app.scanning;
+    EnableWindow(item(IDOK), idle && checked_count() > 0);
+    /* the pictures need no list: as soon as there is a card or a folder, also while the games are looked for */
+    EnableWindow(item(IDC_PICTURES), app.job == JOB_NONE && (card[0] || folder[0]));
     const int sel = ListView_GetNextItem(item(IDC_GAMES), -1, LVNI_SELECTED);
-    EnableWindow(item(IDC_PICK), app.job == JOB_NONE && card[0] && sel >= 0 && sel < app.list.n);
+    EnableWindow(item(IDC_PICK), idle && card[0] && sel >= 0 && sel < app.list.n);
     SetDlgItemTextW(app.dlg, IDCANCEL, working ? L"Stop" : L"Close");
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
         EnableWindow(item(inputs[i]), !working);
@@ -681,7 +694,7 @@ static void fill_list(const ngt_list_t *old_list, const int *old_state, const in
 
 static void start_scan(void)
 {
-    if (app.job != JOB_NONE)
+    if (app.job != JOB_NONE || app.scanning)
     {
         app.scan_again = 1;
         return;
@@ -701,7 +714,7 @@ static void start_scan(void)
         log_line(L"Looking for games...");
     }
     app.src_changed = 0;
-    app.job = JOB_SCAN;
+    app.scanning = 1;
     if (!app.after_convert)
         SetDlgItemTextW(app.dlg, IDC_STATUS, L"Looking for games...");
     update_buttons();
@@ -711,7 +724,8 @@ static void start_scan(void)
     else
     {
         scan_free(s);
-        app.job = JOB_NONE;
+        app.scanning = 0;
+        update_buttons();
     }
 }
 
@@ -744,7 +758,7 @@ static void scanned(scan_t *s)
     free(old_state);
     free(old_result);
     free(old_tick);
-    if (!after_convert) /* else the conversion's last line stays */
+    if (!after_convert && !busy()) /* else the conversion's last line, or the pictures' line, stays */
         SetDlgItemTextW(app.dlg, IDC_STATUS, s->src && !app.list.n ? L"No games there." : L"");
     scan_free(s);
 }
@@ -1053,8 +1067,11 @@ static void convert(void)
 
 static void job_done(int job)
 {
-    app.job = JOB_NONE;
-    if (app.closing)
+    if (job == JOB_SCAN)
+        app.scanning = 0;
+    else
+        app.job = JOB_NONE;
+    if (app.closing && !busy())
     {
         EndDialog(app.dlg, 0);
         return;
@@ -1125,6 +1142,14 @@ static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     {
         p = (pictures_t *)lp;
         SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)p);
+        if (p->in_folder)
+        {
+            SetDlgItemTextW(dlg, IDC_PIC_INTRO,
+                            L"The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo in the folder for "
+                            L"the copies. Copy its Metadata folder to the root of the SD card. Pictures you picked or "
+                            L"made yourself are kept.");
+            SetDlgItemTextW(dlg, IDC_PIC_WHERE, L"In the folder:");
+        }
         wchar_t *tag = ngt_widen(p->tag);
         wchar_t *text = !p->tag[0]                       ? wformat(L"none")
                         : !strcmp(p->tag, NGT_LOCAL_TAG) ? wformat(L"from a zip file (%d files)", p->files)
@@ -1205,15 +1230,22 @@ static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
-/* the Pictures button: its window, then the worker */
+/* the Pictures button: its window, then the worker. With the copies to a
+ * folder, the pictures go to that folder's \Metadata\neogeo, which the user
+ * copies to the card's root. */
 static void pictures(void)
 {
-    wchar_t card[NGT_PATH];
-    card_path(card, NGT_PATH);
-    pictures_t *p = card[0] ? (pictures_t *)calloc(1, sizeof(pictures_t)) : NULL;
+    char *card, *folder;
+    destination(&card, &folder);
+    pictures_t *p = card || folder ? (pictures_t *)calloc(1, sizeof(pictures_t)) : NULL;
     if (!p)
+    {
+        free(card);
+        free(folder);
         return;
-    p->card = ngt_narrow(card);
+    }
+    p->card = card ? card : folder;
+    p->in_folder = !card;
     p->permille = -1;
     ngt_pictures_card(p->card, p->tag, sizeof(p->tag), &p->files);
     if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_PICTURES), app.dlg, pictures_proc, (LPARAM)p) != 1)
@@ -1221,7 +1253,22 @@ static void pictures(void)
         pictures_free(p);
         return;
     }
-    ask_card_bios(p->card);
+    if (p->in_folder)
+    {
+        ngt_stat_t st;
+        if (ngt_stat(p->card, &st) != 0 && ngt_mkdirs(p->card) != 0)
+        {
+            log_line(L"");
+            char line[NGT_PATH + 64];
+            snprintf(line, sizeof(line), "%s: the folder cannot be made", p->card);
+            post_log(NULL, line);
+            SetDlgItemTextW(app.dlg, IDC_STATUS, L"The pictures are not installed: see the log.");
+            pictures_free(p);
+            return;
+        }
+    }
+    else
+        ask_card_bios(p->card);
     app.cancel = 0;
     app.job = JOB_PICTURES;
     SendMessageW(item(IDC_PROGRESS), PBM_SETPOS, 0, 0);
@@ -1764,8 +1811,13 @@ static void browse(int field, const wchar_t *title)
         wchar_t *path;
         if (SUCCEEDED(IShellItem_GetDisplayName(result, SIGDN_FILESYSPATH, &path)))
         {
-            SetDlgItemTextW(app.dlg, field, path); /* its change notification starts a scan */
+            SetDlgItemTextW(app.dlg, field, path); /* an edit field's change notification starts a scan */
             CoTaskMemFree(path);
+            if (field == IDC_CARD) /* a combo box sends none for text set by the program */
+            {
+                app.card_changed = 1;
+                SetTimer(app.dlg, TIMER_SCAN, 1, NULL);
+            }
         }
         IShellItem_Release(result);
     }
@@ -1845,7 +1897,8 @@ static const wchar_t help_text[] =
     L"     \u2022  Copies to the SD card: the root of the card, such as F:\\. Each copy goes to "
     L"\\roms\\neogeo\\<set>\\<set>.NGO.\r\n"
     L"     \u2022  Copies to a folder: each copy goes to <folder>\\<set>\\<set>.NGO. Copy those folders to "
-    L"\\roms\\neogeo on the card afterwards.\r\n"
+    L"\\roms\\neogeo on the card afterwards, and the Metadata folder, if Standard pictures... made one there, to "
+    L"the root of the card.\r\n"
     L"3.  Tick the games to convert, or Select all, and press Convert. The log shows what was made.\r\n"
     L"\r\n"
     L"The board lists a game from its copy and starts it without converting. The game's own files may stay on the "
@@ -1885,8 +1938,10 @@ static const wchar_t help_text[] =
     L"lacks them, it offers to download them into \\bios, from the sites updateAll uses too.\r\n"
     L"\r\n"
     L"CAROUSEL PICTURES\r\n"
-    L"Standard pictures... installs the carousel pictures released with picoNeoGeo into \\metadata\\neogeo on "
-    L"the card, or updates them. Pictures you picked or made yourself are kept.\r\n"
+    L"Standard pictures... installs the carousel pictures released with picoNeoGeo into \\Metadata\\neogeo on "
+    L"the card, or updates them. It can be used as soon as a card or a folder is chosen, also while ngoTool is "
+    L"still looking for games. With Copies to a folder, the pictures go to <folder>\\Metadata\\neogeo instead: "
+    L"copy that Metadata folder to the root of the card. Pictures you picked or made yourself are kept.\r\n"
     L"\r\n"
     L"Pick picture... chooses a game's picture from its demo. Select a game, with the SD card as the target. "
     L"ngoTool plays the game from power on for two minutes and shows a frame every half second; click one and "
@@ -2122,6 +2177,7 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             if (app.card_changed)
                 source_from_card();
             app.card_changed = 0;
+            update_buttons(); /* the new card or folder, also when the scan has to wait */
             start_scan();
         }
         return TRUE;
