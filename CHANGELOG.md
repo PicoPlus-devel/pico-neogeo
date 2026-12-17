@@ -1,5 +1,7 @@
 # pico-neogeo
 
+**v0.1.2** extends the volume setting to the audio jack of the Olimex RP2040-PICO-PC.
+
 An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with HDMI output, and for LCD screens, starting with the Fruit Jam Touch Deck.
 
 # General Info
