@@ -19,8 +19,11 @@
 #define BIOS_ZIP_MAX (16u << 20)
 #define Z80_HOT 32     /* the Z80's hot pages, as the board (and hosttest/ng_host) */
 #define RATE 44100     /* ng_host's synthesis, started as it does */
-#define X0 8           /* the frame's columns that are shown: 304 of 320 */
-#define SHOWN (NG_W - 16)
+#define X0 NGT_SHOWN_X /* the frame's columns that are shown: 304 of 320 */
+#define SHOWN NGT_SHOWN_W
+#if NG_W != NGT_FB_W || NG_H != NGT_SHOWN_H || SHOWN != NG_W - 16
+#error "the frame's size"
+#endif
 
 /* --- The UniBIOS ---------------------------------------------------------------------- */
 

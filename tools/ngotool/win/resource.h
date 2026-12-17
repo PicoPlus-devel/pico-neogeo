@@ -36,5 +36,7 @@
 #define IDC_PK_NOW          1203
 #define IDC_PK_FRAMES       1204
 #define IDC_PK_STATUS       1205
+#define IDC_PK_SEL_LABEL    1206
+#define IDC_PK_SEL          1207
 
 #define IDC_HELP_TEXT       1301

@@ -41,10 +41,10 @@ BEGIN
     EDITTEXT        IDC_LOG, 7, 241, 426, 61, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
                     WS_VSCROLL | WS_TABSTOP
     LTEXT           "", IDC_STATUS, 7, 307, 426, 8, SS_ENDELLIPSIS | SS_NOPREFIX
-    CONTROL         "", IDC_PROGRESS, PROGRESS_CLASS, PBS_SMOOTH, 7, 321, 110, 12
-    PUSHBUTTON      "&Help", IDC_SHOW_HELP, 121, 319, 44, 14
-    PUSHBUTTON      "Pic&k picture...", IDC_PICK, 169, 319, 64, 14
-    PUSHBUTTON      "Standard &pictures...", IDC_PICTURES, 236, 319, 77, 14
+    CONTROL         "", IDC_PROGRESS, PROGRESS_CLASS, PBS_SMOOTH, 7, 321, 60, 12
+    PUSHBUTTON      "&Help", IDC_SHOW_HELP, 71, 319, 44, 14
+    PUSHBUTTON      "Pic&k carousel picture...", IDC_PICK, 119, 319, 85, 14
+    PUSHBUTTON      "Install carousel &pictures...", IDC_PICTURES, 207, 319, 106, 14
     DEFPUSHBUTTON   "&Convert", IDOK, 316, 319, 57, 14
     PUSHBUTTON      "Close", IDCANCEL, 376, 319, 57, 14
 END
@@ -53,7 +53,7 @@ END
    install them from */
 IDD_PICTURES DIALOGEX 0, 0, 320, 130
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Standard pictures"
+CAPTION "Install carousel pictures"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo on the SD card. "
@@ -73,12 +73,14 @@ END
 IDD_PICK DIALOGEX 0, 0, 470, 300
 STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX |
       WS_CLIPCHILDREN
-CAPTION "Pick a picture"
+CAPTION "Pick a carousel picture"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "", IDC_PK_INFO, 7, 7, 456, 18, SS_NOPREFIX
     LTEXT           "On the card now:", IDC_PK_NOW_LABEL, 7, 30, 80, 8
     CONTROL         "", IDC_PK_NOW, "Static", SS_OWNERDRAW, 7, 40, 80, 60
+    LTEXT           "Selected:", IDC_PK_SEL_LABEL, 7, 106, 80, 8, SS_NOPREFIX
+    CONTROL         "", IDC_PK_SEL, "Static", SS_OWNERDRAW, 7, 116, 80, 60
     CONTROL         "", IDC_PK_FRAMES, WC_LISTVIEW, LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE |
                     WS_BORDER | WS_TABSTOP, 95, 30, 368, 240
     LTEXT           "", IDC_PK_STATUS, 7, 281, 300, 8, SS_ENDELLIPSIS | SS_NOPREFIX

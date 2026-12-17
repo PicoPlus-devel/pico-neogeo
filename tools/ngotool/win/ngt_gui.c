@@ -4,9 +4,10 @@
  *
  * The window lists the games of a folder, with what each one's copy on the
  * SD card (or in a folder) is, and makes the copies of the games ticked; its
- * Standard pictures button installs the standard carousel pictures on the
- * card, its Pick picture button runs the selected game's attract mode and
- * writes the frame the user picks as its picture. A worker thread does the
+ * Install carousel pictures button installs the standard carousel pictures
+ * on the card (or in the folder), its Pick carousel picture button runs the
+ * selected game's attract mode and writes the frame the user picks as its
+ * picture. A worker thread does the
  * scanning, converting, installing and running; it tells the window what it
  * does through posted messages, which carry what they report.
  */
@@ -70,7 +71,7 @@ static const struct
     {IDC_FORMATS, GROW_X},       {IDC_NOTICE, GROW_X},            {IDC_GAMES, GROW_X | GROW_Y},
     {IDC_LOG_LABEL, MOVE_Y},
     {IDC_LOG, MOVE_Y | GROW_X},  {IDC_STATUS, MOVE_Y | GROW_X},   {IDC_PROGRESS, MOVE_Y | GROW_X},
-    {IDC_SHOW_HELP, MOVE_Y},     {IDC_PICK, MOVE_X | MOVE_Y},     {IDC_PICTURES, MOVE_X | MOVE_Y},
+    {IDC_SHOW_HELP, MOVE_X | MOVE_Y}, {IDC_PICK, MOVE_X | MOVE_Y},     {IDC_PICTURES, MOVE_X | MOVE_Y},
     {IDOK, MOVE_X | MOVE_Y},
     {IDCANCEL, MOVE_X | MOVE_Y},
 };
@@ -120,7 +121,8 @@ typedef struct
 typedef struct
 {
     int frame;
-    uint16_t pic[NGT_PIC_W * NGT_PIC_H];
+    uint16_t pic[NGT_PIC_W * NGT_PIC_H];          /* as the carousel shows it */
+    uint16_t shown[NGT_SHOWN_W * NGT_SHOWN_H];    /* as the screen shows it, for the large views */
 } pick_frame_t;
 
 /* The picture picker: the game, its frames shown, the one picked */
@@ -144,6 +146,13 @@ typedef struct
     HIMAGELIST images;
     int picked;                /* the frame picked (index), -1: none */
     POINT min_track;
+    int need_h;                /* the client height the preview needs (pick_layout()) */
+    int sel;                   /* the frame selected (index), shown large beside the grid; -1: none */
+    HBITMAP sel_bmp;           /* it, each pixel scale x scale */
+    HWND pop;                  /* the popup of the frame the mouse rests on */
+    int pop_item;              /* its frame (index), -1: hidden */
+    int pop_scale;
+    HBITMAP pop_bmp;
 } pick_t;
 
 /* The newest release, looked up for the pictures window */
@@ -169,6 +178,7 @@ static struct
     int scan_again;     /* the inputs changed while a worker was busy */
     int src_changed;    /* the source changed since the last scan */
     int card_changed;   /* another card was chosen: its games may be the source */
+    int card_picked;    /* ... picked from the list or with Browse, not typed: its BIOS files are asked for */
     int after_convert;  /* the scan after a conversion: what failed stays shown */
     int closing;        /* close when the worker is done */
     volatile LONG cancel;
@@ -1006,9 +1016,17 @@ static void ask_card_bios(const char *card)
         free(download_bios(card, missing, L"ngoTool", NULL));
 }
 
-/* At the start: the card chosen, when it holds /roms/neogeo (a card for
- * picoNeoGeo, not just the first removable drive) */
-static void check_card_bios(void)
+static int is_dir(const wchar_t *path)
+{
+    const DWORD a = path[0] ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+/* At the start, and when another card is chosen. A card picked from the list
+ * or with Browse... is asked about; one the program chose or the user typed
+ * only when it holds /roms/neogeo (a card for picoNeoGeo, not just the first
+ * removable drive or a path half typed). */
+static void check_card_bios(int picked)
 {
     wchar_t card[NGT_PATH], dir[NGT_PATH + 16];
     if (!to_card())
@@ -1017,8 +1035,7 @@ static void check_card_bios(void)
     _snwprintf(dir, NGT_PATH + 15, L"%ls%lsroms\\neogeo", card,
                card[0] && card[wcslen(card) - 1] == L'\\' ? L"" : L"\\");
     dir[NGT_PATH + 15] = 0;
-    const DWORD a = card[0] ? GetFileAttributesW(dir) : INVALID_FILE_ATTRIBUTES;
-    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
+    if (!is_dir(card) || (!picked && !is_dir(dir)))
         return;
     char *c = ngt_narrow(card);
     if (c)
@@ -1316,6 +1333,8 @@ static int pick_frame(void *ctx, int f, const uint16_t *fb)
     {
         pf->frame = f;
         ngt_shrink(fb, pf->pic);
+        for (int y = 0; y < NGT_SHOWN_H; y++)
+            memcpy(pf->shown + y * NGT_SHOWN_W, fb + y * NGT_FB_W + NGT_SHOWN_X, NGT_SHOWN_W * sizeof(uint16_t));
         if (!PostMessageW(p->dlg, WM_APP_FRAME, 0, (LPARAM)pf))
             free(pf);
     }
@@ -1344,10 +1363,10 @@ static unsigned __stdcall pick_worker(void *arg)
     return 0;
 }
 
-/* a picture as a bitmap, each pixel scale x scale */
-static HBITMAP pic_bitmap(const uint16_t *pic, int scale)
+/* RGB555 pixels (pw x ph) as a bitmap, each pixel scale x scale */
+static HBITMAP rgb_bitmap(const uint16_t *pic, int pw, int ph, int scale)
 {
-    const int w = NGT_PIC_W * scale, h = NGT_PIC_H * scale;
+    const int w = pw * scale, h = ph * scale;
     BITMAPINFO bi;
     memset(&bi, 0, sizeof(bi));
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -1366,11 +1385,17 @@ static HBITMAP pic_bitmap(const uint16_t *pic, int scale)
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
         {
-            const uint16_t c = pic[(y / scale) * NGT_PIC_W + x / scale];
+            const uint16_t c = pic[(y / scale) * pw + x / scale];
             const uint32_t r = ((c >> 10) & 31) * 255 / 31, g = ((c >> 5) & 31) * 255 / 31, bl = (c & 31) * 255 / 31;
             px[y * w + x] = r << 16 | g << 8 | bl;
         }
     return b;
+}
+
+/* a picture (NGT_PIC_W x NGT_PIC_H) as a bitmap, each pixel scale x scale */
+static HBITMAP pic_bitmap(const uint16_t *pic, int scale)
+{
+    return rgb_bitmap(pic, NGT_PIC_W, NGT_PIC_H, scale);
 }
 
 static void pick_free(pick_t *p)
@@ -1380,6 +1405,10 @@ static void pick_free(pick_t *p)
     free(p->frames);
     if (p->now_bmp)
         DeleteObject(p->now_bmp);
+    if (p->sel_bmp)
+        DeleteObject(p->sel_bmp);
+    if (p->pop_bmp)
+        DeleteObject(p->pop_bmp);
     free(p->card);
     free(p->bios);
     free(p->bios_from);
@@ -1408,8 +1437,234 @@ static int pick_dpi(void)
     return dpi;
 }
 
-/* the controls placed for the window's size: the picture on the card on the
- * left, the frames' grid filling the rest */
+/* --- The frames large: the one selected beside the grid, the one the mouse rests on in a popup --- */
+
+#define POP_WAIT 500 /* ms the mouse rests on a frame before its popup shows */
+static const wchar_t pop_class[] = L"ngoToolFramePopup";
+
+static void frame_label(const pick_t *p, int i, wchar_t *out, size_t n)
+{
+    const int on_card = p->has_now && !memcmp(p->frames[i]->pic, p->now, sizeof(p->now));
+    swprintf(out, n, L"%.1f s%ls", p->frames[i]->frame / NGT_FRAME_RATE, on_card ? L", on the card" : L"");
+}
+
+/* the frame selected in the grid shown large (sel -1: none) */
+static void pick_select(pick_t *p, int sel)
+{
+    if (!p || sel == p->sel || sel >= p->n)
+        return;
+    p->sel = sel;
+    if (p->sel_bmp)
+        DeleteObject(p->sel_bmp);
+    p->sel_bmp = sel >= 0 ? rgb_bitmap(p->frames[sel]->shown, NGT_SHOWN_W, NGT_SHOWN_H, p->scale) : NULL;
+    wchar_t text[96] = L"Selected:";
+    if (sel >= 0)
+    {
+        wchar_t label[64];
+        frame_label(p, sel, label, 64);
+        swprintf(text, 96, L"Selected: %ls", label);
+    }
+    SetDlgItemTextW(p->dlg, IDC_PK_SEL_LABEL, text);
+    InvalidateRect(GetDlgItem(p->dlg, IDC_PK_SEL), NULL, FALSE);
+}
+
+static void sel_draw(const pick_t *p, const DRAWITEMSTRUCT *di)
+{
+    FillRect(di->hDC, &di->rcItem, GetSysColorBrush(COLOR_3DSHADOW));
+    RECT r = di->rcItem;
+    InflateRect(&r, -1, -1);
+    if (p->sel_bmp)
+    {
+        HDC mem = CreateCompatibleDC(di->hDC);
+        HGDIOBJ old = SelectObject(mem, p->sel_bmp);
+        BitBlt(di->hDC, r.left, r.top, NGT_SHOWN_W * p->scale, NGT_SHOWN_H * p->scale, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+        return;
+    }
+    FillRect(di->hDC, &r, GetSysColorBrush(COLOR_BTNFACE));
+    static const wchar_t hint[] = L"Click a frame to see it here, or rest the mouse pointer on one.";
+    HGDIOBJ font = SelectObject(di->hDC, (HFONT)SendMessageW(p->dlg, WM_GETFONT, 0, 0));
+    SetBkMode(di->hDC, TRANSPARENT);
+    SetTextColor(di->hDC, GetSysColor(COLOR_GRAYTEXT));
+    InflateRect(&r, -8, -8);
+    RECT t = r; /* its height for the width, then centred */
+    DrawTextW(di->hDC, hint, -1, &t, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
+    const int th = t.bottom - t.top;
+    t = r;
+    t.top += (r.bottom - r.top - th) / 2;
+    DrawTextW(di->hDC, hint, -1, &t, DT_CENTER | DT_WORDBREAK);
+    SelectObject(di->hDC, font);
+}
+
+static LRESULT CALLBACK pop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+    pick_t *p = (pick_t *)GetWindowLongPtrW(w, GWLP_USERDATA);
+    switch (msg)
+    {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT; /* the mouse goes on to the grid below */
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(w, &ps);
+        RECT c;
+        GetClientRect(w, &c);
+        if (p && p->pop_bmp && p->pop_item >= 0 && p->pop_item < p->n)
+        {
+            const int iw = NGT_SHOWN_W * p->pop_scale, ih = NGT_SHOWN_H * p->pop_scale;
+            HDC mem = CreateCompatibleDC(dc);
+            HGDIOBJ old = SelectObject(mem, p->pop_bmp);
+            BitBlt(dc, 0, 0, iw, ih, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteDC(mem);
+            RECT strip = {0, ih, c.right, c.bottom};
+            FillRect(dc, &strip, GetSysColorBrush(COLOR_INFOBK));
+            wchar_t label[64];
+            frame_label(p, p->pop_item, label, 64);
+            HGDIOBJ font = SelectObject(dc, (HFONT)SendMessageW(p->dlg, WM_GETFONT, 0, 0));
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, GetSysColor(COLOR_INFOTEXT));
+            DrawTextW(dc, label, -1, &strip, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, font);
+        }
+        EndPaint(w, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+static void pop_create(pick_t *p)
+{
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = pop_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = pop_class;
+    RegisterClassExW(&wc); /* the second time: already there */
+    /* owned by the picker: goes with it */
+    p->pop = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, pop_class, L"", WS_POPUP | WS_BORDER,
+                             0, 0, 0, 0, p->dlg, NULL, GetModuleHandleW(NULL), NULL);
+    if (p->pop)
+        SetWindowLongPtrW(p->pop, GWLP_USERDATA, (LONG_PTR)p);
+}
+
+static void pop_hide(pick_t *p)
+{
+    if (p->pop && p->pop_item >= 0)
+        ShowWindow(p->pop, SW_HIDE);
+    p->pop_item = -1;
+}
+
+/* frame i, the mouse resting on it in the grid, shown twice as large as the
+ * one selected (smaller when the screen is too small): beside it, else
+ * below or above it, within the screen */
+static void pop_show(pick_t *p, int i)
+{
+    if (!p->pop || i < 0 || i >= p->n || i == p->pop_item)
+        return;
+    HWND lv = GetDlgItem(p->dlg, IDC_PK_FRAMES);
+    RECT it;
+    if (!ListView_GetItemRect(lv, i, &it, LVIR_BOUNDS))
+        return;
+    MapWindowPoints(lv, NULL, (POINT *)&it, 2);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromRect(&it, MONITOR_DEFAULTTONEAREST), &mi))
+        return;
+    const RECT wa = mi.rcWork;
+    HDC dc = GetDC(p->pop);
+    HGDIOBJ font = SelectObject(dc, (HFONT)SendMessageW(p->dlg, WM_GETFONT, 0, 0));
+    TEXTMETRICW tm;
+    GetTextMetricsW(dc, &tm);
+    SelectObject(dc, font);
+    ReleaseDC(p->pop, dc);
+    const int strip = tm.tmHeight + tm.tmHeight / 2, bx = 2 * GetSystemMetrics(SM_CXBORDER),
+              by = 2 * GetSystemMetrics(SM_CYBORDER), gap = tm.tmAveCharWidth;
+    int k = 2 * p->scale;
+    while (k > 1 && (NGT_SHOWN_W * k + bx > wa.right - wa.left || NGT_SHOWN_H * k + strip + by > wa.bottom - wa.top))
+        k--;
+    const int w = NGT_SHOWN_W * k + bx, h = NGT_SHOWN_H * k + strip + by;
+    int x, y;
+    if (it.right + gap + w <= wa.right || it.left - gap - w >= wa.left)
+    {
+        x = it.right + gap + w <= wa.right ? it.right + gap : it.left - gap - w;
+        y = (it.top + it.bottom - h) / 2;
+    }
+    else
+    {
+        x = (it.left + it.right - w) / 2;
+        y = it.bottom + gap + h <= wa.bottom ? it.bottom + gap : it.top - gap - h;
+    }
+    x = x + w > wa.right ? wa.right - w : x;
+    x = x < wa.left ? wa.left : x;
+    y = y + h > wa.bottom ? wa.bottom - h : y;
+    y = y < wa.top ? wa.top : y;
+    if (p->pop_bmp)
+        DeleteObject(p->pop_bmp);
+    p->pop_bmp = rgb_bitmap(p->frames[i]->shown, NGT_SHOWN_W, NGT_SHOWN_H, k);
+    p->pop_scale = k;
+    p->pop_item = i;
+    SetWindowPos(p->pop, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(p->pop, NULL, FALSE);
+}
+
+/* the frame under the point (the grid's client coordinates), -1: none */
+static int frame_at(HWND lv, LPARAM lp)
+{
+    LVHITTESTINFO h;
+    memset(&h, 0, sizeof(h));
+    h.pt.x = (short)LOWORD(lp);
+    h.pt.y = (short)HIWORD(lp);
+    const int i = ListView_HitTest(lv, &h);
+    return i >= 0 && (h.flags & LVHT_ONITEM) ? i : -1;
+}
+
+/* The grid: the mouse resting on a frame shows its popup; moving off it, a
+ * click, a key, the wheel or scrolling hides it */
+static LRESULT CALLBACK frames_proc(HWND lv, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
+{
+    pick_t *p = (pick_t *)ref;
+    switch (msg)
+    {
+    case WM_MOUSEMOVE:
+    {
+        TRACKMOUSEEVENT t;
+        t.cbSize = sizeof(t);
+        t.dwFlags = TME_HOVER | TME_LEAVE;
+        t.hwndTrack = lv;
+        t.dwHoverTime = POP_WAIT;
+        TrackMouseEvent(&t);
+        if (p->pop_item >= 0 && frame_at(lv, lp) != p->pop_item)
+            pop_hide(p);
+        break;
+    }
+    case WM_MOUSEHOVER:
+        pop_show(p, frame_at(lv, lp));
+        break;
+    case WM_MOUSELEAVE:
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MOUSEWHEEL:
+    case WM_KEYDOWN:
+    case WM_VSCROLL:
+        pop_hide(p);
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(lv, frames_proc, id);
+        break;
+    }
+    return DefSubclassProc(lv, msg, wp, lp);
+}
+
+/* the controls placed for the window's size: on the left the picture on the
+ * card and below it the frame selected, large; the frames' grid filling the
+ * rest */
 static void pick_layout(pick_t *p)
 {
     HWND dlg = p->dlg;
@@ -1419,15 +1674,19 @@ static void pick_layout(pick_t *p)
     MapDialogRect(dlg, &v); /* the gap, Cancel's width */
     const int m = u.left, line = u.top, bw = u.right, bh = u.bottom, gap = v.left, cw = v.right;
     const int pw = NGT_PIC_W * p->scale + 2, ph = NGT_PIC_H * p->scale + 2;
+    const int lw = NGT_SHOWN_W * p->scale + 2, lh = NGT_SHOWN_H * p->scale + 2;
     const int W = c.right, H = c.bottom, top = m + 2 * line + gap * 2;
-    const int gx = m + pw + 2 * m, by = H - m - bh;
-    HDWP d = BeginDeferWindowPos(7);
+    const int gx = m + lw + 2 * m, by = H - m - bh, sy = top + line + gap + ph + 3 * gap;
+    p->need_h = sy + line + gap + lh + 2 * gap + bh + m;
+    HDWP d = BeginDeferWindowPos(9);
 #define PLACE(id, x, y, w, h)                                                                                         \
     if (d)                                                                                                             \
     d = DeferWindowPos(d, GetDlgItem(dlg, id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
     PLACE(IDC_PK_INFO, m, m, W - 2 * m, 2 * line + gap);
-    PLACE(IDC_PK_NOW_LABEL, m, top, pw + m, line);
+    PLACE(IDC_PK_NOW_LABEL, m, top, lw, line);
     PLACE(IDC_PK_NOW, m, top + line + gap, pw, ph);
+    PLACE(IDC_PK_SEL_LABEL, m, sy, lw, line);
+    PLACE(IDC_PK_SEL, m, sy + line + gap, lw, lh);
     PLACE(IDC_PK_FRAMES, gx, top, W - gx - m, by - gap * 2 - top);
     PLACE(IDC_PK_STATUS, m, by + (bh - line) / 2, W - 2 * m - bw - cw - 3 * gap, line);
     PLACE(IDOK, W - m - cw - gap - bw, by, bw, bh);
@@ -1442,15 +1701,18 @@ static void pick_init(pick_t *p, HWND dlg)
     p->dlg = dlg;
     p->picked = -1;
     p->percent = -1;
+    p->sel = -1;
+    p->pop_item = -1;
     const int dpi = pick_dpi();
     p->scale = (dpi + 48) / 96 < 1 ? 1 : (dpi + 48) / 96;
     wchar_t *title = ngt_widen(p->g.title[0] ? p->g.title : p->g.set), *set = ngt_widen(p->g.set);
     wchar_t *text = wformat(L"%ls (%ls): its attract mode from power on, a frame every half second for two minutes, "
-                            L"each as the carousel shows it. Pick the one for its picture. UniBIOS: %ls",
+                            L"each as the carousel shows it. Click a frame to see it larger on the left, or rest "
+                            L"the mouse pointer on it. Pick the one for its picture. UniBIOS: %ls",
                             title, set, p->bios_from);
     SetDlgItemTextW(dlg, IDC_PK_INFO, text);
     free(text);
-    text = wformat(L"Pick a picture: %ls", title);
+    text = wformat(L"Pick a carousel picture: %ls", title);
     SetWindowTextW(dlg, text);
     free(text);
     free(title);
@@ -1473,19 +1735,25 @@ static void pick_init(pick_t *p, HWND dlg)
     ListView_SetImageList(lv, p->images, LVSIL_NORMAL); /* the list view destroys it */
     const int sx = MulDiv(16, dpi, 96), sy = MulDiv(34, dpi, 96);
     ListView_SetIconSpacing(lv, NGT_PIC_W * p->scale + sx, NGT_PIC_H * p->scale + sy);
+    SetWindowSubclass(lv, frames_proc, 1, (DWORD_PTR)p);
+    pop_create(p);
     EnableWindow(GetDlgItem(dlg, IDOK), FALSE);
     /* room for five columns of frames, within the screen */
     RECT wr, cr, work;
     GetWindowRect(dlg, &wr);
     GetClientRect(dlg, &cr);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    pick_layout(p); /* need_h */
+    const int frame_h = wr.bottom - wr.top - cr.bottom;
     p->min_track.x = wr.right - wr.left;
     p->min_track.y = wr.bottom - wr.top;
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    if (p->min_track.y < frame_h + p->need_h) /* the preview whole, within the screen */
+        p->min_track.y = frame_h + p->need_h < work.bottom - work.top ? frame_h + p->need_h : work.bottom - work.top;
     RECT u = {7, 0, 0, 0};
     MapDialogRect(dlg, &u);
-    const int want_w = (wr.right - wr.left - cr.right) + 4 * u.left + NGT_PIC_W * p->scale + 2 +
+    const int want_w = (wr.right - wr.left - cr.right) + 4 * u.left + NGT_SHOWN_W * p->scale + 2 +
                        5 * (NGT_PIC_W * p->scale + sx) + GetSystemMetrics(SM_CXVSCROLL) + 8;
-    const int want_h = wr.bottom - wr.top;
+    const int want_h = p->min_track.y;
     int w = want_w < work.right - work.left ? want_w : work.right - work.left;
     int h = want_h < work.bottom - work.top ? want_h : work.bottom - work.top;
     if (w < p->min_track.x)
@@ -1519,9 +1787,9 @@ static void pick_add(pick_t *p, pick_frame_t *pf)
     const int image = b ? ImageList_Add(p->images, b, NULL) : -1;
     if (b)
         DeleteObject(b);
-    const int on_card = p->has_now && !memcmp(pf->pic, p->now, sizeof(p->now));
+    p->frames[p->n] = pf;
     wchar_t label[64];
-    swprintf(label, 64, L"%.1f s%ls", pf->frame / NGT_FRAME_RATE, on_card ? L", on the card" : L"");
+    frame_label(p, p->n, label, 64);
     LVITEMW it;
     memset(&it, 0, sizeof(it));
     it.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
@@ -1529,7 +1797,7 @@ static void pick_add(pick_t *p, pick_frame_t *pf)
     it.pszText = label;
     it.iImage = image;
     it.lParam = p->n;
-    p->frames[p->n++] = pf;
+    p->n++;
     SendMessageW(GetDlgItem(p->dlg, IDC_PK_FRAMES), LVM_INSERTITEMW, 0, (LPARAM)&it);
     wchar_t status[96];
     swprintf(status, 96, L"Running its attract mode: %d s of %d s", (int)(pf->frame / NGT_FRAME_RATE),
@@ -1543,6 +1811,7 @@ static void pick_close(pick_t *p, int use)
     if (use && (sel < 0 || sel >= p->n))
         return;
     pick_stop(p);
+    pop_hide(p);
     p->picked = use ? sel : -1;
     EndDialog(p->dlg, use);
 }
@@ -1580,6 +1849,11 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DRAWITEM:
     {
         const DRAWITEMSTRUCT *di = (const DRAWITEMSTRUCT *)lp;
+        if (p && di->CtlID == IDC_PK_SEL)
+        {
+            sel_draw(p, di);
+            return TRUE;
+        }
         if (!p || di->CtlID != IDC_PK_NOW)
             break;
         FillRect(di->hDC, &di->rcItem, GetSysColorBrush(COLOR_3DSHADOW));
@@ -1610,7 +1884,11 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (nh->idFrom != IDC_PK_FRAMES)
             break;
         if (nh->code == LVN_ITEMCHANGED)
-            EnableWindow(GetDlgItem(dlg, IDOK), ListView_GetNextItem(nh->hwndFrom, -1, LVNI_SELECTED) >= 0);
+        {
+            const int sel = ListView_GetNextItem(nh->hwndFrom, -1, LVNI_SELECTED);
+            EnableWindow(GetDlgItem(dlg, IDOK), sel >= 0);
+            pick_select(p, sel);
+        }
         else if (nh->code == NM_DBLCLK && ((const NMITEMACTIVATE *)lp)->iItem >= 0)
             pick_close(p, 1);
         break;
@@ -1630,7 +1908,10 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_SIZE:
         if (p)
+        {
+            pop_hide(p);
             pick_layout(p);
+        }
         return TRUE;
 
     case WM_GETMINMAXINFO:
@@ -1657,7 +1938,7 @@ static int ask_bios(void)
     c.cbSize = sizeof(c);
     c.hwndParent = app.dlg;
     c.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-    c.pszWindowTitle = L"Pick a picture";
+    c.pszWindowTitle = L"Pick a carousel picture";
     c.pszMainIcon = TD_INFORMATION_ICON;
     c.pszMainInstruction = L"The Neo Geo UniBIOS is needed";
     c.pszContent = L"To pick a picture, ngoTool plays the game's demo as picoNeoGeo does, with the Universe BIOS "
@@ -1713,7 +1994,7 @@ static uint8_t *pick_bios(pick_t *p)
         if (choice == BIOS_DOWNLOAD)
         {
             const int missing = ngt_bios_missing(p->card) | 1 << NGT_BIOS_UNI;
-            if ((b = download_bios(p->card, missing, L"Pick a picture", &p->bios_from)) != NULL)
+            if ((b = download_bios(p->card, missing, L"Pick a carousel picture", &p->bios_from)) != NULL)
                 return b;
             continue;
         }
@@ -1731,7 +2012,7 @@ static uint8_t *pick_bios(pick_t *p)
                 MessageBoxW(app.dlg,
                             L"That is not the UniBIOS: uni-bios.rom (128 KB), or a zip holding it, such as "
                             L"uni-bios-40.zip.",
-                            L"Pick a picture", MB_OK | MB_ICONWARNING);
+                            L"Pick a carousel picture", MB_OK | MB_ICONWARNING);
                 app.bios[0] = 0;
             }
         }
@@ -1743,7 +2024,7 @@ static uint8_t *pick_bios(pick_t *p)
     }
 }
 
-/* the Pick picture button: the selected game's picker, then its picture
+/* the Pick carousel picture button: the selected game's picker, then its picture
  * onto the card */
 static void pick_picture(void)
 {
@@ -1816,12 +2097,85 @@ static void browse(int field, const wchar_t *title)
             if (field == IDC_CARD) /* a combo box sends none for text set by the program */
             {
                 app.card_changed = 1;
+                app.card_picked = 1;
                 SetTimer(app.dlg, TIMER_SCAN, 1, NULL);
             }
         }
         IShellItem_Release(result);
     }
     IFileOpenDialog_Release(d);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Tooltips of the buttons                                                   */
+/* ------------------------------------------------------------------------- */
+
+static const struct
+{
+    int id;
+    const wchar_t *text;
+} tip_text[] = {
+    {IDC_SRC_BROWSE, L"Choose the folder that holds your Neo Geo games."},
+    {IDC_CARD_BROWSE, L"Choose the root of the SD card, such as F:\\."},
+    {IDC_FOLDER_BROWSE,
+     L"Choose a folder for the copies. Copy its folders to \\roms\\neogeo on the card afterwards."},
+    {IDC_SHOW_HELP, L"How ngoTool works (F1)."},
+    {IDC_PICK, L"Play the selected game's demo and choose a frame as its picture in the carousel. Select a game, "
+               L"with Copies to the SD card chosen."},
+    {IDC_PICTURES, L"Download the carousel pictures released with picoNeoGeo and install them on the SD card, or in "
+                   L"the folder for the copies. Pictures you picked or made yourself are kept."},
+    {IDOK, L"Make the copies (.NGO) of the ticked games."},
+    {IDCANCEL, L"Close ngoTool. While a conversion or a download runs, stop it."},
+};
+#define NTIPS ((int)(sizeof(tip_text) / sizeof(tip_text[0])))
+#define TIP_RECT 0x10000 /* + the button's id: the tool for its rectangle in the window */
+
+static HWND tips;
+
+/* Each button has two tools: the button itself, which gets the mouse while
+ * it is enabled, and its rectangle in the window, which gets it while the
+ * button is disabled (a disabled window passes the mouse to its parent). */
+static void tip_rects(void)
+{
+    for (int i = 0; tips && i < NTIPS; i++)
+    {
+        TTTOOLINFOW ti;
+        memset(&ti, 0, sizeof(ti));
+        ti.cbSize = sizeof(ti);
+        ti.hwnd = app.dlg;
+        ti.uId = TIP_RECT + tip_text[i].id;
+        GetWindowRect(item(tip_text[i].id), &ti.rect);
+        MapWindowPoints(NULL, app.dlg, (POINT *)&ti.rect, 2);
+        SendMessageW(tips, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+    }
+}
+
+static void add_tips(void)
+{
+    tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                           CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, app.dlg, NULL,
+                           GetModuleHandleW(NULL), NULL);
+    if (!tips)
+        return;
+    RECT w = {0, 0, 200, 0}; /* the width of a tip, in dialog units */
+    MapDialogRect(app.dlg, &w);
+    SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, w.right);
+    SendMessageW(tips, TTM_SETDELAYTIME, TTDT_AUTOPOP, 20000);
+    for (int i = 0; i < NTIPS; i++)
+    {
+        TTTOOLINFOW ti;
+        memset(&ti, 0, sizeof(ti));
+        ti.cbSize = sizeof(ti);
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = app.dlg;
+        ti.uId = (UINT_PTR)item(tip_text[i].id);
+        ti.lpszText = (LPWSTR)tip_text[i].text;
+        SendMessageW(tips, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        ti.uFlags = TTF_SUBCLASS;
+        ti.uId = TIP_RECT + tip_text[i].id;
+        SendMessageW(tips, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    }
+    tip_rects();
 }
 
 static void layout(void)
@@ -1857,6 +2211,7 @@ static void layout(void)
         if (c != 1)
             rest -= ListView_GetColumnWidth(lv, c);
     ListView_SetColumnWidth(lv, 1, rest > 80 ? rest : 80);
+    tip_rects();
 }
 
 static void init_list(void)
@@ -1897,8 +2252,8 @@ static const wchar_t help_text[] =
     L"     \u2022  Copies to the SD card: the root of the card, such as F:\\. Each copy goes to "
     L"\\roms\\neogeo\\<set>\\<set>.NGO.\r\n"
     L"     \u2022  Copies to a folder: each copy goes to <folder>\\<set>\\<set>.NGO. Copy those folders to "
-    L"\\roms\\neogeo on the card afterwards, and the Metadata folder, if Standard pictures... made one there, to "
-    L"the root of the card.\r\n"
+    L"\\roms\\neogeo on the card afterwards, and the Metadata folder, if Install carousel pictures... made one "
+    L"there, to the root of the card.\r\n"
     L"3.  Tick the games to convert, or Select all, and press Convert. The log shows what was made.\r\n"
     L"\r\n"
     L"The board lists a game from its copy and starts it without converting. The game's own files may stay on the "
@@ -1934,18 +2289,22 @@ static const wchar_t help_text[] =
     L"\r\n"
     L"The board needs the Neo Geo BIOS on the card: the UniBIOS (uni-bios.rom) to start a game, and sfix.sfix "
     L"and sm1.sm1 for the arcade mode (MVS). ngoTool checks for them when it starts, if the card chosen holds "
-    L"\\roms\\neogeo, and otherwise before it first converts to a card or installs pictures on it. When the card "
-    L"lacks them, it offers to download them into \\bios, from the sites updateAll uses too.\r\n"
+    L"\\roms\\neogeo, and as soon as you choose a card from the list or with Browse...; otherwise before it first "
+    L"converts to a card or installs pictures on it. When the card lacks them, it offers to download them into "
+    L"\\bios, from the sites updateAll uses too.\r\n"
     L"\r\n"
     L"CAROUSEL PICTURES\r\n"
-    L"Standard pictures... installs the carousel pictures released with picoNeoGeo into \\Metadata\\neogeo on "
-    L"the card, or updates them. It can be used as soon as a card or a folder is chosen, also while ngoTool is "
-    L"still looking for games. With Copies to a folder, the pictures go to <folder>\\Metadata\\neogeo instead: "
-    L"copy that Metadata folder to the root of the card. Pictures you picked or made yourself are kept.\r\n"
+    L"Install carousel pictures... downloads the pictures released with picoNeoGeo and installs them into "
+    L"\\Metadata\\neogeo on the card, or updates them. It can be used as soon as a card or a folder is chosen, "
+    L"also while ngoTool is still looking for games. With Copies to a folder, the pictures go to "
+    L"<folder>\\Metadata\\neogeo instead: copy that Metadata folder to the root of the card. Pictures you picked "
+    L"or made yourself are kept.\r\n"
     L"\r\n"
-    L"Pick picture... chooses a game's picture from its demo. Select a game, with the SD card as the target. "
-    L"ngoTool plays the game from power on for two minutes and shows a frame every half second; click one and "
-    L"press Use this picture. The game's other versions get it too, unless they have a picture of their own.\r\n"
+    L"Pick carousel picture... chooses a game's picture from its demo. Select a game, with the SD card as the "
+    L"target. ngoTool plays the game from power on for two minutes and shows a frame every half second; click one "
+    L"and press Use this picture. The frame clicked is shown larger on the left, and resting the mouse pointer on a "
+    L"frame shows it larger still. The game's other versions get the picture too, unless they have one of their "
+    L"own.\r\n"
     L"\r\n"
     L"This needs the Neo Geo UniBIOS (uni-bios.rom), as the board does. ngoTool takes it from the card's \\bios or "
     L"\\roms\\neogeo folder, or from beside your games. When there is none, it offers to download it onto the card "
@@ -2062,6 +2421,7 @@ static void init_dialog(HWND dlg)
     source_from_card();
     app.src_changed = 1;
     app.ready = 1;
+    add_tips();
     layout();
     update_buttons();
     start_scan();
@@ -2121,6 +2481,7 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             if (HIWORD(wp) == CBN_EDITCHANGE || HIWORD(wp) == CBN_SELCHANGE)
             {
                 app.card_changed = 1;
+                app.card_picked = HIWORD(wp) == CBN_SELCHANGE;
                 SetTimer(dlg, TIMER_SCAN, 500, NULL); /* after the edit field has the choice */
             }
             return TRUE;
@@ -2174,18 +2535,27 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == TIMER_SCAN)
         {
             KillTimer(dlg, TIMER_SCAN);
-            if (app.card_changed)
+            const int card_changed = app.card_changed;
+            if (card_changed)
                 source_from_card();
             app.card_changed = 0;
             update_buttons(); /* the new card or folder, also when the scan has to wait */
             start_scan();
+            if (card_changed) /* after the window shows the new card */
+                PostMessageW(dlg, WM_APP_CHECK_BIOS, (WPARAM)app.card_picked, 0);
+            app.card_picked = 0;
         }
         return TRUE;
 
     case WM_DEVICECHANGE:
         if ((wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) && !busy())
         {
+            wchar_t was[NGT_PATH], now[NGT_PATH];
+            card_path(was, NGT_PATH);
             fill_drives(0);
+            card_path(now, NGT_PATH);
+            if (_wcsicmp(was, now)) /* a card put in while the field was empty: chosen by the program */
+                app.card_changed = 1;
             SetTimer(dlg, TIMER_SCAN, 400, NULL);
         }
         return TRUE;
@@ -2196,7 +2566,7 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
 
     case WM_APP_CHECK_BIOS:
-        check_card_bios();
+        check_card_bios((int)wp);
         return TRUE;
 
     case WM_APP_SCANNED:
@@ -2328,7 +2698,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv && argc > 1)
         return run_cli(argc, argv);
-    INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX icc = {sizeof(icc),
+                                ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&icc);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     DialogBoxParamW(inst, MAKEINTRESOURCEW(IDD_MAIN), NULL, dlg_proc, 0);
