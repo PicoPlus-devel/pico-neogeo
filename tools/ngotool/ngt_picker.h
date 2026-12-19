@@ -23,6 +23,14 @@ extern "C" {
 
 #define NGT_PIC_W 128
 #define NGT_PIC_H 96
+
+/* A frame (ngt_run_attract()'s fb) is NGT_FB_W x NGT_SHOWN_H; the screen
+ * shows NGT_SHOWN_W of its columns from NGT_SHOWN_X on, which the picture is
+ * made of */
+#define NGT_FB_W 320
+#define NGT_SHOWN_X 8
+#define NGT_SHOWN_W 304
+#define NGT_SHOWN_H 224
 #define NGT_BIOS_SIZE 0x20000u
 
 /* The frames tools/pictures.txt's pictures were chosen from: from 540 (after

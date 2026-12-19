@@ -362,7 +362,7 @@ def install(card, data, tag, replace_mine, log):
             need += e['size']
     room = plat.free_space(card)
     if room is not None and room < need:
-        return 'no room on the card (%u KB needed, %u KB free)' % (need >> 10, room >> 10), rep
+        return 'not enough free space (%u KB needed, %u KB free)' % (need >> 10, room >> 10), rep
     # the files
     for e in entries:
         if e['action'] in (KEEP_PICKED, KEEP_MINE):
@@ -410,11 +410,11 @@ def update(card, zip_path, force, replace_mine, log, progress=None):
     logged)."""
     tag, files = card_state(card)
     if not tag:
-        log('Standard pictures on the card: none')
+        log('Standard pictures installed: none')
     elif tag == LOCAL_TAG:
-        log('Standard pictures on the card: from a zip file (%d files)' % files)
+        log('Standard pictures installed: from a zip file (%d files)' % files)
     else:
-        log('Standard pictures on the card: %s (%d files)' % (tag, files))
+        log('Standard pictures installed: %s (%d files)' % (tag, files))
     source = LOCAL_TAG
     if zip_path:
         log('From %s' % zip_path)
@@ -430,7 +430,7 @@ def update(card, zip_path, force, replace_mine, log, progress=None):
             return -1
         log('Newest release: %s (%s, %.1f MB)' % (rel.tag, rel.asset, rel.size / 1048576.0))
         if not force and tag == rel.tag:
-            log('The card has the pictures of %s.' % rel.tag)
+            log('The pictures of %s are already installed.' % rel.tag)
             return 0
         log('Downloading %s of %s' % (rel.asset, rel.tag))
         try:

@@ -642,7 +642,7 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
     const uint64_t room = ngt_free_space(card);
     if (room != UINT64_MAX && room < need)
     {
-        fail(err, errlen, "no room on the card (%u KB needed, %u KB free)", (unsigned)(need >> 10),
+        fail(err, errlen, "not enough free space (%u KB needed, %u KB free)", (unsigned)(need >> 10),
              (unsigned)(room >> 10));
         goto done;
     }
@@ -722,11 +722,11 @@ int ngt_pictures_update(const char *card, const char *zip_path, const ngt_releas
     int files;
     ngt_pictures_card(card, tag, sizeof(tag), &files);
     if (!tag[0])
-        say(log, ctx, "%s", "Standard pictures on the card: none");
+        say(log, ctx, "%s", "Standard pictures installed: none");
     else if (!strcmp(tag, NGT_LOCAL_TAG))
-        say(log, ctx, "Standard pictures on the card: from a zip file (%d files)", files);
+        say(log, ctx, "Standard pictures installed: from a zip file (%d files)", files);
     else
-        say(log, ctx, "Standard pictures on the card: %s (%d files)", tag, files);
+        say(log, ctx, "Standard pictures installed: %s (%d files)", tag, files);
     ngt_release_t latest;
     uint8_t *zip = NULL;
     size_t len = 0;
@@ -754,7 +754,7 @@ int ngt_pictures_update(const char *card, const char *zip_path, const ngt_releas
         say(log, ctx, "Newest release: %s (%s, %.1f MB)", rel->tag, rel->asset, rel->size / 1048576.0);
         if (!force && !strcmp(tag, rel->tag))
         {
-            say(log, ctx, "The card has the pictures of %s.", rel->tag);
+            say(log, ctx, "The pictures of %s are already installed.", rel->tag);
             return 0;
         }
         say(log, ctx, "Downloading %s of %s", rel->asset, rel->tag);

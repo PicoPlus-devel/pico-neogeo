@@ -28,11 +28,15 @@
 #define IDC_PIC_LATEST      1102
 #define IDC_PIC_REPLACE     1103
 #define IDC_PIC_ZIP         1104
+#define IDC_PIC_INTRO       1105
+#define IDC_PIC_WHERE       1106
 
 #define IDC_PK_INFO         1201
 #define IDC_PK_NOW_LABEL    1202
 #define IDC_PK_NOW          1203
 #define IDC_PK_FRAMES       1204
 #define IDC_PK_STATUS       1205
+#define IDC_PK_SEL_LABEL    1206
+#define IDC_PK_SEL          1207
 
 #define IDC_HELP_TEXT       1301
