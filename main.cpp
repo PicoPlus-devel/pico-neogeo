@@ -73,6 +73,12 @@
 #include "carousel.h"
 #include "ng.h"
 #include "ng_cpager.h"
+
+#if BOOTLOADER_BUILD
+// pico-bootLoader leaves the emulator out of its menu on a board without PSRAM.
+#include "pico/binary_info.h"
+bi_decl(bi_program_feature("requires:psram"));
+#endif
 #include "ng_games.h"
 #include "ng_synth.h"
 #include "ng_vcache.h"
