@@ -2326,6 +2326,18 @@ enum
 static const char *const cdBiosChoiceNames[] = {"Auto", "UniBIOS", "CDZ", "Top loader", "Front loader"};
 static const char *const cdBiosWords[] = {"auto", "unibios", "cdz", "top", "front"};
 static int cdBiosChoice = CD_BIOS_AUTO;
+// The list's view (SELECT in the carousel, "view=" in NEOGEO.CFG): all the
+// games, the cartridges or the Neo Geo CD's discs; with only one kind on the
+// card always all
+enum
+{
+    VIEW_ALL,
+    VIEW_CARTRIDGES,
+    VIEW_DISCS,
+    VIEWS
+};
+static const char *const viewWords[] = {"all", "cartridges", "discs"};
+static int listView = VIEW_ALL;
 #define MVS_SFIX_SIZE 0x20000u
 #define MVS_SM1_SIZE 0x20000u // of which the Z80 sees the first 32 KB
 #define MVS_SM1_KEEP 0x8000u
@@ -2362,7 +2374,8 @@ static void buildClock()
 }
 
 // NEOGEO.CFG: "region=europe|usa|japan", "mode=console|arcade",
-// "clock=YYYYMMDDhhmmss"
+// "clock=YYYYMMDDhhmmss", "cdbios=auto|unibios|cdz|top|front",
+// "view=all|cartridges|discs"
 static void readConfig()
 {
     buildClock();
@@ -2392,6 +2405,12 @@ static void readConfig()
                 if (strcasecmp(line + 7, cdBiosWords[c]) == 0)
                     cdBiosChoice = c;
         }
+        else if (!strncmp(line, "view=", 5))
+        {
+            for (int v = 0; v < VIEWS; v++)
+                if (strcasecmp(line + 5, viewWords[v]) == 0)
+                    listView = v;
+        }
         else if (!strncmp(line, "clock=", 6))
         {
             int y, m, d, h, mi, s;
@@ -2403,8 +2422,8 @@ static void readConfig()
             }
         }
     }
-    printf("UniBIOS: %s mode, region %s; discs' BIOS %s%s\n", arcadeMode ? "arcade" : "console",
-           regionWords[uniRegion], cdBiosWords[cdBiosChoice], br ? "" : " (no " CFG_FILE ")");
+    printf("UniBIOS: %s mode, region %s; discs' BIOS %s; list %s%s\n", arcadeMode ? "arcade" : "console",
+           regionWords[uniRegion], cdBiosWords[cdBiosChoice], viewWords[listView], br ? "" : " (no " CFG_FILE ")");
 }
 
 static void writeConfig()
@@ -2414,9 +2433,10 @@ static void writeConfig()
     f_mkdir(GAMESAVEDIR);
     f_mkdir(SAVEDIR);
     char buf[160];
-    const int n = snprintf(buf, sizeof(buf), "region=%s\nmode=%s\nclock=%04d%02d%02d%02d%02d%02d\ncdbios=%s\n",
+    const int n = snprintf(buf, sizeof(buf), "region=%s\nmode=%s\nclock=%04d%02d%02d%02d%02d%02d\ncdbios=%s\nview=%s\n",
                            regionWords[uniRegion], arcadeMode ? "arcade" : "console", mvsClock[0], mvsClock[1],
-                           mvsClock[2], mvsClock[4], mvsClock[5], mvsClock[6], cdBiosWords[cdBiosChoice]);
+                           mvsClock[2], mvsClock[4], mvsClock[5], mvsClock[6], cdBiosWords[cdBiosChoice],
+                           viewWords[listView]);
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
     UINT bw = 0;
     // over what is there (its cluster kept: a backup RAM save writes it too)
@@ -5189,10 +5209,31 @@ static void picturesRead()
     carouselRedraw();
 }
 
+// The views apply with both kinds on the card
+static bool viewsOn()
+{
+    return ndiscs > 0 && ndiscs < ngames;
+}
+
+// The scan lists only complete folders; of them the view's
 static bool carouselListed(int g)
 {
-    (void)g;
-    return true; // the scan lists only complete folders
+    return !viewsOn() || listView == VIEW_ALL || (listView == VIEW_DISCS) == games[g].cd;
+}
+
+// The header: the program's name, or the view, its games and the next one
+static char carouselHeader[41] = "picoNeoGeo";
+static void viewHeader()
+{
+    static const char *const names[] = {"All games", "Cartridges", "Neo Geo CD"};
+    static const char *const next[] = {"cartridges", "Neo Geo CD", "all games"};
+    if (!viewsOn())
+    {
+        strcpy(carouselHeader, "picoNeoGeo");
+        return;
+    }
+    const int n = listView == VIEW_ALL ? ngames : listView == VIEW_DISCS ? ndiscs : ngames - ndiscs;
+    snprintf(carouselHeader, sizeof(carouselHeader), "%s (%d) - SELECT: %s", names[listView], n, next[listView]);
 }
 
 static const char *carouselSubtitle(int g)
@@ -5200,7 +5241,7 @@ static const char *carouselSubtitle(int g)
     return games[g].sub;
 }
 
-static CarouselPort carousel = {"picoNeoGeo", 0, CHOOSER_TIMEOUT_FRAMES, carouselListed,
+static CarouselPort carousel = {carouselHeader, 0, CHOOSER_TIMEOUT_FRAMES, carouselListed,
                                 carouselPicture, gameTitle, carouselSubtitle, fbLine};
 
 // The pad as the carousel's buttons. START with SELECT is the settings menu.
@@ -5227,6 +5268,7 @@ static void enterChooser()
 {
     running = -1;
     carousel.count = ngames;
+    viewHeader();
     picturesOpen();
     screenClear(SCR_BG);
     carouselBegin(carousel, readLastGame());
@@ -7421,8 +7463,21 @@ static void wiipadPoll()
 // Once per frame
 // ---------------------------------------------------------------------------
 
-static void chooserFrame(uint32_t a)
+// SELECT pressed and let go alone (in: mapPads()'s NG_IN_SELECT for a few
+// frames): the next view, the game played last selected when it is in it
+// (else the view's first), the view kept in NEOGEO.CFG
+static void chooserFrame(uint32_t a, uint32_t in)
 {
+    static bool selectPrev = false;
+    const bool select = (in & (NG_IN_SELECT1 | NG_IN_SELECT2)) != 0;
+    if (select && !selectPrev && viewsOn())
+    {
+        listView = (listView + 1) % VIEWS;
+        viewHeader();
+        carouselBegin(carousel, readLastGame());
+        writeConfig();
+    }
+    selectPrev = select;
     const int g = carouselFrame(carousel, carouselButtons(a));
     if (g >= 0)
     {
@@ -7789,7 +7844,7 @@ static void processPerFrame()
         break;
     }
     case State::Chooser:
-        chooserFrame(a);
+        chooserFrame(a, in);
         break;
     case State::Failed:
         if (a & io::GamePadState::Button::START)
