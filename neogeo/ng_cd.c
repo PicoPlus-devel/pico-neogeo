@@ -65,6 +65,7 @@
 
 #define SECTOR_RAW 2352u
 #define SECTOR_DATA 2048u
+_Static_assert(NG_CD_DATA_BYTES == SECTOR_DATA, "ng_cd_t.data holds a data sector");
 
 static struct
 {
@@ -145,9 +146,9 @@ static void lc_sector_decoded(uint32_t lba)
     /* the header and the 2048 bytes at WAL; the BIOS reads PTL and sets DAC
      * to PTL + 4, DBC to 0x7ff */
     lc_buffer_write(lc.wal, lc.head, 4);
-    uint8_t sector[SECTOR_DATA];
+    uint8_t *const sector = ng.cd.mem.data; /* NG_CD_DATA_BYTES = SECTOR_DATA */
     if (!ng.cd.mem.disc || !ng.cd.mem.disc->read_data(lba, sector))
-        memset(sector, 0, sizeof(sector));
+        memset(sector, 0, SECTOR_DATA);
     if (!lc.protection_bypassed)
         lc.protection_bypassed = (uint8_t)protection_bypass(sector);
     lc_buffer_write((uint16_t)(lc.wal + 4), sector, SECTOR_DATA);
@@ -282,6 +283,69 @@ static void lc_end_transfer(void)
 static uint8_t reg_transarea; /* 0 sprites, 1 samples, 4 Z80, 5 fix */
 static uint8_t spr_bank, pcm_bank;
 static uint8_t busreq_spr, busreq_pcm, busreq_fix;
+
+/* The samples' fills, set a piece at a time: the BIOS fills both banks
+ * (1 MB) before each large load, which at once was a frame of 71-76 ms on
+ * the board (PSRAM, through the cache: ~70 ns a byte). A piece a fill
+ * covers whole is only marked; it is set before the 68000 or a DMA reads
+ * or writes in it, and otherwise one a frame (ng_cd_frame_end(): 16 KB,
+ * about 1.1 ms, all of them in 64 frames). The sound reads the samples
+ * unlocked, as it does while a DMA writes them. */
+#define PCM_PIECE 0x4000u
+#define PCM_PIECES (NG_CD_PCM_BYTES / PCM_PIECE)
+_Static_assert(PCM_PIECES == 64, "one bit a piece in pcm_due");
+static uint64_t pcm_due; /* the pieces still to be set: bit i, piece i */
+static uint8_t pcm_due_val[PCM_PIECES];
+
+static void pcm_settle(unsigned i)
+{
+    memset(&ng.cd.mem.pcm[i * PCM_PIECE], pcm_due_val[i], PCM_PIECE);
+    pcm_due &= ~((uint64_t)1 << i);
+}
+
+/* before byte `at` of the samples is read or written */
+static inline void pcm_touch(uint32_t at)
+{
+    if (pcm_due && (pcm_due >> (at / PCM_PIECE) & 1u))
+        pcm_settle(at / PCM_PIECE);
+}
+
+/* n bytes from `at` set to v (inside the 1 MB) */
+static void pcm_fill(uint32_t at, uint32_t n, uint8_t v)
+{
+    while (n)
+    {
+        const unsigned i = at / PCM_PIECE;
+        const uint32_t in = at % PCM_PIECE;
+        const uint32_t k = PCM_PIECE - in < n ? PCM_PIECE - in : n;
+        if (k == PCM_PIECE)
+        {
+            pcm_due |= (uint64_t)1 << i;
+            pcm_due_val[i] = v;
+        }
+        else
+        {
+            pcm_touch(at);
+            memset(&ng.cd.mem.pcm[at], v, k);
+        }
+        at += k;
+        n -= k;
+    }
+}
+
+void ng_cd_pcm_settle(void)
+{
+    while (pcm_due)
+        pcm_settle((unsigned)__builtin_ctzll(pcm_due));
+}
+
+/* the samples' byte that the transfer area's address a stands for */
+static inline uint32_t pcm_at(unsigned a)
+{
+    const uint32_t at = ((uint32_t)pcm_bank << 19) + ((a >> 1) & 0x7ffffu);
+    pcm_touch(at);
+    return at;
+}
 
 #define AREA_SPR 0
 #define AREA_PCM 1
@@ -431,7 +495,7 @@ static void dma_put(int d, uint32_t *ofs, uint16_t v)
         spr_w16(((uint32_t)spr_bank << 20) + (a & 0xffffeu), v);
         break;
     case D_PCM:
-        ng.cd.mem.pcm[((uint32_t)pcm_bank << 19) + ((a >> 1) & 0x7ffffu)] = (uint8_t)v;
+        ng.cd.mem.pcm[pcm_at(a)] = (uint8_t)v;
         break;
     case D_Z80:
         ng.cd.mem.z80[(a >> 1) & 0xffffu] = (uint8_t)v;
@@ -572,12 +636,14 @@ static void dma_execute(void)
              * both 512 KB banks of samples before each load, a frame of
              * 180 ms on the board one byte at a time) */
             const uint32_t size = d == D_PCM ? 0x80000u : 0x10000u;
-            uint8_t *const base = d == D_PCM ? &ng.cd.mem.pcm[(uint32_t)pcm_bank << 19] : ng.cd.mem.z80;
             uint32_t at = (dst >> 1) & (size - 1), left = dma.len;
             while (left)
             {
                 const uint32_t n = size - at < left ? size - at : left;
-                memset(base + at, (uint8_t)dma.val, n);
+                if (d == D_PCM)
+                    pcm_fill(((uint32_t)pcm_bank << 19) + at, n, (uint8_t)dma.val); /* (pcm_due) */
+                else
+                    memset(ng.cd.mem.z80 + at, (uint8_t)dma.val, n);
                 left -= n;
                 at = 0;
             }
@@ -706,6 +772,8 @@ static void aud_reset(void)
 
 void ng_cd_frame_end(uint64_t t)
 {
+    if (pcm_due)
+        pcm_settle((unsigned)__builtin_ctzll(pcm_due));
     aud_advance(t);
     aud.ready_n = aud.n;
     aud.ready_sound = aud.sound;
@@ -1380,7 +1448,7 @@ static uint8_t transfer_r8(unsigned a)
         break;
     case AREA_PCM:
         if (busreq_pcm && (a & 1))
-            return ng.cd.mem.pcm[((uint32_t)pcm_bank << 19) + ((a >> 1) & 0x7ffff)];
+            return ng.cd.mem.pcm[pcm_at(a)];
         break;
     case AREA_Z80:
         if (ng.cd.z80_busreq && (a & 1))
@@ -1407,7 +1475,7 @@ static uint16_t transfer_r16(unsigned a)
         break;
     case AREA_PCM:
         if (busreq_pcm)
-            return 0xff00u | ng.cd.mem.pcm[((uint32_t)pcm_bank << 19) + ((a >> 1) & 0x7ffff)];
+            return 0xff00u | ng.cd.mem.pcm[pcm_at(a)];
         break;
     case AREA_Z80:
         if (ng.cd.z80_busreq)
@@ -1436,11 +1504,12 @@ static void transfer_w8(unsigned a, uint8_t v)
         }
         break;
     case AREA_PCM:
+        /* no sound sync: the Z80 does not read the samples, and the YM2610's
+         * are read when the frame's sound is made, after the frame (the
+         * UniBIOS CD copies its own, 117 KB a word at a time, before its
+         * loading screens: a sync each was 19 ms frames on the board) */
         if (busreq_pcm && (a & 1))
-        {
-            ng_sound_sync_now();
-            ng.cd.mem.pcm[((uint32_t)pcm_bank << 19) + ((a >> 1) & 0x7ffff)] = v;
-        }
+            ng.cd.mem.pcm[pcm_at(a)] = v;
         break;
     case AREA_Z80:
         if (ng.cd.z80_busreq && (a & 1))
@@ -1471,11 +1540,8 @@ static void transfer_w16(unsigned a, uint16_t v)
         }
         break;
     case AREA_PCM:
-        if (busreq_pcm)
-        {
-            ng_sound_sync_now();
-            ng.cd.mem.pcm[((uint32_t)pcm_bank << 19) + ((a >> 1) & 0x7ffff)] = (uint8_t)v;
-        }
+        if (busreq_pcm) /* (no sound sync: transfer_w8()) */
+            ng.cd.mem.pcm[pcm_at(a)] = (uint8_t)v;
         break;
     case AREA_Z80:
         if (ng.cd.z80_busreq)
@@ -1576,6 +1642,7 @@ void ng_cd_power_on(void)
 {
     ng.cd.z80_busreq = 1; /* Geolith: the CD starts with the Z80's bus held */
     cd_last = 0;
+    pcm_due = 0; /* (cd_clear() has set all of it) */
 }
 
 void ng_cd_reset(void)

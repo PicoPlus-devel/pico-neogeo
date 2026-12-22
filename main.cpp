@@ -84,6 +84,7 @@ bi_decl(bi_program_feature("requires:psram"));
 #include "ng_vcache.h"
 #include "ng_placeholder.h"
 #include "ngcd_disc.h"
+#include "diskio.h" // disk_read(): the disc's files by their map (cdMap)
 #include "ngmame.h"
 #include "ngo.h"
 #include "sdstream.h"
@@ -3496,6 +3497,20 @@ static uint32_t fplWaitLen;
 static uint32_t syncAgeMax = 0, syncErrMax = 0, syncErrOldMax = 0;
 static volatile uint32_t tornRowsLog = 0;
 static uint32_t displayFrameNs();
+#if !NG_FRAME_STATS
+// The HDMI queue's dry moments: core1 notes them (hdmiTopUp()), with the
+// time since its top-up before, the frames posted and not made yet, made
+// and not pushed, and the time since core0's last post; core0 prints them
+// with its last frames' times (fpsWork).
+struct DryNote
+{
+    uint32_t frame, gap, backlog, ready, sincePost;
+};
+static DryNote dryNote[8];
+static volatile uint32_t dryNotes = 0;
+static volatile uint32_t dryBacklog = 0, dryReady = 0, drySincePost = 0; // set before core1's top-up
+static uint32_t fpsWork[8];                                               // by frameCount % 8
+#endif
 static void fpsLogFrame(uint32_t work, bool drawn)
 {
     fpsl.frames++;
@@ -3503,6 +3518,26 @@ static void fpsLogFrame(uint32_t work, bool drawn)
     fpsl.workSum += work;
     if (work > fpsl.workMax)
         fpsl.workMax = work;
+#if !NG_FRAME_STATS
+    fpsWork[frameCount % 8] = work;
+    {
+        static uint32_t shown = 0;
+        if (dryNotes - shown > 8)
+            shown = dryNotes - 8;
+        while (shown != dryNotes)
+        {
+            const DryNote d = dryNote[shown % 8];
+            shown++;
+            cdNote("hdmi dry at frame %lu: %lu us since the top-up before, %lu posted not made, %lu made not pushed, "
+                   "%lu us since a post; core0 us %lu %lu %lu %lu %lu (frame %lu last)\n",
+                   (unsigned long)d.frame, (unsigned long)d.gap, (unsigned long)d.backlog, (unsigned long)d.ready,
+                   (unsigned long)d.sincePost, (unsigned long)fpsWork[(frameCount - 4) % 8],
+                   (unsigned long)fpsWork[(frameCount - 3) % 8], (unsigned long)fpsWork[(frameCount - 2) % 8],
+                   (unsigned long)fpsWork[(frameCount - 1) % 8], (unsigned long)fpsWork[frameCount % 8],
+                   (unsigned long)frameCount);
+        }
+    }
+#endif
     frameCount++;
     if (!fplLine)
         fplLine = (char *)Frens::f_malloc(320);
@@ -3981,9 +4016,11 @@ static const char *cdBiosReady(int g)
 // one command to the card for several of the drive's sectors (each read of
 // one cost ~1.8 ms, most of it the card's answer and FatFs's partial
 // sectors), the next ones then copied from PSRAM. 0: each sector read as
-// asked, straight into the drive's buffer.
+// asked, straight into the drive's buffer. 4 KB (2.3 ms on the Fruit Jam)
+// and not more: a read lands in whichever frame the drive needs it, and
+// 8 KB (4.4 ms) took KOF '98's heaviest frames (~13 ms) past the display's.
 #ifndef NG_CD_READ_AHEAD
-#define NG_CD_READ_AHEAD 8192
+#define NG_CD_READ_AHEAD 4096
 #endif
 static_assert(NG_CD_READ_AHEAD % 512 == 0, "whole sectors of the card");
 static struct
@@ -3991,12 +4028,173 @@ static struct
     uint32_t n, blocks, us, max; // requests, blocks read from the card, their time, the longest (since the last stats line)
 } cdReads;
 
+// The disc's files mapped on the card. A FAT32 seek follows the file's
+// chain of clusters, from its start when it goes back (single reads of
+// 13-16 ms on the Fruit Jam in KOF '98's loads), and opening a track's file
+// searched its folder (KOF '98's: 40 long names). Each file is mapped the
+// first time the disc opens it (ngcd_disc_open() looks at all of them) into
+// its runs of clusters, and read by sector with disk_read() from then on,
+// without FatFs. One that does not fit the tables is read through FatFs.
+#define CD_MAP_FILES 128
+#define CD_MAP_RUNS 2048
+#define CD_MAP_PATHS 16384
+struct CdRun
+{
+    uint32_t clu, n; // its first cluster, counted in the file, and how many
+    LBA_t sector;    // the first one's on the card
+};
+struct CdMap
+{
+    uint32_t path;      // in cdMap.paths
+    uint32_t run, runs; // in cdMap.run
+    uint64_t size;
+};
+static struct
+{
+    CdMap *map;  // CD_MAP_FILES of them (PSRAM)
+    CdRun *run;  // CD_MAP_RUNS
+    char *paths; // CD_MAP_PATHS bytes
+    uint32_t maps, runs, pathsUsed;
+    FATFS *fs;                  // the card's: where its clusters are
+    uint32_t us, checks, diffs; // the time the maps took; reads compared with FatFs's (NG_FPS_LOG)
+} cdMap;
+
+static void cdMapFree()
+{
+    psramFree(cdMap.map);
+    psramFree(cdMap.run);
+    psramFree(cdMap.paths);
+    memset(&cdMap, 0, sizeof(cdMap));
+}
+
+static const CdMap *cdMapFind(const char *path)
+{
+    for (uint32_t i = 0; i < cdMap.maps; i++)
+        if (!strcmp(&cdMap.paths[cdMap.map[i].path], path))
+            return &cdMap.map[i];
+    return nullptr;
+}
+
+// the open file's map, its clusters found with f_lseek() (to a cluster's
+// last byte + 1, which leaves FatFs in that cluster without reading it)
+static const CdMap *cdMapAdd(const char *path, FIL *fil)
+{
+    const uint32_t len = (uint32_t)strlen(path) + 1;
+    if (!cdMap.map)
+    {
+        cdMap.map = (CdMap *)psramAlloc(CD_MAP_FILES * sizeof(CdMap));
+        cdMap.run = (CdRun *)psramAlloc(CD_MAP_RUNS * sizeof(CdRun));
+        cdMap.paths = (char *)psramAlloc(CD_MAP_PATHS);
+        if (!cdMap.map || !cdMap.run || !cdMap.paths)
+        {
+            cdMapFree();
+            return nullptr;
+        }
+    }
+    if (cdMap.maps >= CD_MAP_FILES || cdMap.pathsUsed + len > CD_MAP_PATHS)
+        return nullptr;
+    const uint32_t t0 = time_us_32();
+    FATFS *fs = fil->obj.fs;
+    const uint32_t bcs = (uint32_t)fs->csize * 512u;
+    const uint64_t size = (uint64_t)f_size(fil);
+    const uint32_t clusters = (uint32_t)((size + bcs - 1) / bcs);
+    const uint32_t first = cdMap.runs;
+    uint32_t runs = 0;
+    bool ok = true;
+    for (uint32_t c = 0; ok && c < clusters; c++)
+    {
+        const uint64_t to = (uint64_t)(c + 1) * bcs < size ? (uint64_t)(c + 1) * bcs : size;
+        if (f_lseek(fil, (FSIZE_t)to) != FR_OK || fil->clust < 2)
+        {
+            ok = false;
+            break;
+        }
+        const LBA_t sector = fs->database + (LBA_t)fs->csize * (fil->clust - 2);
+        CdRun *r = runs ? &cdMap.run[first + runs - 1] : nullptr;
+        if (r && r->sector + (LBA_t)r->n * fs->csize == sector)
+            r->n++;
+        else if (first + runs < CD_MAP_RUNS)
+            cdMap.run[first + runs++] = {c, 1, sector};
+        else
+            ok = false;
+    }
+    cdMap.us += time_us_32() - t0;
+    if (!ok)
+        return nullptr;
+    CdMap *m = &cdMap.map[cdMap.maps++];
+    memcpy(&cdMap.paths[cdMap.pathsUsed], path, len);
+    *m = {cdMap.pathsUsed, first, runs, size};
+    cdMap.pathsUsed += len;
+    cdMap.runs += runs;
+    cdMap.fs = fs;
+    return m;
+}
+
+// up to len bytes of a mapped file from byte `from` (a multiple of 512),
+// whole sectors into dst (which holds them): the bytes there are
+static UINT cdMapRead(const CdMap *m, uint64_t from, uint8_t *dst, uint32_t len)
+{
+    if (from >= m->size)
+        return 0;
+    const uint32_t want = m->size - from < len ? (uint32_t)(m->size - from) : len;
+    const uint32_t csize = cdMap.fs->csize, bcs = csize * 512u;
+    uint32_t sectors = (want + 511u) / 512u, done = 0;
+    uint64_t at = from;
+    while (sectors)
+    {
+        const uint32_t c = (uint32_t)(at / bcs);
+        uint32_t lo = m->run, hi = m->run + m->runs; // the run holding cluster c
+        while (hi - lo > 1)
+        {
+            const uint32_t mid = (lo + hi) / 2;
+            if (cdMap.run[mid].clu <= c)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        const CdRun r = cdMap.run[lo];
+        if (c < r.clu || c >= r.clu + r.n)
+            return 0;
+        const uint32_t in = (uint32_t)(at % bcs) / 512u;
+        const uint32_t room = (r.clu + r.n - c) * csize - in;
+        const uint32_t k = room < sectors ? room : sectors;
+        if (disk_read(cdMap.fs->pdrv, dst + done, r.sector + (LBA_t)(c - r.clu) * csize + in, k) != RES_OK)
+            return 0;
+        done += k * 512u;
+        at += (uint64_t)k * 512u;
+        sectors -= k;
+    }
+    return want;
+}
+
+#if NG_FPS_LOG
+// a measuring build: 8 places of each mapped file read both ways
+static void cdMapCheck(const CdMap *m, FIL *fil)
+{
+    uint8_t *a = (uint8_t *)psramAlloc(2 * NG_CD_READ_AHEAD), *b = a + NG_CD_READ_AHEAD;
+    if (!a)
+        return;
+    for (int k = 0; k < 8 && m->size; k++)
+    {
+        const uint64_t at = (m->size - 1) * (uint64_t)k / 7u & ~(uint64_t)511;
+        UINT br = 0;
+        const UINT n = cdMapRead(m, at, a, NG_CD_READ_AHEAD);
+        const bool ok = f_lseek(fil, (FSIZE_t)at) == FR_OK && f_read(fil, b, NG_CD_READ_AHEAD, &br) == FR_OK;
+        cdMap.checks++;
+        if (!ok || n != br || memcmp(a, b, n))
+            cdMap.diffs++;
+    }
+    psramFree(a);
+}
+#endif
+
 struct CdFile
 {
-    FIL fil;
-    uint8_t *ra;    // NG_CD_READ_AHEAD bytes of the file (PSRAM)
-    uint64_t raOfs; // from here
-    uint32_t raLen; // 0: none
+    FIL fil;           // open when not mapped
+    const CdMap *map;  // or this (NG_CD_READ_AHEAD only)
+    uint8_t *ra;       // NG_CD_READ_AHEAD bytes of the file (PSRAM)
+    uint64_t raOfs;    // from here
+    uint32_t raLen;    // 0: none
 };
 
 static void *cdOpen(const char *path)
@@ -4006,16 +4204,32 @@ static void *cdOpen(const char *path)
         return nullptr;
     f->ra = NG_CD_READ_AHEAD ? (uint8_t *)psramAlloc(NG_CD_READ_AHEAD) : nullptr;
     f->raLen = 0;
-    if ((f->ra || !NG_CD_READ_AHEAD) && f_open(&f->fil, path, FA_READ) == FR_OK)
-        return f;
+    f->map = nullptr;
+    if (f->ra || !NG_CD_READ_AHEAD)
+    {
+        if (NG_CD_READ_AHEAD && (f->map = cdMapFind(path)) != nullptr)
+            return f;
+        if (f_open(&f->fil, path, FA_READ) == FR_OK)
+        {
+            if (NG_CD_READ_AHEAD && (f->map = cdMapAdd(path, &f->fil)) != nullptr)
+            {
+#if NG_FPS_LOG
+                cdMapCheck(f->map, &f->fil);
+#endif
+                f_close(&f->fil);
+            }
+            return f;
+        }
+    }
     psramFree(f->ra);
     Frens::f_free(f);
     return nullptr;
 }
 
-static uint64_t cdSize(void *f)
+static uint64_t cdSize(void *h)
 {
-    return (uint64_t)f_size(&((CdFile *)f)->fil);
+    CdFile *f = (CdFile *)h;
+    return f->map ? f->map->size : (uint64_t)f_size(&f->fil);
 }
 
 static uint32_t cdReadAt(void *h, uint64_t off, void *dst, uint32_t len)
@@ -4047,8 +4261,14 @@ static uint32_t cdReadAt(void *h, uint64_t off, void *dst, uint32_t len)
             const uint64_t from = at & ~(uint64_t)511;
             UINT br = 0;
             f->raLen = 0;
-            const bool there = (uint64_t)f_tell(&f->fil) == from || f_lseek(&f->fil, (FSIZE_t)from) == FR_OK;
-            const bool ok = there && f_read(&f->fil, f->ra, NG_CD_READ_AHEAD, &br) == FR_OK && br > 0;
+            bool ok;
+            if (f->map)
+                ok = (br = cdMapRead(f->map, from, f->ra, NG_CD_READ_AHEAD)) > 0;
+            else
+            {
+                const bool there = (uint64_t)f_tell(&f->fil) == from || f_lseek(&f->fil, (FSIZE_t)from) == FR_OK;
+                ok = there && f_read(&f->fil, f->ra, NG_CD_READ_AHEAD, &br) == FR_OK && br > 0;
+            }
             const uint32_t t = time_us_32() - t0;
             cdReads.blocks++;
             cdReads.us += t;
@@ -4070,7 +4290,8 @@ static uint32_t cdReadAt(void *h, uint64_t off, void *dst, uint32_t len)
 static void cdClose(void *h)
 {
     CdFile *f = (CdFile *)h;
-    f_close(&f->fil);
+    if (!f->map)
+        f_close(&f->fil);
     psramFree(f->ra);
     Frens::f_free(f);
 }
@@ -4146,6 +4367,7 @@ static void cdFree()
 {
     cdOn = false;
     ngcd_disc_close();
+    cdMapFree();
     psramFree(cdm.spr);
     psramFree(cdm.prg);
     psramFree(cdm.pcm);
@@ -4153,6 +4375,7 @@ static void cdFree()
     psramFree(cdm.z80);
     psramFree(cdm.sectors);
     psramFree(cdm.audio);
+    psramFree(cdm.data);
     psramFree(cdm.bram);
     memset(&cdm, 0, sizeof(cdm));
 }
@@ -4241,11 +4464,12 @@ static void startDisc(int g)
     cdm.z80 = (uint8_t *)psramAlloc(NG_CD_Z80_BYTES);
     cdm.sectors = (uint8_t *)psramAlloc(NG_CD_SECTOR_BUF_BYTES);
     cdm.audio = (int16_t *)psramAlloc(NG_CD_AUDIO_BYTES);
+    cdm.data = (uint8_t *)psramAlloc(NG_CD_DATA_BYTES);
     cdm.bram = (uint8_t *)psramAlloc(NG_CD_BRAM_BYTES);
     if (!cdSlotAudio)
         cdSlotAudio = (int16_t(*)[2 * NG_CD_AUDIO_FRAME_MAX])psramAlloc(sizeof(*cdSlotAudio) * CD_SLOTS);
     const uint32_t left = psramLargest();
-    if (!cdm.spr || !cdm.prg || !cdm.pcm || !cdm.fix || !cdm.z80 || !cdm.sectors || !cdm.audio || !cdm.bram ||
+    if (!cdm.spr || !cdm.prg || !cdm.pcm || !cdm.fix || !cdm.z80 || !cdm.sectors || !cdm.audio || !cdm.data || !cdm.bram ||
         !cdSlotAudio)
     {
         printf("Neo Geo CD: its RAM does not fit PSRAM (%lu KB in one piece left)\n", (unsigned long)(left / 1024));
@@ -4259,6 +4483,11 @@ static void startDisc(int g)
         return;
     }
     ngcd_disc_print();
+    printf("Disc files mapped on the card: %lu of them, %lu runs of clusters, in %lu ms\n", (unsigned long)cdMap.maps,
+           (unsigned long)cdMap.runs, (unsigned long)(cdMap.us / 1000));
+#if NG_FPS_LOG
+    cdNote("cd map: %lu places read both ways, %lu differ\n", (unsigned long)cdMap.checks, (unsigned long)cdMap.diffs);
+#endif
 #if NG_FPS_LOG && !NG_FRAME_STATS
     cdReadBench();
 #endif
@@ -4971,6 +5200,20 @@ static volatile uint32_t bufMin = UINT32_MAX, bufMax = 0, bufSum = 0, bufN = 0, 
 #define HDMI_PIECE 64 // samples pushed between looks at the card's reader
 static void __not_in_flash_func(hdmiTopUp)()
 {
+#if NG_FPS_LOG && !NG_FRAME_STATS
+    {
+        static uint32_t last = 0;
+        const uint32_t now = time_us_32(), gap = now - last;
+        last = now;
+        if (hstx_di_queue_get_level() == 0)
+        {
+            const uint32_t i = dryNotes;
+            dryNote[i % 8] = {frameCount, gap, dryBacklog, dryReady, drySincePost};
+            __dmb();
+            dryNotes = i + 1;
+        }
+    }
+#endif
 #if NG_FRAME_STATS
     {
         const uint32_t now = time_us_32(), gap = now - lastTopUpUs;
@@ -5293,6 +5536,10 @@ static void __not_in_flash_func(soundTask)()
         soundPostedDiag = soundPosted;
         soundDoneDiag = soundDone;
         soundPushedDiag = soundPushed;
+#elif NG_FPS_LOG
+        dryBacklog = soundPosted - soundDone;
+        dryReady = soundDone - soundPushed;
+        drySincePost = time_us_32() - postUs;
 #endif
 #if NG_FRAME_STATS
         const uint32_t h0 = time_us_32();
@@ -6792,9 +7039,14 @@ static uint32_t autoplayKeysCd()
 #endif
     if (f == 9000 && NG_CD_LOAD_SPEED == 1)
     {
+#if NG_AUTOPLAY_X1
+        // (the loads stay at the drive's speed)
+        cdNote("autoplay: the machine turned off and on\n");
+#else
         ng_cd_set_load_speed(2);
-        uniPowerCycle = true;
         cdNote("autoplay: the machine turned off and on, loads x2\n");
+#endif
+        uniPowerCycle = true;
     }
     if (f >= 9000 && NG_CD_LOAD_SPEED == 1)
         f -= 9000;

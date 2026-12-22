@@ -127,6 +127,8 @@
  *                  (main.cpp's autoplayKeysCd()): START every 150 frames
  *                  from 1500 to 4500, play from 1500; at 9000 the machine
  *                  off and on with loads x2, and the same again
+ *   --cd-autoplay-x1  the power cycle at 9000 keeps the loads at the
+ *                  drive's speed (the board's NG_AUTOPLAY_X1)
  *   --cd-autoplay-cycle  after frame 9000 the machine off and on every
  *                  9000 frames, the same presses again (the board's
  *                  NG_AUTOPLAY_CYCLE): a long run of loads and play
@@ -846,6 +848,7 @@ static void load_frame(int f, uint32_t sectors)
         if (nloads && !loads[nloads - 1].closed && f - loads[nloads - 1].last >= 60)
         {
             uint32_t *c = loads[nloads - 1].crc;
+            ng_cd_pcm_settle();
             c[0] = (uint32_t)mz_crc32(0, (const uint8_t *)ng.cd.mem.prg, NG_CD_PRG_BYTES);
             c[1] = (uint32_t)mz_crc32(0, ng.cd.mem.spr, NG_CD_SPR_BYTES);
             c[2] = (uint32_t)mz_crc32(0, ng.cd.mem.fix, NG_CD_FIX_BYTES);
@@ -913,6 +916,7 @@ static void cda_frame(int f)
 
 static void load_report(int frames_run)
 {
+    ng_cd_pcm_settle();
     printf("CD memory crc: prg %08lx spr %08lx fix %08lx pcm %08lx z80 %08lx\n",
            mz_crc32(0, (const uint8_t *)ng.cd.mem.prg, NG_CD_PRG_BYTES), mz_crc32(0, ng.cd.mem.spr, NG_CD_SPR_BYTES),
            mz_crc32(0, ng.cd.mem.fix, NG_CD_FIX_BYTES), mz_crc32(0, ng.cd.mem.pcm, NG_CD_PCM_BYTES),
@@ -967,7 +971,7 @@ int main(int argc, char **argv)
     uint32_t bpoke_o[8];
     uint8_t bpoke_v[8];
     int dump_every = 0, start_at = -1, play_from = -1, reset_at = -1, power_at = -1, stats = 0, pcs_from = -1, sound = 1;
-    int cd_autoplay = 0, cd_autoplay_cycle = 0;
+    int cd_autoplay = 0, cd_autoplay_cycle = 0, cd_autoplay_x1 = 0;
     int nkeys = 0, key_frame[64];
     uint32_t key_mask[64];
     int nholds = 0, hold_from[MAX_HOLDS], hold_to[MAX_HOLDS];
@@ -1132,6 +1136,8 @@ int main(int argc, char **argv)
             cd_autoplay = 1;
         else if (!strcmp(a, "--cd-autoplay-cycle"))
             cd_autoplay_cycle = 1;
+        else if (!strcmp(a, "--cd-autoplay-x1"))
+            cd_autoplay_x1 = 1;
         else if (!strcmp(a, "--cd-speed") && more)
             ng_cd_set_load_speed((unsigned)atoi(argv[++i]));
         else if (!strcmp(a, "--cd-region") && more)
@@ -1165,6 +1171,7 @@ int main(int argc, char **argv)
         cdm.fix = (uint8_t *)malloc(NG_CD_FIX_BYTES);
         cdm.sectors = (uint8_t *)malloc(NG_CD_SECTOR_BUF_BYTES);
         cdm.audio = (int16_t *)malloc(NG_CD_AUDIO_BYTES);
+        cdm.data = (uint8_t *)malloc(NG_CD_DATA_BYTES);
         cdm.bram = bram;
         cdm.region = cd_region;
         cdm.disc = NULL;
@@ -1768,7 +1775,8 @@ cd_data:
             int g = f;
             if (f == 9000 || (cd_autoplay_cycle && f > 9000 && f % 9000 == 0))
             {
-                ng_cd_set_load_speed(2);
+                if (!cd_autoplay_x1)
+                    ng_cd_set_load_speed(2);
                 ng_power_cycle();
             }
             if (f >= 9000)

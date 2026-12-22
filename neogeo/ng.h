@@ -145,6 +145,7 @@ int ng_fix_banking(const char *machine);
 #define NG_CD_BRAM_BYTES 0x2000u
 #define NG_CD_SECTOR_BUF_BYTES 0x10000u /* the LC8951's buffer */
 #define NG_CD_AUDIO_BYTES 8752u         /* the CD audio: a sector and two frames of samples */
+#define NG_CD_DATA_BYTES 2048u          /* a data sector as the drive reads it */
 
 enum
 {
@@ -187,6 +188,7 @@ typedef struct
     uint8_t *bram;        /* NG_CD_BRAM_BYTES, which the front end keeps (loaded, saved) */
     uint8_t *sectors;     /* NG_CD_SECTOR_BUF_BYTES */
     int16_t *audio;       /* NG_CD_AUDIO_BYTES */
+    uint8_t *data;        /* NG_CD_DATA_BYTES (not on the stack: core 0's is 4 KB on the board) */
     int region;           /* NG_CD_REGION_* */
     const ng_cd_disc_t *disc; /* NULL: no disc in the drive */
 } ng_cd_t;
@@ -208,6 +210,10 @@ int ng_start_cd(const ng_cd_t *cd);
  * sectors again, the CDZ's loses some games' loads. A setting: kept across
  * resets and ng_start_cd(). */
 void ng_cd_set_load_speed(unsigned times);
+/* The samples' memory as the machine sees it: a fill is set a piece a frame
+ * (ng_cd.c, pcm_due), so whoever reads ng_cd_t.pcm other than the sound
+ * (a comparison, a saved state) calls this first. */
+void ng_cd_pcm_settle(void);
 /* The CD audio of the last frame (after ng_run_frame()): stereo samples at
  * 44.1 kHz, as many as the frame's time holds (745 or 746), as the drive
  * played them. 0: silence (nothing played). */
