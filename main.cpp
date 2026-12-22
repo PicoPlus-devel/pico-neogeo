@@ -6783,6 +6783,13 @@ static uint32_t autoplayKeys(uint32_t f)
 static uint32_t autoplayKeysCd()
 {
     uint32_t f = cdLoad.frame;
+#if NG_AUTOPLAY_CYCLE
+    // a long run: from 9000 on, every 9000 frames as frames 9000 to 17999
+    // (the machine off and on, the same presses again: no game reaches its
+    // end and its save prompts)
+    if (f > 9000)
+        f = 9000 + f % 9000;
+#endif
     if (f == 9000 && NG_CD_LOAD_SPEED == 1)
     {
         ng_cd_set_load_speed(2);

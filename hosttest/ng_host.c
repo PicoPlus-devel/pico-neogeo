@@ -127,6 +127,9 @@
  *                  (main.cpp's autoplayKeysCd()): START every 150 frames
  *                  from 1500 to 4500, play from 1500; at 9000 the machine
  *                  off and on with loads x2, and the same again
+ *   --cd-autoplay-cycle  after frame 9000 the machine off and on every
+ *                  9000 frames, the same presses again (the board's
+ *                  NG_AUTOPLAY_CYCLE): a long run of loads and play
  *   --cd-speed N   the CDZ's and the UniBIOS's data sectors N times as fast
  *   --cd-save-loads DIR  the CD's memory a second after each load:
  *                  loadNN_prg.bin, loadNN_spr.bin (sprites, fix, samples)
@@ -964,7 +967,7 @@ int main(int argc, char **argv)
     uint32_t bpoke_o[8];
     uint8_t bpoke_v[8];
     int dump_every = 0, start_at = -1, play_from = -1, reset_at = -1, power_at = -1, stats = 0, pcs_from = -1, sound = 1;
-    int cd_autoplay = 0;
+    int cd_autoplay = 0, cd_autoplay_cycle = 0;
     int nkeys = 0, key_frame[64];
     uint32_t key_mask[64];
     int nholds = 0, hold_from[MAX_HOLDS], hold_to[MAX_HOLDS];
@@ -1127,6 +1130,8 @@ int main(int argc, char **argv)
             save_loads_dir = argv[++i];
         else if (!strcmp(a, "--cd-autoplay"))
             cd_autoplay = 1;
+        else if (!strcmp(a, "--cd-autoplay-cycle"))
+            cd_autoplay_cycle = 1;
         else if (!strcmp(a, "--cd-speed") && more)
             ng_cd_set_load_speed((unsigned)atoi(argv[++i]));
         else if (!strcmp(a, "--cd-region") && more)
@@ -1761,13 +1766,13 @@ cd_data:
         if (cd_autoplay)
         {
             int g = f;
-            if (f == 9000)
+            if (f == 9000 || (cd_autoplay_cycle && f > 9000 && f % 9000 == 0))
             {
                 ng_cd_set_load_speed(2);
                 ng_power_cycle();
             }
             if (f >= 9000)
-                g -= 9000;
+                g = cd_autoplay_cycle ? f % 9000 : f - 9000;
             if (g >= 1500 && g < 4500 && g % 150 < 6)
                 in |= NG_IN_START1;
             if (g >= 1500)
