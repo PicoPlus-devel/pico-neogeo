@@ -26,6 +26,14 @@ own gets its parent's, so every set of the list that a picture was made for
 the parent of has one, whichever form of it is on the card.
 
 --sheet writes every picture with its folder name to one PPM, to check them.
+
+    tools/mkpictures.py --cd <discroot> <cdbios> <outdir> [--picks tools/pictures_cd.txt]
+makes the Neo Geo CD discs' pictures in the same way: <discroot> holds the
+discs as the board's /roms/neogeocd does (a .cue sheet there, or one in each
+of its folders), <cdbios> is the CD BIOS the frames were chosen with
+(uni-bioscd-33.zip). A disc's picture is <outdir>/images/128/<c>/<sheet>.555,
+<sheet> its .cue sheet's name without ".cue" (Redump's), which the board
+looks for it by; <c> that name's first character in lower case.
 """
 import argparse
 import concurrent.futures
@@ -54,6 +62,77 @@ def read_picks(path):
         else:
             picks.append((w[0], int(w[1])))
     return picks, same
+
+
+def read_cd_picks(path):
+    """[(sheet name, frame, more of the harness's options)]"""
+    picks = []
+    for line in open(path, encoding='utf-8'):
+        line = line.rstrip('\n')
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        more = []
+        if ' -- ' in line:
+            line, rest = line.split(' -- ', 1)
+            more = rest.split()
+        frame, name = line.strip().split(' ', 1)
+        picks.append((name.strip(), int(frame), more))
+    return picks
+
+
+def cd_discs(root):
+    """sheet name -> its .cue sheet: in root, or the first in each of its folders, as the board finds them"""
+    out = {}
+    for f in sorted(os.listdir(root)):
+        p = os.path.join(root, f)
+        if os.path.isdir(p):
+            cues = sorted(x for x in os.listdir(p) if x.lower().endswith('.cue'))
+            if cues:
+                out.setdefault(cues[0][:-4], os.path.join(p, cues[0]))
+        elif f.lower().endswith('.cue'):
+            out.setdefault(f[:-4], p)
+    return out
+
+
+def render_cd(host, cue, bios, name, frame, more):
+    tmp = tempfile.mkdtemp(prefix='mkpictures_')
+    try:
+        cmd = [host, 'cd', str(frame + 1), '--cd-bios', bios, '--disc', cue,
+               '--no-sound', '--dump', str(frame), '--out', tmp] + more
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1800)
+        ppm = os.path.join(tmp, 'frame_%05d.ppm' % frame)
+        if r.returncode or not os.path.exists(ppm):
+            return name, None, (r.stderr.decode(errors='replace').strip().splitlines() or ['no frame'])[-1]
+        return name, shrink(*read_ppm(ppm)), None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def write_pictures(out, pictures):
+    for name, pix in sorted(pictures.items()):
+        d = os.path.join(out, 'images', str(W), name[0].lower())
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name + '.555'), 'wb') as f:
+            f.write(struct.pack('<2H', W, H) +
+                    b''.join(struct.pack('<H', (r << 10) | (g << 5) | b) for r, g, b in pix))
+
+
+def main_cd(a):
+    discs = cd_discs(a.romroot)
+    picks = [(discs[n], n, f, m) for n, f, m in read_cd_picks(a.picks or os.path.join(ROOT, 'tools', 'pictures_cd.txt'))
+             if n in discs]
+    done = {}
+    with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
+        for name, pix, err in ex.map(lambda p: render_cd(a.host, p[0], a.bios, p[1], p[2], p[3]), picks):
+            if pix is None:
+                print('%s: no picture: %s' % (name, err), file=sys.stderr)
+            else:
+                done[name] = pix
+    write_pictures(a.out, done)
+    print('%s: %d pictures of %d discs' % (os.path.join(a.out, 'images', str(W)), len(done), len(discs)))
+    if a.sheet:
+        write_sheet(a.sheet, sorted(done.items()))
+        print('sheet:', a.sheet)
 
 
 def mame_names():
@@ -168,10 +247,15 @@ def main():
     ap.add_argument('bios')
     ap.add_argument('out')
     ap.add_argument('--host', default=os.path.join(ROOT, 'hosttest', 'ng_host_o2'))
-    ap.add_argument('--picks', default=os.path.join(ROOT, 'tools', 'pictures.txt'))
+    ap.add_argument('--picks')
     ap.add_argument('--sheet')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
+    ap.add_argument('--cd', action='store_true', help='Neo Geo CD discs (see above)')
     a = ap.parse_args()
+    if a.cd:
+        main_cd(a)
+        return
+    a.picks = a.picks or os.path.join(ROOT, 'tools', 'pictures.txt')
 
     picks, same = read_picks(a.picks)
     (mame, parent), neo = mame_names(), neo_files(a.romroot)

@@ -2012,6 +2012,13 @@ static void writeLastGame(int g)
     Frens::f_free(fil);
 }
 
+// A Neo Geo CD disc's machine (its section below): the saves and the
+// UniBIOS's settings read its backup RAM
+static ng_cd_t cdm;                // its RAM (PSRAM) while a disc runs
+static volatile bool cdOn = false; // a disc runs: core1 mixes its CD audio
+static bool uniBramRead(int *region, bool *arcade);
+static void bramSave();
+
 // ---------------------------------------------------------------------------
 // The AES memory card: one per game, /SAVES/NEOGEO/<SET>.MC, 2 KB as MAME
 // keeps them (SNK's NEO-IC8); a new one formatted (ng_memcard_format()), so
@@ -2035,7 +2042,7 @@ static void memcardPath(int g, char *path, size_t n)
 
 static void memcardSave()
 {
-    if (ng_memcard_written())
+    if (memcardGame >= 0 && ng_memcard_written()) // (a disc's backup RAM is told the same way: bramSave())
         memcardDirty = true;
     if (!memcardDirty || memcardGame < 0 || !sdOk)
         return;
@@ -2305,6 +2312,20 @@ static void backupLoad(int g)
 // (A+B+C at its splash screen), they become the rows' (uniFollow()).
 // ---------------------------------------------------------------------------
 #define CFG_FILE SAVEDIR "/NEOGEO.CFG"
+// The discs' BIOS (a row of the menu, "cdbios=" in NEOGEO.CFG): the first
+// one found in BIOSDIR (the UniBIOS CD first, see cdBiosNames), or one kind
+enum
+{
+    CD_BIOS_AUTO,
+    CD_BIOS_UNI,
+    CD_BIOS_CDZ,
+    CD_BIOS_TOP,
+    CD_BIOS_FRONT,
+    CD_BIOS_CHOICES
+};
+static const char *const cdBiosChoiceNames[] = {"Auto", "UniBIOS", "CDZ", "Top loader", "Front loader"};
+static const char *const cdBiosWords[] = {"auto", "unibios", "cdz", "top", "front"};
+static int cdBiosChoice = CD_BIOS_AUTO;
 #define MVS_SFIX_SIZE 0x20000u
 #define MVS_SM1_SIZE 0x20000u // of which the Z80 sees the first 32 KB
 #define MVS_SM1_KEEP 0x8000u
@@ -2365,6 +2386,12 @@ static void readConfig()
                 if (strcasecmp(line + 7, regionWords[c]) == 0)
                     uniRegion = c;
         }
+        else if (!strncmp(line, "cdbios=", 7))
+        {
+            for (int c = 0; c < CD_BIOS_CHOICES; c++)
+                if (strcasecmp(line + 7, cdBiosWords[c]) == 0)
+                    cdBiosChoice = c;
+        }
         else if (!strncmp(line, "clock=", 6))
         {
             int y, m, d, h, mi, s;
@@ -2376,8 +2403,8 @@ static void readConfig()
             }
         }
     }
-    printf("UniBIOS: %s mode, region %s%s\n", arcadeMode ? "arcade" : "console", regionWords[uniRegion],
-           br ? "" : " (no " CFG_FILE ")");
+    printf("UniBIOS: %s mode, region %s; discs' BIOS %s%s\n", arcadeMode ? "arcade" : "console",
+           regionWords[uniRegion], cdBiosWords[cdBiosChoice], br ? "" : " (no " CFG_FILE ")");
 }
 
 static void writeConfig()
@@ -2387,9 +2414,9 @@ static void writeConfig()
     f_mkdir(GAMESAVEDIR);
     f_mkdir(SAVEDIR);
     char buf[160];
-    const int n = snprintf(buf, sizeof(buf), "region=%s\nmode=%s\nclock=%04d%02d%02d%02d%02d%02d\n",
+    const int n = snprintf(buf, sizeof(buf), "region=%s\nmode=%s\nclock=%04d%02d%02d%02d%02d%02d\ncdbios=%s\n",
                            regionWords[uniRegion], arcadeMode ? "arcade" : "console", mvsClock[0], mvsClock[1],
-                           mvsClock[2], mvsClock[4], mvsClock[5], mvsClock[6]);
+                           mvsClock[2], mvsClock[4], mvsClock[5], mvsClock[6], cdBiosWords[cdBiosChoice]);
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
     UINT bw = 0;
     // over what is there (its cluster kept: a backup RAM save writes it too)
@@ -2501,7 +2528,7 @@ static bool uniNow(int *region, bool *arcade)
 {
     if (uniSetRegion < 0 || uniPending)
         return false;
-    if (!(mvsLoaded ? uniBackupRead(region, arcade) : uniCardRead(region, arcade)))
+    if (!(cdOn ? uniBramRead(region, arcade) : mvsLoaded ? uniBackupRead(region, arcade) : uniCardRead(region, arcade)))
         return false;
     return *region != uniSetRegion || *arcade != uniSetArcade;
 }
@@ -2570,11 +2597,10 @@ static void testSet(int choice)
     if (choice == 1)
         testRequested = true;
 }
-static const MenuEmulatorOption systemRows[] = {
-    {"Region", "The UniBIOS's region. Restarts game", 3, regionNames, 0, regionGet, regionSet},
-    {"Mode", "Console (AES) or arcade. Restarts game", 2, modeNames, 0, modeGet, modeSet},
-    {"Test menu", "The MVS BIOS's menu (its test button)", 2, testNames, 0, testGet, testSet},
-};
+static void setSystemRows();
+#define ROW_REGION {"Region", "The UniBIOS's region. Restarts game", 3, regionNames, 0, regionGet, regionSet}
+#define ROW_MODE {"Mode", "Console (AES) or arcade. Restarts game", 2, modeNames, 0, modeGet, modeSet}
+#define ROW_TEST {"Test menu", "The MVS BIOS's menu (its test button)", 2, testNames, 0, testGet, testSet}
 
 static void freeMvs()
 {
@@ -2625,7 +2651,7 @@ static bool loadBios()
     printf("System: %s, UniBIOS in %s mode, region %s%s\n", mvsLoaded ? "MVS" : "AES",
            arcadeMode ? "arcade" : "console", regionWords[uniRegion],
            arcadeMode && !mvsLoaded ? " (no sfix.sfix and sm1.sm1 for the MVS)" : "");
-    menuSetEmulatorOptions(systemRows, mvsLoaded ? 3 : 2);
+    setSystemRows();
     return ok;
 }
 
@@ -3803,9 +3829,183 @@ static void scanDiscs()
     }
     printf("%d Neo Geo CD discs in " CDROOT " (%lu ms)\n", ngames - first,
            (unsigned long)((Frens::time_us() - t0) / 1000));
+    setSystemRows();
     for (int i = 0; i < ngames; i++)
         if (games[i].cd)
             printf("  %s  %s\n", games[i].folder, discPath[games[i].disc]);
+}
+
+// The disc's .cue sheet's name without ".cue": what its save and its
+// carousel picture are called (the names RetroArch gives a disc's save, and
+// Redump's discs have)
+static void discSheet(int g, char *out, size_t n)
+{
+    const char *p = discPath[games[g].disc];
+    const char *slash = strrchr(p, '/');
+    const char *name = slash ? slash + 1 : p;
+    const size_t len = strlen(name);
+    snprintf(out, n, "%.*s", (int)(isCue(name) ? len - 4 : len), name);
+}
+
+// ---------------------------------------------------------------------------
+// The Neo Geo CD's backup RAM, its saves: one per disc,
+// /SAVES/NEOCD/<sheet>.SRM, its 8 KB a byte an address as Geolith keeps it
+// (RetroArch's save for Geolith's core is the same file). A new one is the
+// core's (ng_cd_bram_new()); the BIOS formats it when a game first saves.
+// Saved as the memory card is: a second after the game last changed it, and
+// when the settings menu opens or another game starts; written over the
+// file that is there, so the FAT does not change while the game runs. The
+// UniBIOS CD keeps its settings at its start ("V2", byte 3 the region in
+// the high nibble): the region row's is written there when the disc starts,
+// and a region changed in the UniBIOS's own menu becomes the row's.
+// ---------------------------------------------------------------------------
+#define CDSAVEDIR GAMESAVEDIR "/NEOCD"
+#define BRAM_PATH_MAX (sizeof(CDSAVEDIR) + FF_MAX_LFN + 8)
+static int bramGame = -1; // the disc whose backup RAM cdm.bram holds
+static bool bramDirty;    // changed since it was saved
+static int bramQuiet;     // frames since the game last changed it
+
+static bool uniBramRead(int *region, bool *arcade)
+{
+    const uint8_t *b = cdm.bram;
+    if (!b || b[0] != 'V' || b[1] != '2' || (b[3] >> 4) > 2)
+        return false;
+    *region = b[3] >> 4;
+    *arcade = uniSetArcade; // (no arcade mode on the CD: as it was started)
+    return true;
+}
+
+static void bramSave()
+{
+    if (bramGame < 0 || !cdm.bram)
+        return;
+    if (ng_memcard_written())
+        bramDirty = true;
+    if (!bramDirty || !sdOk)
+        return;
+    bramDirty = false; // a file that cannot be written: not tried every frame
+    const uint64_t t0 = Frens::time_us();
+    char *path = (char *)Frens::f_malloc(BRAM_PATH_MAX);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    bool ok = path && fil;
+    if (ok)
+    {
+        char *name = path + sizeof(CDSAVEDIR); // (the name first, then the path around it)
+        discSheet(bramGame, name, BRAM_PATH_MAX - sizeof(CDSAVEDIR));
+        memcpy(path, CDSAVEDIR "/", sizeof(CDSAVEDIR));
+        snprintf(name + strlen(name), BRAM_PATH_MAX - sizeof(CDSAVEDIR) - strlen(name), ".SRM");
+        f_mkdir(GAMESAVEDIR);
+        f_mkdir(CDSAVEDIR);
+        UINT bw = 0;
+        ok = f_open(fil, path, FA_WRITE | FA_OPEN_ALWAYS) == FR_OK;
+        if (ok)
+        {
+            ok = f_write(fil, cdm.bram, NG_CD_BRAM_BYTES, &bw) == FR_OK && bw == NG_CD_BRAM_BYTES;
+            if (ok && f_size(fil) > NG_CD_BRAM_BYTES)
+                ok = f_truncate(fil) == FR_OK;
+            ok = f_close(fil) == FR_OK && ok;
+        }
+        printf("Backup RAM %s %s (%lu ms)\n", ok ? "saved to" : "NOT saved to", path,
+               (unsigned long)((Frens::time_us() - t0) / 1000));
+    }
+    Frens::f_free(fil);
+    Frens::f_free(path);
+    uniFollow(true);
+}
+
+// a frame of the disc's: its backup RAM saved a second after its last change
+static void bramTick()
+{
+    if (bramGame < 0)
+        return;
+    if (ng_memcard_written())
+    {
+        bramDirty = true;
+        bramQuiet = 0;
+    }
+    else if (bramDirty && ++bramQuiet >= MEMCARD_QUIET_FRAMES)
+        bramSave();
+}
+
+// disc g's backup RAM into cdm.bram, before its machine starts: its save,
+// else a new one; the UniBIOS's region then the row's
+static void bramLoad(int g, int kind)
+{
+    bramGame = -1;
+    bramDirty = false;
+    bramQuiet = 0;
+    char *path = (char *)Frens::f_malloc(BRAM_PATH_MAX);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    bool loaded = false;
+    if (path && fil)
+    {
+        char *name = path + sizeof(CDSAVEDIR);
+        discSheet(g, name, BRAM_PATH_MAX - sizeof(CDSAVEDIR));
+        memcpy(path, CDSAVEDIR "/", sizeof(CDSAVEDIR));
+        snprintf(name + strlen(name), BRAM_PATH_MAX - sizeof(CDSAVEDIR) - strlen(name), ".SRM");
+        if (f_open(fil, path, FA_READ) == FR_OK)
+        {
+            UINT br = 0;
+            loaded = f_size(fil) == NG_CD_BRAM_BYTES && f_read(fil, cdm.bram, NG_CD_BRAM_BYTES, &br) == FR_OK &&
+                     br == NG_CD_BRAM_BYTES;
+            f_close(fil);
+            printf("  backup RAM: %s%s\n", path, loaded ? "" : " is not 8 KB; a new one instead");
+        }
+        else
+            printf("  backup RAM: new (%s from its first save)\n", path);
+    }
+    Frens::f_free(fil);
+    Frens::f_free(path);
+    if (!loaded)
+        ng_cd_bram_new(cdm.bram, kind, cdm.region);
+    uniSetRegion = -1;
+    int r;
+    bool a;
+    if (kind == NG_CD_BIOS_UNI && uniBramRead(&r, &a))
+    {
+        cdm.bram[3] = (uint8_t)((uniRegion << 4) | (cdm.bram[3] & 0x0f));
+        uniSetRegion = uniRegion;
+        uniSetArcade = arcadeMode;
+    }
+    bramGame = g;
+}
+
+// --- The rows of the settings menu --------------------------------------------
+// The cartridges': region, mode (and with the MVS the test button). A
+// disc's: the region, which its machine and the UniBIOS CD take at its start
+// as the cartridges' UniBIOS does. With discs on the card the discs' BIOS
+// as well; changed while a disc runs, it starts again with that BIOS.
+static int cdBiosGet()
+{
+    return cdBiosChoice;
+}
+static void cdBiosSet(int choice)
+{
+    if (choice != cdBiosChoice)
+    {
+        cdBiosChoice = choice;
+        cfgChanged = true;
+        if (cdOn)
+            systemChanged = true;
+    }
+}
+#define ROW_CD_BIOS {"CD BIOS", "BIOS for discs (/bios). Restarts disc", CD_BIOS_CHOICES, cdBiosChoiceNames, 0, cdBiosGet, cdBiosSet}
+// (in flash: the menu reads them where they are; the CD BIOS row last, left
+// out without discs)
+static const MenuEmulatorOption aesRows[] = {ROW_REGION, ROW_MODE, ROW_CD_BIOS};
+static const MenuEmulatorOption mvsRows[] = {ROW_REGION, ROW_MODE, ROW_TEST, ROW_CD_BIOS};
+static const MenuEmulatorOption discRows[] = {
+    {"Region", "The console's region. Restarts the disc", 3, regionNames, 0, regionGet, regionSet}, ROW_CD_BIOS};
+
+static void setSystemRows()
+{
+    const int cd = ndiscs > 0;
+    if (cdOn)
+        menuSetEmulatorOptions(discRows, 2);
+    else if (mvsLoaded)
+        menuSetEmulatorOptions(mvsRows, 3 + cd);
+    else
+        menuSetEmulatorOptions(aesRows, 2 + cd);
 }
 
 // --- The BIOS, in flash -----------------------------------------------------
@@ -3823,6 +4023,7 @@ struct CdBiosName
 {
     const char *file, *member;
 };
+// (cdBiosKinds: each one's CD_BIOS_ choice)
 static const CdBiosName cdBiosNames[] = {
     {"uni-bioscd.rom", nullptr},
     {"uni-bioscd*.zip", "uni-bioscd.rom"}, // the UniBIOS's own zip (uni-bioscd-33.zip)
@@ -3833,6 +4034,9 @@ static const CdBiosName cdBiosNames[] = {
     {"neocd.zip", "top-sp1.bin"}, // MAME's front and top loaders
     {"neocd.zip", "front-sp1.bin"},
 };
+static const uint8_t cdBiosKinds[] = {CD_BIOS_UNI, CD_BIOS_UNI, CD_BIOS_CDZ, CD_BIOS_CDZ,
+                                      CD_BIOS_TOP, CD_BIOS_FRONT, CD_BIOS_TOP, CD_BIOS_FRONT};
+static_assert(sizeof(cdBiosKinds) == sizeof(cdBiosNames) / sizeof(cdBiosNames[0]), "a kind each");
 
 struct CdBiosFile
 {
@@ -3965,10 +4169,17 @@ static const char *cdBiosReady(int g)
     DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
     FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
     CdBiosFile *b = (CdBiosFile *)Frens::f_malloc(sizeof(CdBiosFile));
-    const char *why = "There is no Neo Geo CD BIOS in " BIOSDIR ".";
+    static const char *const missing[CD_BIOS_CHOICES] = {
+        "There is no Neo Geo CD BIOS in " BIOSDIR ".", "There is no UniBIOS CD in " BIOSDIR ".",
+        "There is no CDZ BIOS in " BIOSDIR ".", "There is no top loader BIOS in " BIOSDIR ".",
+        "There is no front loader BIOS in " BIOSDIR "."};
+    const char *why = missing[cdBiosChoice];
     bool done = !(f && d && fno && b);
     for (int k = 0; !done && k < (int)(sizeof(cdBiosNames) / sizeof(cdBiosNames[0])) * 2; k++)
     {
+        if (cdBiosChoice != CD_BIOS_AUTO &&
+            cdBiosKinds[k % (int)(sizeof(cdBiosNames) / sizeof(cdBiosNames[0]))] != cdBiosChoice)
+            continue;
         if (!cdBiosFind(dirs[k / (int)(sizeof(cdBiosNames) / sizeof(cdBiosNames[0]))],
                         k % (int)(sizeof(cdBiosNames) / sizeof(cdBiosNames[0])), b, d, fno))
             continue;
@@ -4345,8 +4556,7 @@ static void cdReadBench()
 static const ngcd_io_t cdIo = {cdOpen, cdSize, cdReadAt, cdClose, cdAlloc, psramFree};
 
 // --- The machine ------------------------------------------------------------
-static ng_cd_t cdm;           // its RAM (PSRAM) while a disc runs
-static volatile bool cdOn = false; // a disc runs: core1 mixes its CD audio
+// (cdm and cdOn: before the memory card's code)
 // a frame's CD audio with its sound slot (postSound(), soundTask()), PSRAM
 #define CD_SLOTS 4
 static int16_t (*cdSlotAudio)[2 * NG_CD_AUDIO_FRAME_MAX] = nullptr;
@@ -4365,7 +4575,12 @@ static struct
 
 static void cdFree()
 {
+    bramSave();
+    bramGame = -1;
+    const bool was = cdOn;
     cdOn = false;
+    if (was)
+        setSystemRows();
     ngcd_disc_close();
     cdMapFree();
     psramFree(cdm.spr);
@@ -4435,6 +4650,7 @@ static void startDisc(int g)
     drawLoadingScreen(g);
     freePsramRegions(); // (the disc before too)
     auto fail = [&](const char *why) {
+        printf("%s not started: %s\n", gameTitle(g), why);
         cdFree();
         drawFailedScreen(g, why);
         state = State::Failed;
@@ -4495,7 +4711,7 @@ static void startDisc(int g)
     cdm.region = uniRegion; // the same codes
     cdm.disc = ngcd_disc();
     const int kind = ng_cd_bios_kind(cdBios);
-    ng_cd_bram_new(cdm.bram, kind, cdm.region);
+    bramLoad(g, kind);
     ng_set_backup_ram(nullptr);
     ng_set_dips(0);
     if (!ng_start_cd(&cdm))
@@ -4513,17 +4729,17 @@ static void startDisc(int g)
     for (int i = 0; i < CD_SLOTS; i++)
         cdSlotLen[i] = 0;
     cdOn = true;
+    setSystemRows();
     holdCore1(false);
     soundStart();
     running = g;
     writeLastGame(g);
-    uniSetRegion = -1;
     uniPending = false;
     uniPowerCycle = false;
     testHold = 0;
     static const char *const kindName[] = {"unknown", "front loader", "top loader", "CDZ", "UniBIOS CD"};
-    printf("Started %s (Neo Geo CD, %s BIOS, loads x%d, %d KB read ahead) in %lu ms; SRAM heap free %lu KB\n",
-           gameTitle(g), kindName[kind], NG_CD_LOAD_SPEED, NG_CD_READ_AHEAD / 1024, (unsigned long)((Frens::time_us() - t0) / 1000),
+    printf("Started %s (Neo Geo CD, %s BIOS, region %s, loads x%d, %d KB read ahead) in %lu ms; SRAM heap free %lu KB\n",
+           gameTitle(g), kindName[kind], regionWords[cdm.region], NG_CD_LOAD_SPEED, NG_CD_READ_AHEAD / 1024, (unsigned long)((Frens::time_us() - t0) / 1000),
            (unsigned long)(sramHeapFree() / 1024));
     screenClear(SCR_BG);
     state = State::Game;
@@ -4876,24 +5092,47 @@ static const uint16_t *carouselPicture(int g)
 
 // g's picture file opened, its header read: by its folder's name, else by
 // its MAME set's (Darksoft shortens a few names)
+static bool pictureFile(const char *name, char *path, size_t n)
+{
+    snprintf(path, n, PICTURES_DIR "/%c/%s.555", tolower((unsigned char)name[0]), name);
+    if (f_open(pics.fil, path, FA_READ) != FR_OK)
+        return false;
+    uint16_t wh[2] = {};
+    UINT br = 0;
+    if (f_read(pics.fil, wh, sizeof(wh), &br) == FR_OK && br == sizeof(wh) && wh[0] == CAROUSEL_PIC_W &&
+        wh[1] == CAROUSEL_PIC_H && f_size(pics.fil) == PIC_WORDS * sizeof(uint16_t))
+        return true;
+    printf("Pictures: %s is not a %dx%d picture\n", path, CAROUSEL_PIC_W, CAROUSEL_PIC_H);
+    f_close(pics.fil);
+    return false;
+}
+
+// a disc's: by its sheet's name (discSheet()), as tools/mkpictures.py --cd
+// names them
+static bool discPictureOpen(int g)
+{
+    const size_t n = sizeof(PICTURES_DIR) + FF_MAX_LFN + 8;
+    char *path = (char *)Frens::f_malloc(2 * n);
+    if (!path)
+        return false;
+    discSheet(g, path + n, n);
+    const bool ok = pictureFile(path + n, path, n);
+    Frens::f_free(path);
+    return ok;
+}
+
 static bool pictureOpen(int g)
 {
+    if (games[g].cd)
+        return discPictureOpen(g);
     const char *names[2] = {games[g].folder, games[g].id >= 0 ? ng_games[games[g].id].name : nullptr};
     for (const char *name : names)
     {
         if (!name || (name != names[0] && strcasecmp(name, names[0]) == 0))
             continue;
         char path[80];
-        snprintf(path, sizeof(path), PICTURES_DIR "/%c/%s.555", tolower((unsigned char)name[0]), name);
-        if (f_open(pics.fil, path, FA_READ) != FR_OK)
-            continue;
-        uint16_t wh[2] = {};
-        UINT br = 0;
-        if (f_read(pics.fil, wh, sizeof(wh), &br) == FR_OK && br == sizeof(wh) && wh[0] == CAROUSEL_PIC_W &&
-            wh[1] == CAROUSEL_PIC_H && f_size(pics.fil) == PIC_WORDS * sizeof(uint16_t))
+        if (pictureFile(name, path, sizeof(path)))
             return true;
-        printf("Pictures: %s is not a %dx%d picture\n", path, CAROUSEL_PIC_W, CAROUSEL_PIC_H);
-        f_close(pics.fil);
     }
     return false;
 }
@@ -7376,6 +7615,7 @@ static void processPerFrame()
         {
             memcardSave(); // Quit, USB drive mode or the power off after the menu: saved
             backupSave();
+            bramSave();
         }
         g_settings_visibility = (state == State::Game && ngames > 1) ? g_settings_visibility_tm_quit
                                                                       : g_settings_visibility_tm;
@@ -7515,7 +7755,10 @@ static void processPerFrame()
 #endif
         if (cpagerOn)
             cpagerService(); // the pages read handed over, the next ones (read ahead) given to the reader
-        memcardTick();
+        if (cdOn)
+            bramTick();
+        else
+            memcardTick();
         backupTick();
         uniTick();
         if (uniPowerCycle)

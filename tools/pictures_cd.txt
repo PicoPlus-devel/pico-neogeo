@@ -1,0 +1,26 @@
+# The carousel's pictures of Neo Geo CD discs (tools/mkpictures.py --cd):
+# one line per disc, the frame of its start that is taken as the picture
+# (usually the title screen), then the disc's .cue sheet's name without
+# ".cue" (Redump's names), which the board looks for the picture by. The
+# frame number counts from power-on, without input, as
+#   hosttest/ng_host cd <frame + 1> --cd-bios uni-bioscd-33.zip --disc <cue> --no-sound
+# runs it (UniBIOS CD 3.3). After " -- ", more of the harness's options for
+# that disc, such as a button pressed to answer a question at its start.
+#
+3840 Andro Dunos (France) (Unl)
+3000 Crossed Swords II (Japan) (En,Ja)
+3000 Double Dragon (USA) (En,Ja)
+3000 Fighter's History Dynamite ~ Karnov's Revenge (Japan) (En,Ja)
+2400 Flying Power Disc ~ Windjammers (Japan) (En,Ja)
+# asks whether its saves may be kept, at its first start: B (no)
+3600 Galaxy Fight - Universal Warriors (Japan) (En,Ja,Es) -- --keys 2400:20
+2400 King of Fighters '98, The - Dream Match Never Ends ~ The King of Fighters '98 - The Slugfest (Japan) (En,Ja)
+2400 Last Resort (Japan) (En,Ja)
+2400 League Bowling (Japan) (En,Ja)
+3000 Metal Slug (Japan) (En,Ja)
+2400 Pulstar (Japan)
+2160 Puzzle Bobble ~ Bust-a-Move (Japan) (En,Ja)
+3000 Ryuuko no Ken ~ Art of Fighting (Japan, USA) (En,Ja,Es)
+10080 Shinsetsu Samurai Spirits - Bushidou Retsuden (Japan)
+2880 Super Sidekicks - Tokuten-ou (Japan) (En,Ja)
+3000 Top Hunter - Roddy & Cathy (Japan) (En,Ja)
