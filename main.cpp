@@ -3453,6 +3453,11 @@ static struct
 static char cdNotes[640];
 static uint32_t cdNotesLen = 0;
 
+// The display's frame starts seen far from those counted on (noteSync()):
+// set aside, and taken as the display's frame having moved
+static uint32_t syncSetAside = 0, syncMoves = 0;
+static int32_t syncSetAsideErr = 0;
+
 static void cdNote(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void cdNote(const char *fmt, ...)
 {
@@ -3519,6 +3524,15 @@ static void fpsLogFrame(uint32_t work, bool drawn)
             cpst.holdMaxUs = 0; // (the longest hold of each line's 300 frames)
             syncAgeMax = syncErrMax = syncErrOldMax = 0;
             fplWaitLen = n < 0 ? 0 : n > 319 ? 319 : (uint32_t)n;
+        }
+        {
+            static uint32_t asideLast = 0, movesLast = 0;
+            if (syncSetAside != asideLast || syncMoves != movesLast)
+                cdNote("display: %lu frame starts set aside (last %ld us off), %lu times moved\n",
+                       (unsigned long)(syncSetAside - asideLast), (long)syncSetAsideErr,
+                       (unsigned long)(syncMoves - movesLast));
+            asideLast = syncSetAside;
+            movesLast = syncMoves;
         }
         fpsl = {};
         fpsl.holds0 = cpst.holds;
@@ -3962,7 +3976,8 @@ static const char *cdBiosReady(int g)
 // Each file read NG_CD_READ_AHEAD bytes at a time from a 512-byte boundary:
 // one command to the card for several of the drive's sectors (each read of
 // one cost ~1.8 ms, most of it the card's answer and FatFs's partial
-// sectors), the next ones then copied from PSRAM.
+// sectors), the next ones then copied from PSRAM. 0: each sector read as
+// asked, straight into the drive's buffer.
 #ifndef NG_CD_READ_AHEAD
 #define NG_CD_READ_AHEAD 8192
 #endif
@@ -3985,9 +4000,9 @@ static void *cdOpen(const char *path)
     CdFile *f = (CdFile *)Frens::f_malloc(sizeof(CdFile));
     if (!f)
         return nullptr;
-    f->ra = (uint8_t *)psramAlloc(NG_CD_READ_AHEAD);
+    f->ra = NG_CD_READ_AHEAD ? (uint8_t *)psramAlloc(NG_CD_READ_AHEAD) : nullptr;
     f->raLen = 0;
-    if (f->ra && f_open(&f->fil, path, FA_READ) == FR_OK)
+    if ((f->ra || !NG_CD_READ_AHEAD) && f_open(&f->fil, path, FA_READ) == FR_OK)
         return f;
     psramFree(f->ra);
     Frens::f_free(f);
@@ -4005,6 +4020,20 @@ static uint32_t cdReadAt(void *h, uint64_t off, void *dst, uint32_t len)
     uint8_t *const out = (uint8_t *)dst;
     uint32_t done = 0;
     cdReads.n++;
+    if (!NG_CD_READ_AHEAD)
+    {
+        const uint32_t t0 = time_us_32();
+        UINT br = 0;
+        const bool there = (uint64_t)f_tell(&f->fil) == off || f_lseek(&f->fil, (FSIZE_t)off) == FR_OK;
+        if (!there || f_read(&f->fil, dst, len, &br) != FR_OK)
+            br = 0;
+        const uint32_t t = time_us_32() - t0;
+        cdReads.blocks++;
+        cdReads.us += t;
+        if (t > cdReads.max)
+            cdReads.max = t;
+        return br;
+    }
     while (done < len)
     {
         const uint64_t at = off + done;
@@ -5539,6 +5568,11 @@ static uint32_t displayFrameNs()
 }
 #endif
 
+// a start this far from the one counted on is set aside (those seen are
+// within a few us), until a second agrees with it this closely
+#define SYNC_MOVED_US 50u
+#define SYNC_AGREE_US 100u
+
 // a display frame start seen as it happened (frame c's, at us)
 static void __not_in_flash_func(noteSync)(uint32_t c, uint32_t us)
 {
@@ -5557,6 +5591,42 @@ static void __not_in_flash_func(noteSync)(uint32_t c, uint32_t us)
             syncErrOldMax = (uint32_t)eo;
     }
 #endif
+    // A start seen far from those counted on: the display's frame has moved
+    // (its driver rebuilt the output, "HSTX resync performed!", after its
+    // frame counter had run fast for a while), or a look went wrong. It is
+    // set aside until a second one agrees with it; the frame's length is then
+    // measured afresh from there. (Before, a move left the length measured
+    // across it, some 60 us short, until the reference was renewed 100000
+    // frames later: the start counted on drifted by milliseconds and the rows
+    // were drawn as the display sent them, thin black lines across the
+    // picture, while the checks, counting on the same start, saw them in time.)
+    if (synced)
+    {
+        static bool moveSeen = false;
+        static uint32_t moveCount = 0, moveUs = 0;
+        const int32_t e = (int32_t)(us - displayStartUs(c));
+        if (e > (int32_t)SYNC_MOVED_US || e < -(int32_t)SYNC_MOVED_US)
+        {
+            const int32_t d = (int32_t)(c - moveCount);
+            const int32_t e2 =
+                (int32_t)(us - moveUs - (uint32_t)(int32_t)(((int64_t)d * DISPLAY_FRAME_NS) / 1000));
+            if (!moveSeen || d <= 0 || e2 > (int32_t)SYNC_AGREE_US || e2 < -(int32_t)SYNC_AGREE_US)
+            {
+                moveSeen = true;
+                moveCount = c;
+                moveUs = us;
+                syncSetAside++;
+                syncSetAsideErr = e;
+                return;
+            }
+            moveSeen = false;
+            refSet = false;
+            frameNs = DISPLAY_FRAME_NS;
+            syncMoves++;
+        }
+        else
+            moveSeen = false;
+    }
     if (!refSet || c - refCount > 100000u)
     {
         refSet = true;
@@ -6843,6 +6913,111 @@ static void chooserFrame(uint32_t a)
     picturesRead();
 }
 
+#if NG_FPS_LOG && !NG_FRAME_STATS && NG_FORCE_RESYNC && HSTX && !FRENS_LCD
+extern "C" void video_output_request_resync(void); // pico_hdmi (video_output.h)
+#endif
+
+#if NG_FPS_LOG && !NG_FRAME_STATS && NG_FB_CHECK
+// The picture checked after each frame (NG_FB_CHECK, a measuring build): a
+// row of one colour between two rows mostly of others (a stripe) counted; the
+// picture at frame NG_FB_CHECK and the first frames with a stripe sent whole
+// over the UART, its rows in base64 (the game waits meanwhile, ~17 s a
+// picture), to compare with hosttest/ng_host's frames of the same number.
+static uint32_t fbStripes, fbStripeFrames, fbSent, fbLastSent = ~0u, fbChecked;
+static int fbRows[4], fbRowsN;
+static char *fbB64; // a row's line (PSRAM)
+
+static void fbSend(uint32_t frame)
+{
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!fbB64)
+        fbB64 = (char *)psramAlloc(1024);
+    if (!fbB64)
+        return;
+#if defined(PICO_DEFAULT_UART)
+    // the line going out first, whole
+    uart_inst_t *const uu = uart_get_instance(PICO_DEFAULT_UART);
+    while (fplAt < fplLen)
+    {
+        while (!uart_is_writable(uu))
+            tight_loop_contents();
+        uart_get_hw(uu)->dr = (uint8_t)fplLine[fplAt++];
+    }
+#endif
+    printf("fb begin %lu %d %d\n", (unsigned long)frame, NG_W, NG_H);
+    for (int y = 0; y < NG_H; y++)
+    {
+        const uint8_t *p = (const uint8_t *)fbLine(PIC_Y + y);
+        char *o = fbB64;
+        for (int i = 0; i < NG_W * 2; i += 3)
+        {
+            const uint32_t v = (uint32_t)p[i] << 16 | (uint32_t)(i + 1 < NG_W * 2 ? p[i + 1] : 0) << 8 |
+                               (i + 2 < NG_W * 2 ? p[i + 2] : 0);
+            *o++ = b64[v >> 18 & 63];
+            *o++ = b64[v >> 12 & 63];
+            *o++ = i + 1 < NG_W * 2 ? b64[v >> 6 & 63] : '=';
+            *o++ = i + 2 < NG_W * 2 ? b64[v & 63] : '=';
+        }
+        *o = 0;
+        printf("fb %lu %d %s\n", (unsigned long)frame, y, fbB64);
+    }
+    printf("fb end %lu\n", (unsigned long)frame);
+}
+
+static void fbCheckFrame()
+{
+    const uint32_t frame = cdOn ? cdLoad.frame : frameCount;
+    if (!drawing)
+        return; // (the picture before stays)
+    fbChecked++;
+    int found = 0;
+    const uint16_t *prev = fbLine(PIC_Y), *row = fbLine(PIC_Y + 1);
+    for (int y = 1; y < NG_H - 1; y++)
+    {
+        const uint16_t *next = fbLine(PIC_Y + y + 1);
+        const uint16_t v = row[0];
+        int x = 1;
+        while (x < NG_W && row[x] == v)
+            x++;
+        if (x == NG_W)
+        {
+            int a = 0, b = 0;
+            for (int i = 0; i < NG_W; i++)
+            {
+                a += prev[i] != v;
+                b += next[i] != v;
+            }
+            if (a >= NG_W / 4 && b >= NG_W / 4)
+            {
+                found++;
+                if (fbRowsN < 4)
+                    fbRows[fbRowsN++] = y;
+            }
+        }
+        prev = row;
+        row = next;
+    }
+    fbStripes += (uint32_t)found;
+    fbStripeFrames += found > 0;
+    if ((frame == NG_FB_CHECK || (found && fbSent < 5 && (fbLastSent == ~0u || frame - fbLastSent >= 600))) &&
+        frame != fbLastSent)
+    {
+        fbSend(frame);
+        fbSent++;
+        fbLastSent = frame;
+    }
+    if (frame % 300 == 150)
+    {
+        cdNote("fb check frame %lu: %lu stripes in %lu of %lu frames drawn (rows %d %d %d %d)\n",
+               (unsigned long)frame, (unsigned long)fbStripes, (unsigned long)fbStripeFrames,
+               (unsigned long)fbChecked, fbRowsN > 0 ? fbRows[0] : -1, fbRowsN > 1 ? fbRows[1] : -1,
+               fbRowsN > 2 ? fbRows[2] : -1, fbRowsN > 3 ? fbRows[3] : -1);
+        fbStripes = fbStripeFrames = fbChecked = 0;
+        fbRowsN = 0;
+    }
+}
+#endif
+
 static void processPerFrame()
 {
     if (state == State::Game)
@@ -7033,6 +7208,19 @@ static void processPerFrame()
             }
         }
         ng_run_frame(in);
+#if NG_FPS_LOG && !NG_FRAME_STATS && NG_FB_CHECK
+        fbCheckFrame();
+#endif
+#if NG_FPS_LOG && !NG_FRAME_STATS && NG_FORCE_RESYNC && HSTX && !FRENS_LCD
+        // a measuring build: the display's output rebuilt every NG_FORCE_RESYNC
+        // frames, as its driver does when it falls out of step (the pacing
+        // must follow its frame's new start)
+        if (frameCount % NG_FORCE_RESYNC == NG_FORCE_RESYNC / 2)
+        {
+            video_output_request_resync();
+            cdNote("display: output rebuilt on purpose at frame %lu\n", (unsigned long)frameCount);
+        }
+#endif
 #if NG_FRAME_STATS
         const uint32_t tRun = time_us_32();
 #endif
@@ -7102,6 +7290,12 @@ int main()
         clockKHz = flashParams->cpuFreqKHz;
         voltage = flashParams->voltage;
     }
+#if NG_FORCE_OVERCLOCK
+    // a measuring build at 504 MHz whatever FlashParams hold (they are not
+    // written, so the settings stay as they are)
+    clockKHz = NG_OVERCLOCK_KHZ;
+    voltage = NG_OVERCLOCK_VOLTAGE;
+#endif
     Frens::setClocksAndStartStdio(clockKHz, voltage);
 
     printf("==========================================================================================\n");

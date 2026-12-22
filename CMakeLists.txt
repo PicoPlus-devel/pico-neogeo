@@ -193,6 +193,23 @@ endif()
 if(NG_CD_LOAD_SPEED)
     target_compile_definitions(${projectname} PRIVATE NG_CD_LOAD_SPEED=${NG_CD_LOAD_SPEED})
 endif()
+# With NG_FPS_LOG: -DNG_CD_READ_AHEAD=bytes (0: each sector read as asked), and
+# -DNG_FB_CHECK=frame counts stripes in the picture after each frame and sends
+# the picture of that frame, and the first ones with a stripe, over the UART.
+if(DEFINED NG_CD_READ_AHEAD)
+    target_compile_definitions(${projectname} PRIVATE NG_CD_READ_AHEAD=${NG_CD_READ_AHEAD})
+endif()
+if(NG_FB_CHECK)
+    target_compile_definitions(${projectname} PRIVATE NG_FB_CHECK=${NG_FB_CHECK})
+endif()
+# -DNG_FORCE_RESYNC=frames: the display's output rebuilt that often (HDMI)
+if(NG_FORCE_RESYNC)
+    target_compile_definitions(${projectname} PRIVATE NG_FORCE_RESYNC=${NG_FORCE_RESYNC})
+endif()
+# -DNG_FORCE_OVERCLOCK=1: a measuring build at 504 MHz without touching the settings
+if(NG_FORCE_OVERCLOCK)
+    target_compile_definitions(${projectname} PRIVATE NG_FORCE_OVERCLOCK=1)
+endif()
 # With NG_FRAME_STATS, -DNG_AUTOPLAY=1 presses buttons as hosttest/ng_host
 # --start 1800 --play 1900 does (coin and start, then play), for a run
 # without anyone at the controls.
