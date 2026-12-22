@@ -5026,12 +5026,16 @@ static void startGame(int g)
 // 128x96) with the title beside it. The pictures are the card's artwork,
 // where pico_shared's emulators keep theirs (menu.cpp, ARTWORKFILE): a file
 // a game, /metadata/neogeo/images/128/<c>/<set>.555, which
-// tools/mkpictures.py makes from your own ROMs. A few at a time are kept in
-// PSRAM, read a piece a frame as the carousel asks for them. A game without
-// a file shows the placeholder (neogeo/ng_placeholder.h); without the folder
-// there are no pictures at all.
+// tools/mkpictures.py makes from your own ROMs; a Neo Geo CD disc's
+// /metadata/neogeocd/images/128/<c>/<cue sheet's name>.555 (a folder of its
+// own: ngoTool v0.1.2 takes only names of letters, digits and _ - . in
+// /metadata/neogeo). A few at a time are kept in PSRAM, read a piece a frame
+// as the carousel asks for them. A game without a file shows the placeholder
+// (neogeo/ng_placeholder.h); without either folder there are no pictures at
+// all.
 // ---------------------------------------------------------------------------
 #define PICTURES_DIR "/metadata/neogeo/images/128"
+#define CD_PICTURES_DIR "/metadata/neogeocd/images/128"
 #define PIC_WORDS (2 + CAROUSEL_PIC_W * CAROUSEL_PIC_H) // {w, h, pixels}, as the files hold them
 #define PIC_SLOTS 8 // the carousel shows four at most
 #define PIC_WANTS 4
@@ -5073,7 +5077,8 @@ static void picturesOpen()
     for (int s = 0; s < PIC_SLOTS; s++)
         pics.game[s] = -1;
     FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
-    const bool found = fno && f_stat(PICTURES_DIR, fno) == FR_OK && (fno->fattrib & AM_DIR);
+    const bool found = fno && ((f_stat(PICTURES_DIR, fno) == FR_OK && (fno->fattrib & AM_DIR)) ||
+                               (ndiscs && f_stat(CD_PICTURES_DIR, fno) == FR_OK && (fno->fattrib & AM_DIR)));
     Frens::f_free(fno);
     pics.on = found;
     if (pics.on)
@@ -5083,9 +5088,9 @@ static void picturesOpen()
         if (!pics.fil || !pics.mem)
             picturesClose();
     }
-    printf("Pictures: %s\n", pics.on ? PICTURES_DIR
-                              : found ? "none, no room for them (" PICTURES_DIR ")"
-                                      : "none, no " PICTURES_DIR);
+    printf("Pictures: %s\n", pics.on ? PICTURES_DIR ", " CD_PICTURES_DIR
+                              : found ? "none, no room for them"
+                                      : "none, no " PICTURES_DIR " or " CD_PICTURES_DIR);
 }
 
 // The carousel asks while it draws: the picture if it is here, else nothing
@@ -5112,9 +5117,9 @@ static const uint16_t *carouselPicture(int g)
 
 // g's picture file opened, its header read: by its folder's name, else by
 // its MAME set's (Darksoft shortens a few names)
-static bool pictureFile(const char *name, char *path, size_t n)
+static bool pictureFile(const char *dir, const char *name, char *path, size_t n)
 {
-    snprintf(path, n, PICTURES_DIR "/%c/%s.555", tolower((unsigned char)name[0]), name);
+    snprintf(path, n, "%s/%c/%s.555", dir, tolower((unsigned char)name[0]), name);
     if (f_open(pics.fil, path, FA_READ) != FR_OK)
         return false;
     uint16_t wh[2] = {};
@@ -5131,12 +5136,12 @@ static bool pictureFile(const char *name, char *path, size_t n)
 // names them
 static bool discPictureOpen(int g)
 {
-    const size_t n = sizeof(PICTURES_DIR) + FF_MAX_LFN + 8;
+    const size_t n = sizeof(CD_PICTURES_DIR) + FF_MAX_LFN + 8;
     char *path = (char *)Frens::f_malloc(2 * n);
     if (!path)
         return false;
     discSheet(g, path + n, n);
-    const bool ok = pictureFile(path + n, path, n);
+    const bool ok = pictureFile(CD_PICTURES_DIR, path + n, path, n);
     Frens::f_free(path);
     return ok;
 }
@@ -5151,7 +5156,7 @@ static bool pictureOpen(int g)
         if (!name || (name != names[0] && strcasecmp(name, names[0]) == 0))
             continue;
         char path[80];
-        if (pictureFile(name, path, sizeof(path)))
+        if (pictureFile(PICTURES_DIR, name, path, sizeof(path)))
             return true;
     }
     return false;

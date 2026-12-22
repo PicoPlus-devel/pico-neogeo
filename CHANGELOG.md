@@ -1,8 +1,8 @@
 # pico-neogeo
 
-**v0.1.2** extends the volume setting to the audio jack of the Olimex RP2040-PICO-PC, and lets ngoTool install the carousel pictures right away.
+**v0.2** adds the Neo Geo CD: its discs are played from the SD card, together with the cartridge games.
 
-An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system, for RP2350 boards with HDMI output, and for LCD screens, starting with the Fruit Jam Touch Deck.
+An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system or the Neo Geo CD, for RP2350 boards with HDMI output, and for LCD screens, starting with the Fruit Jam Touch Deck.
 
 # General Info
 
@@ -13,9 +13,18 @@ An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system
 > [!IMPORTANT]
 > An **RP2350** board with HSTX video output **and 8 MB of PSRAM** is required: the Adafruit Fruit Jam (also with the Fruit Jam Touch Deck), a Pimoroni Pico Plus 2, the Murmulator M2, the Olimex RP2040-PICO-PC with a Pico Plus 2, the Pico Computer 3 or the PCB for the Waveshare RP2350-PiZero (with an 8 MB PSRAM chip soldered on). The larger games also need **16 MB of flash**, which the Fruit Jam, the Pico Plus 2 and the RP2350-PiZero have; the Murmulator M2 and the Pico Computer 3 can be fitted with it. The original RP2040 (Pico 1) and boards without PSRAM, such as the Raspberry Pi Pico 2, are not supported.
 >
-> No game or BIOS data is included. The games need the UniBIOS (`uni-bios.rom`, or the zip that contains it) in `/bios/` on the SD card.
+> No game or BIOS data is included. The games need the UniBIOS (`uni-bios.rom`, or the zip that contains it) in `/bios/` on the SD card. Neo Geo CD discs need a Neo Geo CD BIOS there, such as the UniBIOS CD (`uni-bioscd.rom`).
 
 # Changelog
+
+## v0.2
+
+- **Neo Geo CD.** Discs in `/roms/neogeocd`, as a `.cue` sheet with its `.bin` or `.wav` files (Redump's sets, for example), are listed together with the cartridge games and played from the SD card. They need a Neo Geo CD BIOS in `/bios`: the UniBIOS CD, or the BIOS of the CDZ, the top loader or the front loader. The games load at the speed of the console's drive, play their music from the disc's audio tracks, and keep their saves in `/SAVES/NEOCD`, in the format of RetroArch's Geolith core. The settings menu has a new *CD BIOS* entry; the *Region* entry applies to the discs as well. The discs tested play at full speed, except The King of Fighters '98, which drops some frames in its fights. Tested on the Fruit Jam. See [Neo Geo CD](https://github.com/PicoPlus-devel/pico-neogeo#neo-geo-cd) in the readme.
+- **Game list.** With both cartridge games and discs on the card, Select switches the list between all games, the cartridge games only and the discs only.
+- **Carousel pictures.** `NeoGeoMetadata.zip` also holds the pictures of 16 Neo Geo CD discs, in the folder `Metadata/neogeocd`. Unpack the zip to the root of the SD card to install them; ngoTool installs the cartridge pictures only.
+- **Picture.** After the HDMI output had dropped out for a moment, thin black lines could appear across the picture and stay for many minutes. They no longer do, and such drop-outs have become less likely.
+- **ngoTool: CD BIOS.** On an SD card with `/roms/neogeocd`, ngoTool also checks for a Neo Geo CD BIOS and offers to download the UniBIOS CD.
+- **pico-bootLoader.** updateAll also downloads the UniBIOS CD when BIOS files are selected.
 
 ## v0.1.2
 
@@ -25,10 +34,6 @@ An emulator of the SNK Neo-Geo, as the AES home console or the MVS arcade system
 - **ngoTool: BIOS.** When an SD card that lacks the BIOS files is chosen, ngoTool now offers right away to download them, as it does at startup.
 - **pico-bootLoader.** On a board without PSRAM, [pico-bootLoader](https://github.com/PicoPlus-devel/pico-bootLoader) leaves the emulator out of its menu.
 
-## v0.1.1
-
-- **PCB for the Waveshare RP2350-PiZero.** The emulator now runs on a PCB for the Waveshare RP2350-PiZero, designed by Liu Szuping: HDMI, sound through HDMI or the audio jack, a USB controller on the PIO-USB port, NES and SNES controller ports, and a socket for an ESP32 module that connects Bluetooth controllers through [BlueRetro](https://github.com/darthcloud/blueretro). An 8 MB PSRAM chip must be soldered onto the RP2350-PiZero. The PCB design is not yet available. See [Supported hardware](https://github.com/PicoPlus-devel/pico-neogeo#supported-hardware). **Known issue:** on this board, some TVs and monitors lose the picture for a few seconds at a time during play; others show it without interruption. This is a limitation of the RP2350-PiZero at 384 MHz, the clock this emulator needs.
-
 ## previous changes
 
 See [HISTORY.md](https://github.com/PicoPlus-devel/pico-neogeo/blob/main/HISTORY.md)
@@ -36,7 +41,7 @@ See [HISTORY.md](https://github.com/PicoPlus-devel/pico-neogeo/blob/main/HISTORY
 <a name="downloads___"></a>
 ## Downloads by configuration
 
-The carousel pictures: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip). Unpack it to the root of the SD card; it holds the folder `Metadata/neogeo`.
+The carousel pictures: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`.
 
 The PC converter: [ngoTool.exe](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngoTool.exe) for Windows, [ngotool.pyz](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngotool.pyz) for Python 3.8 or later.
 

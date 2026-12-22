@@ -33,7 +33,10 @@ discs as the board's /roms/neogeocd does (a .cue sheet there, or one in each
 of its folders), <cdbios> is the CD BIOS the frames were chosen with
 (uni-bioscd-33.zip). A disc's picture is <outdir>/images/128/<c>/<sheet>.555,
 <sheet> its .cue sheet's name without ".cue" (Redump's), which the board
-looks for it by; <c> that name's first character in lower case.
+looks for it by; <c> that name's first character in lower case. Copy
+<outdir> to /metadata/neogeocd on the SD card: the discs have a folder of
+their own, as their names hold spaces and brackets, which ngoTool v0.1.2
+does not take in /metadata/neogeo.
 """
 import argparse
 import concurrent.futures
