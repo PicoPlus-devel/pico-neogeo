@@ -973,6 +973,7 @@ void m68k_set_cpu_type(unsigned int cpu_type)
 #define NG_SPIN_MARGIN 256
 
 static int count_loop_skip(uint16_t *p, uint16_t old);
+static __attribute__((noinline)) int reg_loop_skip(void);
 
 uint32_t ng_m68k_changes; /* the I/O written, and what changes with the time read */
 ng_m68k_wlog_t ng_m68k_wlog; /* the words of RAM written since the last check */
@@ -1056,6 +1057,12 @@ void NG_M68K_HOT(ng_m68k_spin_check)(void)
 			spin.valid = 0;
 			return;
 		}
+	}
+	if (spin.valid && same_mem && spin.pc == REG_PC && spin.changes == ng_m68k_changes && spin.sr == sr &&
+	    reg_loop_skip())
+	{
+		spin.valid = 0;
+		return;
 	}
 	if (spin.valid && spin.pc == REG_PC)
 	{
@@ -1207,6 +1214,126 @@ static int NG_M68K_HOT(count_loop_skip)(uint16_t *p, uint16_t old)
 	if (turns > 0)
 	{
 		*p = (uint16_t)(*p + (uint)turns * d);
+		USE_CYCLES(turns * period);
+		ng_m68k_spins++;
+	}
+	return 1;
+}
+
+/* pico-neogeo: the UniBIOS CD waits for the drive (KOF '98's loads, most of
+ * their frames) in a loop with a time-out:
+ *     loop: tst.b  (wait,a5)
+ *           beq.b  done
+ *           subq.l #1,d1
+ *           beq.w  timeout
+ *           cmp.w  (count,a5),d0
+ *           beq.b  loop
+ * A turn writes nothing and leaves the registers as they were but for the
+ * counter, one less. The counter decides only at the BEQ right after the
+ * SUBQ, when it reaches 0, and only a TST or CMP sets the flags for the
+ * other branches. So the whole turns that fit pass at once, as many as
+ * leave the counter at 1 or more: their number taken off it, their cycles
+ * off the budget (a SUBQ from 2 or more leaves X clear, as the turn did).
+ * The loop is checked instruction by instruction: TST, CMP and CMPI of
+ * memory (not of the counter), Bcc and the one SUBQ #1. */
+static __attribute__((noinline)) int reg_loop_body_ok(uint pc, uint after, uint n, uint *is_long)
+{
+	uint at = pc;
+	int subq = 0;
+	int flags = 0; /* 0 not known, 1 from a TST or CMP, 2 from the SUBQ, 3 the SUBQ's after its BEQ */
+	while (at < after)
+	{
+		const uint op = ng_m68k_fetch16(at);
+		const uint sz = (op >> 6) & 3;
+		uint len;
+		if ((op & 0xff38) == 0x4a28 && sz != 3)
+			len = 4, flags = 1; /* tst.s (d16,An) */
+		else if (op == 0x4a39 || op == 0x4a79 || op == 0x4ab9)
+			len = 6, flags = 1; /* tst.s (xxx).l */
+		else if ((op & 0xf138) == 0xb028 && sz != 3 && ((op >> 9) & 7) != n)
+			len = 4, flags = 1; /* cmp.s (d16,An),Dm */
+		else if ((op & 0xf13f) == 0xb039 && sz != 3 && ((op >> 9) & 7) != n)
+			len = 6, flags = 1; /* cmp.s (xxx).l,Dm */
+		else if ((op & 0xff38) == 0x0c28 && sz != 3)
+			len = sz == 2 ? 8 : 6, flags = 1; /* cmpi.s #x,(d16,An) */
+		else if ((op & 0xff3f) == 0x0c39 && sz != 3)
+			len = sz == 2 ? 10 : 8, flags = 1; /* cmpi.s #x,(xxx).l */
+		else if (op == (0x5380u | n) || op == (0x5340u | n))
+		{
+			/* subq.l/subq.w #1,Dn */
+			if (subq)
+				return 0;
+			subq = 1;
+			*is_long = (op & 0x80) != 0;
+			len = 2, flags = 2;
+		}
+		else if ((op & 0xf000) == 0x6000 && (op & 0x0f00) != 0x0100 && (op & 0xff) != 0xff)
+		{
+			/* Bcc (not BSR), 8- or 16-bit displacement */
+			const uint cond = (op >> 8) & 15;
+			if (flags == 2 && cond == 7)
+				flags = 3; /* the time-out's BEQ */
+			else if (cond != 0 && flags != 1)
+				return 0; /* (BRA reads no flags) */
+			len = (op & 0xff) ? 2 : 4;
+		}
+		else
+			return 0;
+		at += len;
+	}
+	return at == after && subq && flags != 2;
+}
+
+/* (in flash: it runs a few times a frame, when a loop is entered) */
+static __attribute__((noinline)) int reg_loop_skip(void)
+{
+	/* one register differs, a data register */
+	int n = -1;
+	for (int i = 0; i < 16; i++)
+		if (spin.dar[i] != REG_DA[i])
+		{
+			if (n >= 0 || i >= 8)
+				return 0;
+			n = i;
+		}
+	if (n < 0)
+		return 0;
+	const uint now = REG_DA[n], was = spin.dar[n];
+	if ((now & 0xffff) != ((was - 1) & 0xffff))
+		return 0; /* not one less */
+	/* the branch just run: Bcc with an 8-bit displacement, back to the loop */
+	const uint after = REG_PC;
+	if (after < 16 || !(after < 0x200000 || (after >= 0xc00000 && after < 0xd00000)))
+		return 0; /* the program or the BIOS */
+	const uint br = ng_m68k_fetch16(after - 2);
+	if ((br & 0xf000) != 0x6000 || (br & 0xff) == 0 || (br & 0xff) == 0xff)
+		return 0;
+	const uint pc = after + (uint)(int)(int8_t)(br & 0xff);
+	if (pc >= after || after - pc > 64)
+		return 0;
+	uint is_long = 0;
+	if (!reg_loop_body_ok(pc, after, (uint)n, &is_long))
+		return 0;
+	if (is_long ? now != was - 1 : ((now ^ was) & 0xffff0000u) != 0)
+		return 0;
+	const uint left = is_long ? now : (now & 0xffff);
+	const sint period = spin.cycles - GET_CYCLES();
+	if (period <= 0)
+		return 0;
+	/* the loop it is: no failure, whether or not turns fit now */
+	if (spin_fail_pc == after)
+	{
+		spin_fail_backoff = 1;
+		spin_fail_wait = 0;
+	}
+	sint turns = (GET_CYCLES() - NG_SPIN_MARGIN) / period;
+	if (left < 2)
+		turns = 0;
+	else if (turns > 0 && (uint)turns > left - 1)
+		turns = (sint)(left - 1);
+	if (turns > 0)
+	{
+		REG_DA[n] = is_long ? now - (uint)turns : (now & 0xffff0000u) | ((now - (uint)turns) & 0xffff);
 		USE_CYCLES(turns * period);
 		ng_m68k_spins++;
 	}
