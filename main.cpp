@@ -83,6 +83,7 @@ bi_decl(bi_program_feature("requires:psram"));
 #include "ng_synth.h"
 #include "ng_vcache.h"
 #include "ng_placeholder.h"
+#include "ngcd_disc.h"
 #include "ngmame.h"
 #include "ngo.h"
 #include "sdstream.h"
@@ -360,6 +361,8 @@ struct Game
     uint32_t vbSplit; // a Darksoft folder without vromb0: V-B from here in vroma0 (ngo_vb_split()), 0: none
     uint32_t p1Ofs;   // a Darksoft folder with prom1: the program from here in it (prom's size), 0: none
     uint32_t neoOfs[R_COUNT]; // its regions in that file
+    bool cd;                  // a Neo Geo CD disc (scanDiscs()): discPath[disc]; folder a hash of it
+    uint8_t disc;
 };
 static Game *games = nullptr; // MAX_GAMES of them, in PSRAM
 static int ngames = 0;
@@ -1918,8 +1921,49 @@ static void drawLoadingScreen(int g)
 // ---------------------------------------------------------------------------
 // The game chosen last: LASTSET.TXT holds its set's name.
 // ---------------------------------------------------------------------------
+#ifdef NG_FORCE_DISC
+// A build for timing on the board (CMake NG_FORCE_DISC "a|b|=set"): the
+// first Neo Geo CD disc whose title holds a, then (with NG_AUTOPLAY, each
+// after its NG_TOUR_FRAMES) b's, then the cartridge set's, NG_TOUR_CART_FRAMES.
+// The place in the list is kept in watchdog scratch 2 across a restart after
+// a copy into flash.
+#ifndef NG_TOUR_FRAMES
+#define NG_TOUR_FRAMES 13500
+#endif
+#ifndef NG_TOUR_CART_FRAMES
+#define NG_TOUR_CART_FRAMES 7200
+#endif
+#define TOUR_MARK 0x54000000u
+static int tourAt = 0;
+
+// the game of the list's k-th entry, or -1
+static int tourGame(int k)
+{
+    const char *p = NG_FORCE_DISC;
+    for (int i = 0; i < k && p; i++)
+        if ((p = strchr(p, '|')) != nullptr)
+            p++;
+    if (!p || !*p)
+        return -1;
+    char w[40];
+    snprintf(w, sizeof(w), "%.*s", (int)strcspn(p, "|"), p);
+    for (int g = 0; g < ngames; g++)
+        if (w[0] == '=' ? !games[g].cd && strcasecmp(gameSet(g), w + 1) == 0
+                        : games[g].cd && hasWord(gameTitle(g), w))
+            return g;
+    return -2;
+}
+#endif
+
 static int readLastGame()
 {
+#ifdef NG_FORCE_DISC
+    {
+        const int g = tourGame(tourAt);
+        if (g >= 0)
+            return g;
+    }
+#endif
 #ifdef NG_FORCE_SET
     // a build for timing on the board (CMake NG_FORCE_SET): this game,
     // whatever was played last
@@ -3121,8 +3165,11 @@ static bool cardOn = false;
 
 static uint16_t *cartRam; // the PVC's RAM (NG_CART_RAM_WORDS), PSRAM, while its game is loaded
 
+static void cdFree(); // the Neo Geo CD's (below)
+
 static void freePsramRegions()
 {
+    cdFree();
     for (int r = 0; r < R_COUNT; r++)
     {
         psramFree(psramRegion[r]);
@@ -3400,6 +3447,28 @@ static struct
     uint32_t holds, holdUs, holdMaxUs, gaveUp, posted, failed, undrawn;
 } cpst;
 
+// Lines about the Neo Geo CD's loads and reads (cdNote()): printed at once in
+// a normal build; with NG_FPS_LOG they wait for the frame rate's line to be
+// out and go the same way, so that the two do not mix
+static char cdNotes[640];
+static uint32_t cdNotesLen = 0;
+
+static void cdNote(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void cdNote(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+#if NG_FPS_LOG && !NG_FRAME_STATS
+    const uint32_t room = sizeof(cdNotes) - cdNotesLen;
+    const int n = room > 1 ? vsnprintf(cdNotes + cdNotesLen, room, fmt, ap) : 0;
+    if (n > 0)
+        cdNotesLen += (uint32_t)n < room ? (uint32_t)n : room - 1;
+#else
+    vprintf(fmt, ap);
+#endif
+    va_end(ap);
+}
+
 #if NG_FPS_LOG && !NG_FRAME_STATS
 // The frame rate's line (NG_FPS_LOG): counted per frame, printed every 300
 // frames from a line in PSRAM a few characters a frame (the UART's FIFO).
@@ -3410,6 +3479,8 @@ static struct
 } fpsl;
 static char *fplLine;
 static uint32_t fplAt, fplLen;
+static char *fplWait;      // the next line, made while another goes out (sent before cdNote()'s)
+static uint32_t fplWaitLen;
 // the display frame starts counted on against those seen (noteSync()): the
 // largest gap in frames, and the error now and with 16683 us a frame (as
 // before); the rows drawn past their deadline (the row hooks)
@@ -3426,14 +3497,16 @@ static void fpsLogFrame(uint32_t work, bool drawn)
     frameCount++;
     if (!fplLine)
         fplLine = (char *)Frens::f_malloc(320);
+    if (!fplWait)
+        fplWait = (char *)Frens::f_malloc(320);
     if (fpsl.frames == 300)
     {
         const uint32_t u = hstx_di_queue_get_underrun_count();
-        if (fplLine && fplAt == fplLen)
+        if (fplLine && fplWait)
         {
             const uint32_t torn = tornRowsLog;
             static uint32_t tornLast = 0;
-            const int n = snprintf(fplLine, 320,
+            const int n = snprintf(fplWait, 320,
                                    "fps: frame %lu, drawn %lu of 300, late %lu, dropped %lu, core0 us avg %lu max %lu, holds %lu (%lu ms, longest %lu ms), undrawn %lu, underruns %lu; torn rows %lu; starts seen at most %lu frames apart, off by %lu us (%lu with 16683 us), frame %lu ns\r\n",
                                    (unsigned long)frameCount, (unsigned long)fpsl.drawn, (unsigned long)fpsl.late,
                                    (unsigned long)fpsl.dropped, (unsigned long)(fpsl.workSum / 300),
@@ -3445,14 +3518,35 @@ static void fpsLogFrame(uint32_t work, bool drawn)
             tornLast = torn;
             cpst.holdMaxUs = 0; // (the longest hold of each line's 300 frames)
             syncAgeMax = syncErrMax = syncErrOldMax = 0;
-            fplLen = n < 0 ? 0 : n > 319 ? 319 : (uint32_t)n;
-            fplAt = 0;
+            fplWaitLen = n < 0 ? 0 : n > 319 ? 319 : (uint32_t)n;
         }
         fpsl = {};
         fpsl.holds0 = cpst.holds;
         fpsl.holdUs0 = cpst.holdUs;
         fpsl.undrawn0 = cpst.undrawn;
         fpsl.underruns0 = u;
+    }
+    if (fplLine && fplAt == fplLen && fplWaitLen)
+    {
+        memcpy(fplLine, fplWait, fplWaitLen);
+        fplLen = fplWaitLen;
+        fplAt = 0;
+        fplWaitLen = 0;
+    }
+    if (fplLine && fplAt == fplLen && cdNotesLen)
+    {
+        // the CD's next line (cdNote())
+        uint32_t n = 0;
+        while (n < cdNotesLen && n < 317 && cdNotes[n] != '\n')
+            n++;
+        memcpy(fplLine, cdNotes, n);
+        const uint32_t used = n < cdNotesLen ? n + 1 : n;
+        memmove(cdNotes, cdNotes + used, cdNotesLen - used);
+        cdNotesLen -= used;
+        fplLine[n] = '\r';
+        fplLine[n + 1] = '\n';
+        fplLen = n + 2;
+        fplAt = 0;
     }
 #if defined(PICO_DEFAULT_UART)
     uart_inst_t *const uu = uart_get_instance(PICO_DEFAULT_UART);
@@ -3535,8 +3629,652 @@ static void __not_in_flash_func(cpagerHold)()
         cpst.holdMaxUs = us;
 }
 
+// ---------------------------------------------------------------------------
+// The Neo Geo CD (neogeo/ng_cd.c): a disc is a .cue sheet with its tracks
+// (ngcd_disc.c), in CDROOT or in a folder of its own there, listed with the
+// cartridges (scanDiscs()). Its BIOS - the UniBIOS CD, else the CDZ's, the
+// top or the front loader's - is copied into flash once, at the top of the
+// games' room: a cartridge's copy that reaches it writes over it, and it is
+// copied again (its CRC tells). The machine's RAM (7.3 MB: the program, the
+// sprites' graphics, the samples, the Z80's, the fix layer's, the drive's
+// buffer) is in PSRAM. The sectors are read through FatFs on core0 as the
+// drive reads them; the CD audio goes with each frame's YM2610 log to core1,
+// which mixes it into that frame's sound (ng_cd_mix()).
+// ---------------------------------------------------------------------------
+#define CDROOT "/roms/neogeocd"
+#define MAX_DISCS 64
+#ifndef NG_CD_LOAD_SPEED
+#define NG_CD_LOAD_SPEED 1 // the CDZ's and the UniBIOS's loads this many times as fast (ng_cd_set_load_speed())
+#endif
+static char *discPath[MAX_DISCS]; // the discs' .cue sheets, in PSRAM
+static int ndiscs = 0;
+
+// FNV-1a, case ignored
+static uint32_t fnvCase(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++)
+        h = (h ^ (uint8_t)tolower((unsigned char)*s)) * 16777619u;
+    return h;
+}
+
+static bool isCue(const char *name)
+{
+    const size_t n = strlen(name);
+    return n >= 5 && strcasecmp(name + n - 4, ".cue") == 0;
+}
+
+// a disc into the list: its title the folder's name, or the sheet's
+static void addDisc(const char *path, const char *title, int titleLen)
+{
+    if (ngames >= MAX_GAMES || ndiscs >= MAX_DISCS)
+        return;
+    char *p = (char *)psramAlloc((uint32_t)strlen(path) + 1);
+    if (!p)
+        return;
+    strcpy(p, path);
+    Game &g = games[ngames];
+    memset(&g, 0, sizeof(g));
+    g.id = -1;
+    g.pic = -1;
+    g.cd = true;
+    g.disc = (uint8_t)ndiscs;
+    // its name in LASTSET.TXT and for a start after a restart
+    snprintf(g.folder, sizeof(g.folder), "cd%08lx", (unsigned long)fnvCase(path));
+    snprintf(g.title, sizeof(g.title), "%.*s", titleLen, title);
+    snprintf(g.sub, sizeof(g.sub), "Neo Geo CD");
+    discPath[ndiscs++] = p;
+    ngames++;
+}
+
+// The discs in CDROOT, after the cartridges' scan: a .cue sheet there, or
+// the first one in each of its folders; then the whole list sorted by title.
+static void scanDiscs()
+{
+    if (!games)
+        return;
+    const uint64_t t0 = Frens::time_us();
+    DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
+    DIR *sub = (DIR *)Frens::f_malloc(sizeof(DIR));
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    FILINFO *f2 = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    const uint32_t pathMax = 2 * (FF_MAX_LFN + 1) + sizeof(CDROOT) + 2;
+    char *path = (char *)Frens::f_malloc(pathMax);
+    const int first = ngames;
+    if (d && sub && fno && f2 && path && f_opendir(d, CDROOT) == FR_OK)
+    {
+        while (f_readdir(d, fno) == FR_OK && fno->fname[0])
+        {
+            if (fno->fname[0] == '.' || (fno->fattrib & (AM_HID | AM_SYS)))
+                continue;
+            if (fno->fattrib & AM_DIR)
+            {
+                snprintf(path, pathMax, CDROOT "/%s", fno->fname);
+                bool found = false;
+                if (f_opendir(sub, path) == FR_OK)
+                {
+                    while (!found && f_readdir(sub, f2) == FR_OK && f2->fname[0])
+                        if (!(f2->fattrib & AM_DIR) && isCue(f2->fname))
+                        {
+                            snprintf(path, pathMax, CDROOT "/%s/%s", fno->fname, f2->fname);
+                            found = true;
+                        }
+                    f_closedir(sub);
+                }
+                if (found)
+                    addDisc(path, fno->fname, (int)strlen(fno->fname));
+            }
+            else if (isCue(fno->fname))
+            {
+                snprintf(path, pathMax, CDROOT "/%s", fno->fname);
+                addDisc(path, fno->fname, (int)strlen(fno->fname) - 4);
+            }
+        }
+        f_closedir(d);
+    }
+    Frens::f_free(path);
+    Frens::f_free(f2);
+    Frens::f_free(fno);
+    Frens::f_free(sub);
+    Frens::f_free(d);
+    if (ngames > first)
+    {
+        Game &t = games[MAX_GAMES];
+        for (int i = 1; i < ngames; i++)
+            for (int j = i; j > 0 && strcasecmp(gameTitle(j - 1), gameTitle(j)) > 0; j--)
+            {
+                t = games[j];
+                games[j] = games[j - 1];
+                games[j - 1] = t;
+            }
+    }
+    printf("%d Neo Geo CD discs in " CDROOT " (%lu ms)\n", ngames - first,
+           (unsigned long)((Frens::time_us() - t0) / 1000));
+    for (int i = 0; i < ngames; i++)
+        if (games[i].cd)
+            printf("  %s  %s\n", games[i].folder, discPath[games[i].disc]);
+}
+
+// --- The BIOS, in flash -----------------------------------------------------
+#define CD_BIOS_MAGIC 0x4243474eu // "NGCB"
+#define CD_BIOS_SPAN 0x90000u     // its header's sector and the 512 KB, to 64 KB
+
+struct CdBiosHeader
+{
+    uint32_t magic, size, stamp, crc; // the file's size and date, the BIOS's CRC
+    char path[96];                    // the file (and the zip's member)
+};
+
+// a place for it to be looked for: a file, or a zip's member
+struct CdBiosName
+{
+    const char *file, *member;
+};
+static const CdBiosName cdBiosNames[] = {
+    {"uni-bioscd.rom", nullptr},
+    {"uni-bioscd*.zip", "uni-bioscd.rom"}, // the UniBIOS's own zip (uni-bioscd-33.zip)
+    {"neocd.bin", nullptr},                // the CDZ's
+    {"neocdz.zip", "neocd.bin"},           // MAME's
+    {"top-sp1.bin", nullptr},
+    {"front-sp1.bin", nullptr},
+    {"neocd.zip", "top-sp1.bin"}, // MAME's front and top loaders
+    {"neocd.zip", "front-sp1.bin"},
+};
+
+struct CdBiosFile
+{
+    char path[80];
+    const char *member;
+    uint32_t size, stamp;
+};
+
+static const uint16_t *cdBios = nullptr; // the BIOS in flash, for the disc being started
+
+static uintptr_t cdBiosBase()
+{
+    if (!flashBase)
+        return 0;
+    const uintptr_t end = (flashBase + FLASH_PART_HEADER + flashRoom) & ~(uintptr_t)0xffff;
+    return end >= flashBase + CD_BIOS_SPAN ? end - CD_BIOS_SPAN : 0;
+}
+
+static void cdBiosKey(const CdBiosFile *b, char *key, size_t n)
+{
+    snprintf(key, n, "%s%s%s", b->path, b->member ? ":" : "", b->member ? b->member : "");
+}
+
+// the k-th of cdBiosNames in dir, when it is there
+static bool cdBiosFind(const char *dir, int k, CdBiosFile *b, DIR *d, FILINFO *fno)
+{
+    const CdBiosName &c = cdBiosNames[k];
+    const char *star = strchr(c.file, '*');
+    bool found = false;
+    if (star)
+    {
+        const size_t pre = (size_t)(star - c.file), sufLen = strlen(star + 1);
+        if (f_opendir(d, dir) == FR_OK)
+        {
+            while (!found && f_readdir(d, fno) == FR_OK && fno->fname[0])
+            {
+                const size_t n = strlen(fno->fname);
+                found = !(fno->fattrib & AM_DIR) && n >= pre + sufLen && strncasecmp(fno->fname, c.file, pre) == 0 &&
+                        strcasecmp(fno->fname + n - sufLen, star + 1) == 0;
+            }
+            f_closedir(d);
+        }
+        if (found)
+            snprintf(b->path, sizeof(b->path), "%s/%s", dir, fno->fname);
+    }
+    else
+    {
+        snprintf(b->path, sizeof(b->path), "%s/%s", dir, c.file);
+        found = f_stat(b->path, fno) == FR_OK && !(fno->fattrib & AM_DIR);
+    }
+    if (!found)
+        return false;
+    b->member = c.member;
+    b->size = (uint32_t)fno->fsize;
+    b->stamp = ((uint32_t)fno->fdate << 16) | fno->ftime;
+    return b->member || b->size == NG_CD_BIOS_BYTES;
+}
+
+static bool cdBiosInFlash(const CdBiosFile *b)
+{
+    const uintptr_t base = cdBiosBase();
+    if (!base)
+        return false;
+    const CdBiosHeader *h = (const CdBiosHeader *)base;
+    char key[sizeof(h->path)];
+    cdBiosKey(b, key, sizeof(key));
+    if (h->magic != CD_BIOS_MAGIC || h->size != b->size || h->stamp != b->stamp ||
+        strncmp(h->path, key, sizeof(h->path)) != 0)
+        return false;
+    const uint8_t *data = (const uint8_t *)(base + FLASH_PART_HEADER);
+    return (uint32_t)mz_crc32(MZ_CRC32_INIT, data, NG_CD_BIOS_BYTES) == h->crc &&
+           ng_cd_bios_kind((const uint16_t *)data) != NG_CD_BIOS_UNKNOWN;
+}
+
+static bool cdBiosRead(const CdBiosFile *b, uint8_t *out, FIL *f)
+{
+    if (f_open(f, b->path, FA_READ) != FR_OK)
+        return false;
+    const bool ok = b->member ? zipRead(f, b->member, out, NG_CD_BIOS_BYTES, NG_CD_BIOS_BYTES)
+                              : readFileAt(f, 0, out, NG_CD_BIOS_BYTES);
+    f_close(f);
+    return ok && ng_cd_bios_kind((const uint16_t *)out) != NG_CD_BIOS_UNKNOWN;
+}
+
+// data (PSRAM) into flash, its header last (core1 held); 0 when done
+static const char *cdBiosWrite(const CdBiosFile *b, const uint8_t *data, const char *title)
+{
+    const uintptr_t base = cdBiosBase();
+    const uint32_t ofs = (uint32_t)(base - XIP_BASE);
+    CdBiosHeader h;
+    memset(&h, 0, sizeof(h));
+    h.magic = CD_BIOS_MAGIC;
+    h.size = b->size;
+    h.stamp = b->stamp;
+    h.crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, data, NG_CD_BIOS_BYTES);
+    cdBiosKey(b, h.path, sizeof(h.path));
+    printf("Copying the Neo Geo CD BIOS %s into flash at 0x%08lx\n", h.path, (unsigned long)base);
+    Frens::flashProgressBegin("Copying the Neo Geo CD BIOS to flash memory", title);
+    uint32_t scratchSize;
+    uint8_t *const bounce = (uint8_t *)ng_scratch(&scratchSize);
+    for (uint32_t e = 0; e < CD_BIOS_SPAN; e += 0x10000)
+    {
+        Frens::flashEraseSafe(ofs + e, 0x10000);
+        tuh_task();
+    }
+    for (uint32_t k = 0; k < NG_CD_BIOS_BYTES; k += FLASH_PIECE)
+    {
+        memcpy(bounce, data + k, FLASH_PIECE);
+        Frens::flashProgramSafe(ofs + FLASH_PART_HEADER + k, bounce, FLASH_PIECE);
+        tuh_task();
+        if (((k + FLASH_PIECE) & 0xffff) == 0)
+            Frens::flashProgressUpdate(k + FLASH_PIECE, NG_CD_BIOS_BYTES);
+    }
+    memset(bounce, 0xff, 256);
+    memcpy(bounce, &h, sizeof(h));
+    Frens::flashProgramSafe(ofs, bounce, 256);
+    xip_cache_invalidate_range(ofs, CD_BIOS_SPAN);
+    const bool ok = cdBiosInFlash(b);
+    Frens::flashProgressEnd(ok);
+    return ok ? nullptr : "Its BIOS could not be copied into flash.";
+}
+
+// cdBios set: the first BIOS found, from flash, or copied there first (the
+// board then restarts to start game g); else why not
+static const char *cdBiosReady(int g)
+{
+    static const char *const dirs[] = {BIOSDIR, CDROOT};
+    cdBios = nullptr;
+    FIL *f = (FIL *)Frens::f_malloc(sizeof(FIL));
+    DIR *d = (DIR *)Frens::f_malloc(sizeof(DIR));
+    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
+    CdBiosFile *b = (CdBiosFile *)Frens::f_malloc(sizeof(CdBiosFile));
+    const char *why = "There is no Neo Geo CD BIOS in " BIOSDIR ".";
+    bool done = !(f && d && fno && b);
+    for (int k = 0; !done && k < (int)(sizeof(cdBiosNames) / sizeof(cdBiosNames[0])) * 2; k++)
+    {
+        if (!cdBiosFind(dirs[k / (int)(sizeof(cdBiosNames) / sizeof(cdBiosNames[0]))],
+                        k % (int)(sizeof(cdBiosNames) / sizeof(cdBiosNames[0])), b, d, fno))
+            continue;
+        char key[96];
+        cdBiosKey(b, key, sizeof(key));
+        if (cdBiosInFlash(b))
+        {
+            cdBios = (const uint16_t *)(cdBiosBase() + FLASH_PART_HEADER);
+            printf("CD BIOS: %s, in flash\n", key);
+            why = nullptr;
+            break;
+        }
+        if (!cdBiosBase())
+        {
+            why = "There is no room in flash for its BIOS.";
+            break;
+        }
+        uint8_t *buf = (uint8_t *)psramAlloc(NG_CD_BIOS_BYTES);
+        if (!buf)
+        {
+            why = "It does not fit this board's PSRAM.";
+            break;
+        }
+        if (!cdBiosRead(b, buf, f))
+        {
+            printf("CD BIOS: %s is not one\n", key);
+            psramFree(buf);
+            continue;
+        }
+        why = cdBiosWrite(b, buf, gameTitle(g));
+        psramFree(buf);
+        if (!why)
+            restartToStart(g); // as after a game's copy (see restartToStart())
+        done = true;
+    }
+    Frens::f_free(b);
+    Frens::f_free(fno);
+    Frens::f_free(d);
+    Frens::f_free(f);
+    return why;
+}
+
+// --- The disc, through FatFs --------------------------------------------------
+// Each file read NG_CD_READ_AHEAD bytes at a time from a 512-byte boundary:
+// one command to the card for several of the drive's sectors (each read of
+// one cost ~1.8 ms, most of it the card's answer and FatFs's partial
+// sectors), the next ones then copied from PSRAM.
+#ifndef NG_CD_READ_AHEAD
+#define NG_CD_READ_AHEAD 8192
+#endif
+static_assert(NG_CD_READ_AHEAD % 512 == 0, "whole sectors of the card");
+static struct
+{
+    uint32_t n, blocks, us, max; // requests, blocks read from the card, their time, the longest (since the last stats line)
+} cdReads;
+
+struct CdFile
+{
+    FIL fil;
+    uint8_t *ra;    // NG_CD_READ_AHEAD bytes of the file (PSRAM)
+    uint64_t raOfs; // from here
+    uint32_t raLen; // 0: none
+};
+
+static void *cdOpen(const char *path)
+{
+    CdFile *f = (CdFile *)Frens::f_malloc(sizeof(CdFile));
+    if (!f)
+        return nullptr;
+    f->ra = (uint8_t *)psramAlloc(NG_CD_READ_AHEAD);
+    f->raLen = 0;
+    if (f->ra && f_open(&f->fil, path, FA_READ) == FR_OK)
+        return f;
+    psramFree(f->ra);
+    Frens::f_free(f);
+    return nullptr;
+}
+
+static uint64_t cdSize(void *f)
+{
+    return (uint64_t)f_size(&((CdFile *)f)->fil);
+}
+
+static uint32_t cdReadAt(void *h, uint64_t off, void *dst, uint32_t len)
+{
+    CdFile *f = (CdFile *)h;
+    uint8_t *const out = (uint8_t *)dst;
+    uint32_t done = 0;
+    cdReads.n++;
+    while (done < len)
+    {
+        const uint64_t at = off + done;
+        if (!f->raLen || at < f->raOfs || at >= f->raOfs + f->raLen)
+        {
+            const uint32_t t0 = time_us_32();
+            const uint64_t from = at & ~(uint64_t)511;
+            UINT br = 0;
+            f->raLen = 0;
+            const bool there = (uint64_t)f_tell(&f->fil) == from || f_lseek(&f->fil, (FSIZE_t)from) == FR_OK;
+            const bool ok = there && f_read(&f->fil, f->ra, NG_CD_READ_AHEAD, &br) == FR_OK && br > 0;
+            const uint32_t t = time_us_32() - t0;
+            cdReads.blocks++;
+            cdReads.us += t;
+            if (t > cdReads.max)
+                cdReads.max = t;
+            if (!ok)
+                break;
+            f->raOfs = from;
+            f->raLen = br;
+        }
+        const uint32_t in = (uint32_t)(at - f->raOfs);
+        const uint32_t n = f->raLen - in < len - done ? f->raLen - in : len - done;
+        memcpy(out + done, f->ra + in, n);
+        done += n;
+    }
+    return done;
+}
+
+static void cdClose(void *h)
+{
+    CdFile *f = (CdFile *)h;
+    f_close(&f->fil);
+    psramFree(f->ra);
+    Frens::f_free(f);
+}
+
+static void *cdAlloc(uint32_t n)
+{
+    return psramAlloc(n);
+}
+
+#if NG_FPS_LOG && !NG_FRAME_STATS
+// The card's reads timed by their size (a measuring build, at a disc's
+// start): 12 of each from the first track's file, each size elsewhere in it.
+static void cdReadBench()
+{
+    char *path = (char *)Frens::f_malloc(600);
+    FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
+    uint8_t *buf = (uint8_t *)psramAlloc(32768);
+    uint64_t start = 0;
+    if (path && fil && buf && ngcd_disc_track_file(1, path, 600, &start) && f_open(fil, path, FA_READ) == FR_OK)
+    {
+        static const uint32_t sizes[] = {2048, 2352, 4096, 8192, 16384, 32768};
+        for (int s = 0; s < 6; s++)
+        {
+            uint32_t sum = 0, max = 0;
+            // 2048: as the drive's data sectors were read (16 bytes into each 2352)
+            uint64_t at = start + (uint64_t)(s + 1) * 1048576u + (sizes[s] == 2048 ? 16 : 0);
+            for (int k = 0; k < 12; k++)
+            {
+                const uint32_t t0 = time_us_32();
+                UINT br = 0;
+                f_lseek(fil, (FSIZE_t)at);
+                f_read(fil, buf, sizes[s], &br);
+                const uint32_t t = time_us_32() - t0;
+                sum += t;
+                if (t > max)
+                    max = t;
+                at += sizes[s] == 2048 ? 2352 : sizes[s];
+            }
+            cdNote("cd bench: %lu bytes: %lu us avg, %lu max, %lu KB/s\n", (unsigned long)sizes[s],
+                   (unsigned long)(sum / 12), (unsigned long)max,
+                   (unsigned long)(sum ? (uint64_t)sizes[s] * 12u * 1000000u / 1024u / sum : 0));
+        }
+        f_close(fil);
+    }
+    psramFree(buf);
+    Frens::f_free(fil);
+    Frens::f_free(path);
+}
+#endif
+
+static const ngcd_io_t cdIo = {cdOpen, cdSize, cdReadAt, cdClose, cdAlloc, psramFree};
+
+// --- The machine ------------------------------------------------------------
+static ng_cd_t cdm;           // its RAM (PSRAM) while a disc runs
+static volatile bool cdOn = false; // a disc runs: core1 mixes its CD audio
+// a frame's CD audio with its sound slot (postSound(), soundTask()), PSRAM
+#define CD_SLOTS 4
+static int16_t (*cdSlotAudio)[2 * NG_CD_AUDIO_FRAME_MAX] = nullptr;
+static volatile int cdSlotLen[CD_SLOTS];
+
+// the loads, as hosttest/ng_host logs them: a run of frames with data
+// sectors read, ended by 60 without
+static struct
+{
+    uint32_t frame;      // the disc's frames run
+    bool in;             // a load is going on
+    uint32_t first, last, sectors, n;
+    uint64_t t0, t1;     // the wall clock at its first and its last frame
+    uint32_t audio;      // the frames with CD audio (since the last stats line)
+} cdLoad;
+
+static void cdFree()
+{
+    cdOn = false;
+    ngcd_disc_close();
+    psramFree(cdm.spr);
+    psramFree(cdm.prg);
+    psramFree(cdm.pcm);
+    psramFree(cdm.fix);
+    psramFree(cdm.z80);
+    psramFree(cdm.sectors);
+    psramFree(cdm.audio);
+    psramFree(cdm.bram);
+    memset(&cdm, 0, sizeof(cdm));
+}
+
+// a frame of the disc's: its loads and the reads' times
+static void cdFrameEnd()
+{
+    const uint32_t d = ngcd_disc_data_sectors();
+    const uint64_t now = Frens::time_us();
+    const int16_t *s;
+    if (ng_cd_audio(&s) > 0)
+        cdLoad.audio++;
+    if (d)
+    {
+        if (!cdLoad.in)
+        {
+            cdLoad.in = true;
+            cdLoad.first = cdLoad.frame;
+            cdLoad.t0 = now;
+            cdLoad.sectors = 0;
+        }
+        cdLoad.last = cdLoad.frame;
+        cdLoad.t1 = now;
+        cdLoad.sectors += d;
+    }
+    else if (cdLoad.in && cdLoad.frame - cdLoad.last >= 60)
+    {
+        cdLoad.in = false;
+        const uint32_t frames = cdLoad.last - cdLoad.first + 1;
+        cdNote("cd load %lu: frames %lu-%lu, %lu sectors, %lu ms on the wall clock (%lu frames: %lu ms at 60 Hz)\n",
+               (unsigned long)cdLoad.n++, (unsigned long)cdLoad.first, (unsigned long)cdLoad.last,
+               (unsigned long)cdLoad.sectors, (unsigned long)((cdLoad.t1 - cdLoad.t0) / 1000), (unsigned long)frames,
+               (unsigned long)(frames * 1000u / 60u));
+    }
+    cdLoad.frame++;
+#if NG_FPS_LOG && !NG_FRAME_STATS
+    if (cdLoad.frame % 300 == 0)
+    {
+        cdNote("cd frame %lu: sectors %lu, card reads %lu (%lu us avg, %lu max, %lu ms in all), frames with CD "
+               "audio %lu\n",
+               (unsigned long)cdLoad.frame, (unsigned long)cdReads.n, (unsigned long)cdReads.blocks,
+               (unsigned long)(cdReads.blocks ? cdReads.us / cdReads.blocks : 0), (unsigned long)cdReads.max,
+               (unsigned long)(cdReads.us / 1000), (unsigned long)cdLoad.audio);
+        cdReads = {};
+        cdLoad.audio = 0;
+    }
+#endif
+}
+
+// Starts disc g (startGame()): its BIOS into flash first when it is not
+// there (the board restarts then), its RAM in PSRAM, the disc opened.
+static void startDisc(int g)
+{
+    const uint64_t t0 = Frens::time_us();
+    waitSound();
+    holdCore1(true);
+    drawLoadingScreen(g);
+    freePsramRegions(); // (the disc before too)
+    auto fail = [&](const char *why) {
+        cdFree();
+        drawFailedScreen(g, why);
+        state = State::Failed;
+        holdCore1(false);
+    };
+    if (const char *why = cdBiosReady(g))
+    {
+        fail(why);
+        return;
+    }
+    // the AES's memory card and the MVS's backup RAM saved, neither in use
+    memcardSave();
+    backupSave();
+    memcardGame = -1;
+    backupGame = -1;
+    sdstream_run(0);
+    ng_vcache_init(0, 0, nullptr, 0, 0, nullptr);
+    vstreamOn = false;
+    ng_cpager_init(0, 0, CPAGE_SHIFT, nullptr, 0, nullptr);
+    cpagerOn = false;
+    cardOn = false;
+    // the largest first
+    cdm.spr = (uint8_t *)psramAlloc(NG_CD_SPR_BYTES);
+    cdm.prg = (uint16_t *)psramAlloc(NG_CD_PRG_BYTES);
+    cdm.pcm = (uint8_t *)psramAlloc(NG_CD_PCM_BYTES);
+    cdm.fix = (uint8_t *)psramAlloc(NG_CD_FIX_BYTES);
+    cdm.z80 = (uint8_t *)psramAlloc(NG_CD_Z80_BYTES);
+    cdm.sectors = (uint8_t *)psramAlloc(NG_CD_SECTOR_BUF_BYTES);
+    cdm.audio = (int16_t *)psramAlloc(NG_CD_AUDIO_BYTES);
+    cdm.bram = (uint8_t *)psramAlloc(NG_CD_BRAM_BYTES);
+    if (!cdSlotAudio)
+        cdSlotAudio = (int16_t(*)[2 * NG_CD_AUDIO_FRAME_MAX])psramAlloc(sizeof(*cdSlotAudio) * CD_SLOTS);
+    const uint32_t left = psramLargest();
+    if (!cdm.spr || !cdm.prg || !cdm.pcm || !cdm.fix || !cdm.z80 || !cdm.sectors || !cdm.audio || !cdm.bram ||
+        !cdSlotAudio)
+    {
+        printf("Neo Geo CD: its RAM does not fit PSRAM (%lu KB in one piece left)\n", (unsigned long)(left / 1024));
+        fail("It does not fit this board's PSRAM.");
+        return;
+    }
+    printf("Neo Geo CD: its RAM in PSRAM, %lu KB in one piece left\n", (unsigned long)(left / 1024));
+    if (!ngcd_disc_open(discPath[games[g].disc], &cdIo))
+    {
+        fail("Its disc could not be read.");
+        return;
+    }
+    ngcd_disc_print();
+#if NG_FPS_LOG && !NG_FRAME_STATS
+    cdReadBench();
+#endif
+    cdm.bios = cdBios;
+    cdm.region = uniRegion; // the same codes
+    cdm.disc = ngcd_disc();
+    const int kind = ng_cd_bios_kind(cdBios);
+    ng_cd_bram_new(cdm.bram, kind, cdm.region);
+    ng_set_backup_ram(nullptr);
+    ng_set_dips(0);
+    if (!ng_start_cd(&cdm))
+    {
+        fail("Its machine could not be set up.");
+        return;
+    }
+    ng_cd_set_load_speed(NG_CD_LOAD_SPEED);
+    startSpriteFetch();
+    startZ80Hot();
+    ng_synth_start(cdm.pcm, NG_CD_PCM_BYTES, cdm.pcm, NG_CD_PCM_BYTES, SAMPLERATE);
+    memset(&cdLoad, 0, sizeof(cdLoad));
+    cdReads = {};
+    ngcd_disc_data_sectors(); // (counted from here)
+    for (int i = 0; i < CD_SLOTS; i++)
+        cdSlotLen[i] = 0;
+    cdOn = true;
+    holdCore1(false);
+    soundStart();
+    running = g;
+    writeLastGame(g);
+    uniSetRegion = -1;
+    uniPending = false;
+    uniPowerCycle = false;
+    testHold = 0;
+    static const char *const kindName[] = {"unknown", "front loader", "top loader", "CDZ", "UniBIOS CD"};
+    printf("Started %s (Neo Geo CD, %s BIOS, loads x%d, %d KB read ahead) in %lu ms; SRAM heap free %lu KB\n",
+           gameTitle(g), kindName[kind], NG_CD_LOAD_SPEED, NG_CD_READ_AHEAD / 1024, (unsigned long)((Frens::time_us() - t0) / 1000),
+           (unsigned long)(sramHeapFree() / 1024));
+    screenClear(SCR_BG);
+    state = State::Game;
+    paceFrame(true);
+}
+
 static void startGame(int g)
 {
+    if (games[g].cd)
+    {
+        startDisc(g);
+        return;
+    }
     const uint64_t t0 = Frens::time_us();
     waitSound(); // core1 is not making sound while the machine is set up
     // nor drawing, nor reading the card: core1 looks at the drawing's state
@@ -4007,7 +4745,7 @@ static void enterGames()
         startGame(0);
     else
     {
-#ifdef NG_FORCE_SET
+#if defined(NG_FORCE_SET) || defined(NG_FORCE_DISC)
         startGame(readLastGame());
         return;
 #endif
@@ -4272,6 +5010,7 @@ static void __not_in_flash_func(hdmiTopUp)()
 // The sound made: from a frame's being made (done) to its being pushed, in
 // slot i mod AUDIO_SLOTS (a frame posted and not made yet needs none).
 #define AUDIO_SLOTS 3
+static_assert(SOUND_SLOTS == CD_SLOTS, "a frame's CD audio goes with its sound slot");
 #define SLOT_LOG_MAX 256 // register writes a frame (a game makes up to about 150)
 static bool soundOnCore1 = false;
 static uint32_t (*core1Log)[SLOT_LOG_MAX]; // in PSRAM (main()): read once a frame
@@ -4470,6 +5209,8 @@ static void __not_in_flash_func(soundTask)()
         const uint32_t t0 = time_us_32();
 #endif
         ng_synth_frame_n(&core1Logs[slot], core1Audio[aslot], n);
+        if (cdOn)
+            ng_cd_mix(cdSlotAudio[slot], cdSlotLen[slot], core1Audio[aslot], n);
         core1Len[aslot] = n;
 #if NG_FRAME_STATS
         const uint32_t t = time_us_32() - t0;
@@ -4622,6 +5363,17 @@ static void __not_in_flash_func(postSound)(const ng_ym_log_t *log)
     core1Logs[slot].entry = core1Log[slot];
     core1Logs[slot].n = n;
     core1Logs[slot].samples = log->samples;
+    if (cdOn)
+    {
+        // the frame's CD audio, which core1 mixes into its sound
+        const int16_t *cda = nullptr;
+        int m = ng_cd_audio(&cda);
+        if (m > NG_CD_AUDIO_FRAME_MAX)
+            m = NG_CD_AUDIO_FRAME_MAX;
+        if (m > 0)
+            memcpy(cdSlotAudio[slot], cda, sizeof(int16_t) * 2 * (size_t)m);
+        cdSlotLen[slot] = m > 0 ? m : 0;
+    }
     postUs = time_us_32();
     __dmb();
     soundPosted = soundPosted + 1;
@@ -4654,6 +5406,8 @@ static void __not_in_flash_func(makeSound)()
         return;
     }
     ng_synth_frame_n(&log, audioBuf, SAMPLES_PER_FRAME);
+    if (cdOn)
+        ng_cd_audio_mix(audioBuf, SAMPLES_PER_FRAME);
     audioPending = true;
 }
 
@@ -5927,6 +6681,77 @@ static uint32_t autoplayKeys(uint32_t f)
     }
     return in;
 }
+
+// A disc's (the frames counted from its start, cdLoad.frame): START every
+// 150 frames from frame 1500 to 4500, through the title and the menus (the
+// UniBIOS loads most games in 10 to 25 s), and play as above from 1500.
+// At frame 9000 the machine is turned off and on with the loads twice as
+// fast (NG_CD_LOAD_SPEED 1), for the BIOS's first load again, and the same
+// again from there.
+static uint32_t autoplayKeysCd()
+{
+    uint32_t f = cdLoad.frame;
+    if (f == 9000 && NG_CD_LOAD_SPEED == 1)
+    {
+        ng_cd_set_load_speed(2);
+        uniPowerCycle = true;
+        cdNote("autoplay: the machine turned off and on, loads x2\n");
+    }
+    if (f >= 9000 && NG_CD_LOAD_SPEED == 1)
+        f -= 9000;
+    uint32_t in = 0;
+    if (f >= 1500 && f < 4500 && f % 150 < 6)
+        in |= NG_IN_START1;
+    if (f >= 1500)
+    {
+        const uint32_t p = f - 1500;
+        in |= ((p / 90) & 1) ? NG_IN_RIGHT : NG_IN_LEFT;
+        if ((p % 240) < 30)
+            in |= NG_IN_UP;
+        if ((p % 12) < 3)
+            in |= NG_IN_A;
+        if ((p % 50) < 4)
+            in |= NG_IN_B;
+        if ((p % 400) < 4)
+            in |= NG_IN_C;
+    }
+    return in;
+}
+#endif
+
+#if NG_AUTOPLAY && defined(NG_FORCE_DISC) && NG_FPS_LOG && !NG_FRAME_STATS
+// the tour's next game, once the one running has had its frames; whether
+// it was started
+static bool tourNext()
+{
+    if (tourAt >= 64 || (cdOn ? cdLoad.frame < NG_TOUR_FRAMES : frameCount < NG_TOUR_CART_FRAMES))
+        return false;
+    int g = -1;
+    while (g < 0 && tourAt < 64)
+        if ((g = tourGame(++tourAt)) == -1)
+            tourAt = 64; // the list's end: the last goes on
+    if (g < 0)
+    {
+        cdNote("tour: done\n");
+        return false;
+    }
+    cdNote("tour %d: %s (%s)\n", tourAt, gameTitle(g), gameSet(g));
+    watchdog_hw->scratch[2] = TOUR_MARK | (uint32_t)tourAt; // (kept when the start restarts the board)
+    waitSound();
+    holdCore1(true);
+    freePsramRegions();
+    holdCore1(false);
+    frameCount = 0; // (the cartridges' autoplay counts from here)
+    startGame(g);
+    // the frame rate's windows from the game's start
+    fpsl = {};
+    fpsl.holds0 = cpst.holds;
+    fpsl.holdUs0 = cpst.holdUs;
+    fpsl.undrawn0 = cpst.undrawn;
+    fpsl.underruns0 = hstx_di_queue_get_underrun_count();
+    lastFrameUs = Frens::time_us();
+    return true;
+}
 #endif
 
 static uint32_t mapPads(uint32_t a, uint32_t b, uint32_t nesA, uint32_t nesB, int *settingsCombo, int *fpsToggle)
@@ -6080,7 +6905,7 @@ static void processPerFrame()
     int settingsCombo = 0, fpsToggle = 0;
     uint32_t in = mapPads(a, b, nesA, nesB, &settingsCombo, &fpsToggle);
 #if (NG_FRAME_STATS || NG_FPS_LOG) && NG_AUTOPLAY
-    in |= autoplayKeys(frameCount);
+    in |= cdOn ? autoplayKeysCd() : autoplayKeys(frameCount);
 #endif
     if (fpsToggle)
         settings.flags.displayFrameRate = !settings.flags.displayFrameRate;
@@ -6213,6 +7038,12 @@ static void processPerFrame()
 #endif
         makeSound();
         pushFrameSound();
+        if (cdOn)
+            cdFrameEnd();
+#if NG_AUTOPLAY && defined(NG_FORCE_DISC) && NG_FPS_LOG && !NG_FRAME_STATS
+        if (tourNext())
+            break; // (the frame's rest is the game before's)
+#endif
         if (cpagerOn)
             cpagerService(); // the pages read handed over, the next ones (read ahead) given to the reader
         memcardTick();
@@ -6352,10 +7183,17 @@ int main()
         readConfig();
         biosOk = loadBios();
         scanGames();
+        scanDiscs();
     }
     openFlashPart();
     // started again after copying a game's data into flash: that game at once
     const int restartGame = takeRestartStart();
+#ifdef NG_FORCE_DISC
+    // (the tour's place, after a restart for a copy into flash)
+    if (restartGame >= 0 && (watchdog_hw->scratch[2] & 0xff000000u) == TOUR_MARK)
+        tourAt = (int)(watchdog_hw->scratch[2] & 0xffu);
+    watchdog_hw->scratch[2] = 0;
+#endif
     if (restartGame >= 0 && biosOk)
         startGame(restartGame);
     else

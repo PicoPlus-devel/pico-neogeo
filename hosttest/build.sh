@@ -36,7 +36,7 @@ CXXFLAGS=("${COMMON[@]}" -std=c++17)
 # Musashi's generated code is not warning-free
 MUSASHI_FLAGS=(-Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -Wno-implicit-fallthrough)
 
-C_SRC=(neogeo/ng.c neogeo/ng_rtc.c neogeo/ng_prot.c neogeo/ng_video.c neogeo/ng_fetch.c neogeo/ng_vcache.c neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c
+C_SRC=(neogeo/ng.c neogeo/ng_cd.c ngcd_disc.c neogeo/ng_rtc.c neogeo/ng_prot.c neogeo/ng_video.c neogeo/ng_fetch.c neogeo/ng_vcache.c neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c
        neogeo/z80.c third_party/miniz/miniz.c ngo.c ngmame.c tools/ngotool/ngt_convert.c tools/ngotool/ngt_posix.c)
 MUSASHI=(neogeo/musashi/m68kcpu.c neogeo/musashi/m68kops.c)
 CXX_SRC=(hosttest/ng_ymfm.cpp third_party/ymfm/src/ymfm_opn.cpp third_party/ymfm/src/ymfm_adpcm.cpp

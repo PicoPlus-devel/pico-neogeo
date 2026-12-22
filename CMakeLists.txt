@@ -104,6 +104,7 @@ message("PIO USB support: ${ENABLE_PIO_USB}, using PIO: ${PIO_USB_USE_PIO}")
 # they are checked in, so the build needs no Python.
 set(NG_CORE_SRC
     neogeo/ng.c
+    neogeo/ng_cd.c
     neogeo/ng_rtc.c
     neogeo/ng_prot.c
     neogeo/ng_video.c
@@ -124,6 +125,7 @@ set(NG_M68K_SRC
 
 add_executable(${projectname}
     main.cpp
+    ngcd_disc.c
     ngo.c
     ngmame.c
     sdstream.c
@@ -179,6 +181,17 @@ endif()
 # at once, whatever was played last.
 if(NG_FORCE_SET)
     target_compile_definitions(${projectname} PRIVATE NG_FORCE_SET="${NG_FORCE_SET}")
+endif()
+# -DNG_FORCE_DISC='word|word|=set' starts the first Neo Geo CD disc whose
+# title holds the first word (=set: that cartridge game); with NG_AUTOPLAY and
+# NG_FPS_LOG the board then plays each in turn, a measuring tour.
+# -DNG_CD_LOAD_SPEED=2 loads the CDZ's and the UniBIOS's discs twice as fast
+# (1: as the drive; with NG_AUTOPLAY the first load at 1, the second at 2).
+if(NG_FORCE_DISC)
+    target_compile_definitions(${projectname} PRIVATE NG_FORCE_DISC="${NG_FORCE_DISC}")
+endif()
+if(NG_CD_LOAD_SPEED)
+    target_compile_definitions(${projectname} PRIVATE NG_CD_LOAD_SPEED=${NG_CD_LOAD_SPEED})
 endif()
 # With NG_FRAME_STATS, -DNG_AUTOPLAY=1 presses buttons as hosttest/ng_host
 # --start 1800 --play 1900 does (coin and start, then play), for a run

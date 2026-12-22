@@ -186,6 +186,22 @@ typedef struct
     uint8_t sound_latch, sound_pending, sound_reply, nmi_enabled;
     uint64_t z_base; /* the Z80's time is z_base - z80.icount (Z80 cycles) */
 
+    /* --- the Neo Geo CD (ng_rom_t.cd; ng_cd.c) */
+    struct
+    {
+        ng_cd_t mem;          /* as ng_start_cd() was given it */
+        int kind;             /* NG_CD_BIOS_* */
+        uint8_t video;        /* NG_CDV_*: the picture's parts shown */
+        uint8_t irq;          /* pending: NG_CD_IRQ_* */
+        uint8_t vbl_pending;  /* the vblank interrupt held back (FF0004) */
+        uint8_t z80_enabled;  /* FF0183 written non-zero: the Z80's NMI delivered */
+        uint8_t z80_held;     /* FF0183 written 0: the Z80 held in reset */
+        uint8_t z80_busreq;   /* the 68000 holds the Z80's bus (FF0127): the Z80 stopped */
+        uint8_t wd_on;        /* FF016F: the watchdog on */
+        uint8_t spr_written;  /* the sprites' graphics written this frame (ng_run_frame()) */
+        uint64_t next;        /* the sector timer's next tick (68000 cycles) */
+    } cd;
+
     ng_stats_t stats;
 } ng_t;
 
@@ -211,6 +227,38 @@ static inline uint64_t ng_now(void)
     extern int m68k_cycles_run(void);
     return ng.in_cpu ? ng.slice_t0 + (uint64_t)m68k_cycles_run() : ng.tcur;
 }
+
+/* ng_cd.c: the Neo Geo CD's chips. Its picture's parts (ng.cd.video): */
+#define NG_CDV_VIDEO 0x01 /* FF0119: the picture on (else black) */
+#define NG_CDV_SPR 0x02   /* FF0111 clear: the sprites drawn */
+#define NG_CDV_FIX 0x04   /* FF0115 clear: the fix layer drawn */
+#define NG_CD_IRQ_DECODER 0x01      /* a sector decoded: vector 21 */
+#define NG_CD_IRQ_COMMUNICATION 0x02 /* the drive's tick: vector 22 */
+void ng_cd_power_on(void);
+void ng_cd_reset(void);
+/* 0xd00000-0xffffff (the transfer area, the CD's registers) */
+unsigned ng_cd_read16(unsigned a);
+unsigned ng_cd_read8(unsigned a);
+void ng_cd_write16(unsigned a, unsigned v);
+void ng_cd_write8(unsigned a, unsigned v);
+/* the sector timer's tick, due at ng.cd.next */
+void ng_cd_tick(void);
+void ng_cd_frame_end(uint64_t t);
+/* the level 2 interrupt taken: its vector (21 or 22) */
+int ng_cd_irq_ack(void);
+/* FF0004 holds the vblank interrupt back */
+int ng_cd_vbl_masked(void);
+/* the program's RAM: the word at a (< 0x200000), 0x100000-0x10ffff ng.ram */
+static inline uint16_t *ng_cd_prg(uint32_t a)
+{
+    a &= 0x1ffffeu;
+    return (a >> 16) == 0x10 ? &ng.ram[(a & 0xffffu) >> 1] : &ng.cd.mem.prg[a >> 1];
+}
+/* ng.c, for ng_cd.c */
+void ng_update_irq(void);
+void ng_sound_sync_now(void);
+void ng_cd_z80_reset_line(int asserted); /* FF0183 */
+void ng_cd_z80_busreq(int held);         /* FF0127 / FF0147 */
 
 /* ng_video.c */
 void ng_video_init(void);
