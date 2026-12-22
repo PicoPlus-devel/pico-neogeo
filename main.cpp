@@ -1537,7 +1537,11 @@ static void psramFree(void *p)
 // to 40 (Metal Slug 2's play: 66% of the Z80's instructions in 16 pages, 92%
 // in 32, 98% in 40).
 #define Z80_HOT_SLOTS 40
+#ifdef NG_SRAM_HEAP_KEEP
+#define SRAM_HEAP_KEEP NG_SRAM_HEAP_KEEP // (a measuring build's, whose code takes more SRAM)
+#else
 #define SRAM_HEAP_KEEP (4 * 1024)
+#endif
 static void *z80HotMem = nullptr;
 
 // The sprites' rows fetched ahead (ng_set_sprite_fetch()): from the same
@@ -3027,8 +3031,8 @@ static int takeRestartStart()
 }
 
 // While core0 erases or programs flash the QMI reads neither flash nor
-// PSRAM, and core1 goes on (the display): its loop (soundTask()) calls into
-// flash (Frens::Video::frameCount()), so it is held at its start meanwhile. It is
+// PSRAM, and core1 goes on (the display): its loop (soundTask()) reaches code
+// and data there (the sound's, the drawing's), so it is held at its start meanwhile. It is
 // held too while a game is set up (startGame()): out of the drawing and the
 // samples' reader, whose state that resets.
 static volatile bool core1Hold = false, core1Held = false;
@@ -5114,10 +5118,28 @@ static void drawInline();
 // (odd while it is written) for core0 (takeCore1Sync()).
 static volatile uint32_t c1Seq = 0, c1SyncCount = 0, c1SyncUs = 0;
 
+// The display's frame counter, read where the back-end keeps it in a variable
+// (pico_hdmi, pico_lcd's full frames) rather than through
+// hstx_getframecounter(), in flash: core 1 fetching code from flash behind
+// core 0's PSRAM traffic (the Neo Geo CD's above all) entered the HDMI
+// driver's IRQ late, and the display fell out of step (see ng_fm.c's ssg_buf).
+#if !FRENS_VIDEO_PICODVI && !FRENS_LCD_LINES
+extern "C" volatile uint32_t video_frame_count;
+static inline uint32_t frameCounterNow()
+{
+    return video_frame_count;
+}
+#else
+static inline uint32_t frameCounterNow()
+{
+    return Frens::Video::frameCount();
+}
+#endif
+
 static void __not_in_flash_func(core1WatchDisplay)()
 {
     static uint32_t lastCount = 0, lastLookUs = 0;
-    const uint32_t now = time_us_32(), c = Frens::Video::frameCount();
+    const uint32_t now = time_us_32(), c = frameCounterNow();
     if (c != lastCount)
     {
         if (now - lastLookUs < 8)
@@ -5546,7 +5568,7 @@ static inline uint32_t rowSentUs(int y) // canvas row y starts being sent, after
 
 static inline uint32_t displayFrameCounter()
 {
-    return Frens::Video::frameCount();
+    return frameCounterNow();
 }
 
 static uint32_t syncCount = 0, syncUs = 0; // a display frame start seen as it happened

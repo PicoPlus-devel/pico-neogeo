@@ -350,7 +350,7 @@ static uint8_t paged_byte(int u, int region, uint32_t a, uint32_t end, uint32_t 
 
 /* the SSG's samples of a render call, before the mix */
 #define SSG_CHUNK 256
-static int16_t NG_RAM_DATA ssg_buf[SSG_CHUNK];
+static int16_t NG_RAM_DATA ssg_buf[SSG_CHUNK] __attribute__((aligned(4)));
 
 static void tables_init(void)
 {
@@ -1383,7 +1383,8 @@ void NG_HOT(ng_fm_write)(unsigned reg, uint8_t v)
     }
 }
 
-void ng_fm_timer_a(void)
+/* (in SRAM: core 1 runs it for every timer A write, see ssg_buf) */
+void NG_HOT(ng_fm_timer_a)(void)
 {
     if (!(fm.mode & 0x80))
         return;
@@ -1425,7 +1426,14 @@ static void NG_HOT(render_chunk)(int16_t *out, int n, int fm_gain_q12, int ssg_g
     refresh_fc_eg_chan(cch2);
     refresh_fc_eg_chan(cch3);
 
-    memset(ssg_buf, 0, (size_t)n * sizeof(ssg_buf[0]));
+    {
+        /* a word at a time, here in SRAM (volatile: GCC would call memset,
+         * in flash: core 1 fetching it behind core 0's PSRAM traffic, the
+         * Neo Geo CD's above all, entered the HDMI driver's IRQ too late) */
+        volatile uint32_t *z = (volatile uint32_t *)(void *)ssg_buf;
+        for (int i = 0; i < (n + 1) / 2; i++)
+            z[i] = 0;
+    }
     ym_ssg_render(&fm.ssg, ssg_buf, n, 16384); /* half: three channels at full volume fit */
 
     for (int i = 0; i < n; i++)
