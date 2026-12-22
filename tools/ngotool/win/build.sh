@@ -47,7 +47,7 @@ CFLAGS=(-std=gnu11 -O2 -ffunction-sections -fdata-sections -DMINIZ_NO_ZLIB_COMPA
         -I .. -I .)
 WARN=(-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare)
 CORE=(neogeo/ng.c neogeo/ng_rtc.c neogeo/ng_prot.c neogeo/ng_video.c neogeo/ng_fetch.c neogeo/ng_vcache.c
-      neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c neogeo/z80.c
+      neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c neogeo/z80.c neogeo/ng_cd.c
       ngo.c ngmame.c)
 TOOL=(../ngt_convert.c ../ngt_job.c ../ngt_pictures.c ../ngt_picker.c ../ngt_cli.c ngt_win32.c ngt_gui.c)
 

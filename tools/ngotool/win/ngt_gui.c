@@ -891,7 +891,10 @@ static uint8_t *download_bios(const char *card, int mask, const wchar_t *title, 
         {
             wchar_t *name = ngt_widen(ngt_bios_name(i)), *site = ngt_widen(ngt_bios_site(i));
             len += _snwprintf(content + len, 511 - len, L"%ls%ls%ls from %ls", len ? L", " : L"",
-                              i == NGT_BIOS_UNI ? L"the Universe BIOS 4.0, " : L"", name, site);
+                              i == NGT_BIOS_UNI  ? L"the Universe BIOS 4.0, "
+                              : i == NGT_BIOS_CD ? L"the Universe BIOS CD 3.3, "
+                                                 : L"",
+                              name, site);
             free(name);
             free(site);
         }
@@ -989,10 +992,11 @@ static void ask_card_bios(const char *card)
             free(site);
             n++;
         }
-    wchar_t *text = wformat(L"picoNeoGeo needs the UniBIOS (uni-bios.rom) to start a game, and sfix.sfix and "
-                            L"sm1.sm1 for the arcade mode (MVS). The SD card in %ls lacks, in \\bios and "
-                            L"\\roms\\neogeo:\n\n%ls\nDownload %ls into \\bios on the card, where updateAll puts "
-                            L"%ls too?",
+    wchar_t *text = wformat(L"picoNeoGeo needs the UniBIOS (uni-bios.rom) to start a game, sfix.sfix and "
+                            L"sm1.sm1 for the arcade mode (MVS), and the UniBIOS CD (uni-bioscd.rom) for the Neo "
+                            L"Geo CD discs in \\roms\\neogeocd. The SD card in %ls lacks, in \\bios and "
+                            L"\\roms\\neogeo or \\roms\\neogeocd:\n\n%ls\nDownload %ls into \\bios on the card, "
+                            L"where updateAll puts %ls too?",
                             wcard, files, n > 1 ? L"them" : L"it", n > 1 ? L"them" : L"it");
     free(wcard);
     TASKDIALOGCONFIG c;
@@ -1024,18 +1028,20 @@ static int is_dir(const wchar_t *path)
 
 /* At the start, and when another card is chosen. A card picked from the list
  * or with Browse... is asked about; one the program chose or the user typed
- * only when it holds /roms/neogeo (a card for picoNeoGeo, not just the first
- * removable drive or a path half typed). */
+ * only when it holds /roms/neogeo or /roms/neogeocd (a card for picoNeoGeo,
+ * not just the first removable drive or a path half typed). */
 static void check_card_bios(int picked)
 {
-    wchar_t card[NGT_PATH], dir[NGT_PATH + 16];
+    wchar_t card[NGT_PATH], dir[NGT_PATH + 16], cd[NGT_PATH + 16];
     if (!to_card())
         return;
     card_path(card, NGT_PATH);
-    _snwprintf(dir, NGT_PATH + 15, L"%ls%lsroms\\neogeo", card,
-               card[0] && card[wcslen(card) - 1] == L'\\' ? L"" : L"\\");
+    const wchar_t *sep = card[0] && card[wcslen(card) - 1] == L'\\' ? L"" : L"\\";
+    _snwprintf(dir, NGT_PATH + 15, L"%ls%lsroms\\neogeo", card, sep);
     dir[NGT_PATH + 15] = 0;
-    if (!is_dir(card) || (!picked && !is_dir(dir)))
+    _snwprintf(cd, NGT_PATH + 15, L"%ls%lsroms\\neogeocd", card, sep);
+    cd[NGT_PATH + 15] = 0;
+    if (!is_dir(card) || (!picked && !is_dir(dir) && !is_dir(cd)))
         return;
     char *c = ngt_narrow(card);
     if (c)
@@ -1993,7 +1999,8 @@ static uint8_t *pick_bios(pick_t *p)
         const int choice = ask_bios();
         if (choice == BIOS_DOWNLOAD)
         {
-            const int missing = ngt_bios_missing(p->card) | 1 << NGT_BIOS_UNI;
+            /* (the CD's is not asked for here) */
+            const int missing = (ngt_bios_missing(p->card) & ~(1 << NGT_BIOS_CD)) | 1 << NGT_BIOS_UNI;
             if ((b = download_bios(p->card, missing, L"Pick a carousel picture", &p->bios_from)) != NULL)
                 return b;
             continue;

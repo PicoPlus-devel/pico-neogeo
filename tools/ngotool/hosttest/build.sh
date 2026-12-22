@@ -17,7 +17,7 @@ FLAGS=($OPT -std=c11 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-
        -I tools/ngotool)
 MUSASHI_FLAGS=(-Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -Wno-implicit-fallthrough)
 CORE=(neogeo/ng.c neogeo/ng_rtc.c neogeo/ng_prot.c neogeo/ng_video.c neogeo/ng_fetch.c neogeo/ng_vcache.c
-      neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c neogeo/z80.c)
+      neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c neogeo/z80.c neogeo/ng_cd.c)
 TOOL=(ngo.c ngmame.c third_party/miniz/miniz.c tools/ngotool/ngt_convert.c tools/ngotool/ngt_job.c tools/ngotool/ngt_cli.c
       tools/ngotool/ngt_pictures.c tools/ngotool/ngt_picker.c third_party/cJSON/cJSON.c tools/ngotool/ngt_posix.c tools/ngotool/hosttest/ngt_host.c)
 

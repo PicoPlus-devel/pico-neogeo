@@ -178,16 +178,18 @@ static const struct
 {
     const char *name, *site, *env, *url;
     const char *member; /* the file in the download, a zip; NULL: the download is the file */
-    uint32_t crc;
+    uint32_t crc, size;
 } bios_files[NGT_BIOS_FILES] = {
     {"uni-bios.rom", NGT_UNIBIOS_SITE, "NGT_UNIBIOS", "http://unibios.free.fr/download/uni-bios-40.zip", "uni-bios.rom",
-     0xa7aab458u},
+     0xa7aab458u, NGT_BIOS_SIZE},
     {"sfix.sfix", "archive.org", "NGT_SFIX", "https://archive.org/download/mister_bios_db/NeoGeo.zip/sfix.sfix", NULL,
-     0xc2ea0cfdu},
+     0xc2ea0cfdu, NGT_BIOS_SIZE},
     {"sm1.sm1", "github.com", "NGT_SM1",
      "https://raw.githubusercontent.com/Abdess/retrobios/e9ef630b3afde71523b56c902bc79efda3abf4b4/bios/SNK/Neo%20Geo/"
      "sm1.sm1",
-     NULL, 0x94416d67u},
+     NULL, 0x94416d67u, NGT_BIOS_SIZE},
+    {"uni-bioscd.rom", NGT_UNIBIOS_SITE, "NGT_UNIBIOSCD", "http://unibios.free.fr/download/uni-bioscd-33.zip",
+     "uni-bioscd.rom", 0xff3abc59u, NGT_BIOS_CD_SIZE},
 };
 
 const char *ngt_bios_name(int i)
@@ -200,9 +202,14 @@ const char *ngt_bios_site(int i)
     return bios_files[i].site;
 }
 
-/* name in the zip at path: a member of NGT_BIOS_SIZE bytes, stored or
- * deflated (main.cpp zipRead()) */
-static int zip_holds(const char *path, const char *name)
+uint32_t ngt_bios_size(int i)
+{
+    return bios_files[i].size;
+}
+
+/* name in the zip at path: a member of size bytes, stored or deflated
+ * (main.cpp zipRead()) */
+static int zip_holds(const char *path, const char *name, uint32_t size)
 {
     uint32_t n = 0;
     uint8_t *d = read_file(path, BIOS_ZIP_MAX, &n);
@@ -213,7 +220,7 @@ static int zip_holds(const char *path, const char *name)
     {
         const int at = mz_zip_reader_locate_file(&z, name, NULL, 0); /* case ignored */
         mz_zip_archive_file_stat st;
-        hit = at >= 0 && mz_zip_reader_file_stat(&z, (mz_uint)at, &st) && st.m_uncomp_size == NGT_BIOS_SIZE &&
+        hit = at >= 0 && mz_zip_reader_file_stat(&z, (mz_uint)at, &st) && st.m_uncomp_size == size &&
               (st.m_method == 0 || st.m_method == MZ_DEFLATED);
         mz_zip_reader_end(&z);
     }
@@ -230,12 +237,47 @@ static int mvs_in(const char *dir, const char *name)
     if (ngt_stat(path, &st) == 0 && !st.dir && st.size == NGT_BIOS_SIZE)
         return 1;
     join_ci(path, sizeof(path), dir, "neogeo.zip");
-    return ngt_stat(path, &st) == 0 && !st.dir && zip_holds(path, name);
+    return ngt_stat(path, &st) == 0 && !st.dir && zip_holds(path, name, NGT_BIOS_SIZE);
+}
+
+/* A Neo Geo CD BIOS in dir, as the board looks for one (main.cpp
+ * cdBiosNames, cdBiosFind()): a file of 512 KB, or the member of a zip */
+static int cd_bios_in(const char *dir)
+{
+    static const struct
+    {
+        const char *file, *member; /* file: a name, or a prefix when it ends in '*' (then ".zip") */
+    } names[] = {
+        {"uni-bioscd.rom", NULL}, {"uni-bioscd*", "uni-bioscd.rom"}, {"neocd.bin", NULL},
+        {"neocdz.zip", "neocd.bin"}, {"top-sp1.bin", NULL},          {"front-sp1.bin", NULL},
+        {"neocd.zip", "top-sp1.bin"}, {"neocd.zip", "front-sp1.bin"},
+    };
+    char **list = ngt_list(dir);
+    char path[NGT_PATH];
+    int hit = 0;
+    for (size_t k = 0; k < sizeof(names) / sizeof(names[0]) && !hit; k++)
+        for (char **p = list; p && *p && !hit; p++)
+        {
+            const char *f = names[k].file;
+            const size_t fl = strlen(f), l = strlen(*p);
+            const int match = f[fl - 1] == '*' ? l >= fl - 1 + 4 && !strncasecmp(*p, f, fl - 1) &&
+                                                     !strcasecmp(*p + l - 4, ".zip")
+                                               : !strcasecmp(*p, f);
+            if (!match)
+                continue;
+            ngt_join(path, sizeof(path), dir, *p);
+            ngt_stat_t st;
+            if (ngt_stat(path, &st) != 0 || st.dir)
+                continue;
+            hit = names[k].member ? zip_holds(path, names[k].member, NGT_BIOS_CD_SIZE) : st.size == NGT_BIOS_CD_SIZE;
+        }
+    ngt_free_list(list);
+    return hit;
 }
 
 int ngt_bios_missing(const char *root)
 {
-    char from[NGT_PATH], bios[NGT_PATH], roms[NGT_PATH], neogeo[NGT_PATH];
+    char from[NGT_PATH], bios[NGT_PATH], roms[NGT_PATH], neogeo[NGT_PATH], cd[NGT_PATH];
     int missing = 0;
     uint8_t *b = ngt_bios_on_card(root, from, sizeof(from));
     if (!b)
@@ -247,6 +289,10 @@ int ngt_bios_missing(const char *root)
     for (int i = NGT_BIOS_SFIX; i <= NGT_BIOS_SM1; i++)
         if (!mvs_in(bios, bios_files[i].name) && !mvs_in(neogeo, bios_files[i].name))
             missing |= 1 << i;
+    join_ci(cd, sizeof(cd), roms, "neogeocd");
+    ngt_stat_t st;
+    if (ngt_stat(cd, &st) == 0 && st.dir && !cd_bios_in(bios) && !cd_bios_in(cd))
+        missing |= 1 << NGT_BIOS_CD;
     return missing;
 }
 
@@ -257,6 +303,7 @@ uint8_t *ngt_bios_download(const char *root, int i, int (*progress)(void *, uint
     size_t len = 0;
     int status = 0, at = -1;
     char why[256];
+    const uint32_t size = bios_files[i].size;
     path[0] = 0;
     const char *url = getenv(bios_files[i].env); /* tests: another address */
     if (!url || !*url)
@@ -268,7 +315,7 @@ uint8_t *ngt_bios_download(const char *root, int i, int (*progress)(void *, uint
     }
     if (!bios_files[i].member)
     {
-        if (len == NGT_BIOS_SIZE)
+        if (len == size)
             out = got, got = NULL, at = 0;
     }
     else
@@ -279,10 +326,10 @@ uint8_t *ngt_bios_download(const char *root, int i, int (*progress)(void *, uint
         {
             at = mz_zip_reader_locate_file(&z, bios_files[i].member, NULL, 0);
             mz_zip_archive_file_stat st;
-            if (at >= 0 && (!mz_zip_reader_file_stat(&z, (mz_uint)at, &st) || st.m_uncomp_size != NGT_BIOS_SIZE))
+            if (at >= 0 && (!mz_zip_reader_file_stat(&z, (mz_uint)at, &st) || st.m_uncomp_size != size))
                 at = -1;
-            if (at >= 0 && (out = (uint8_t *)malloc(NGT_BIOS_SIZE)) != NULL &&
-                !mz_zip_reader_extract_to_mem(&z, (mz_uint)at, out, NGT_BIOS_SIZE, 0))
+            if (at >= 0 && (out = (uint8_t *)malloc(size)) != NULL &&
+                !mz_zip_reader_extract_to_mem(&z, (mz_uint)at, out, size, 0))
             {
                 free(out);
                 out = NULL;
@@ -291,12 +338,12 @@ uint8_t *ngt_bios_download(const char *root, int i, int (*progress)(void *, uint
         }
     }
     free(got);
-    if (!out || mz_crc32(MZ_CRC32_INIT, out, NGT_BIOS_SIZE) != bios_files[i].crc)
+    if (!out || mz_crc32(MZ_CRC32_INIT, out, size) != bios_files[i].crc)
     {
         if (at < 0 && bios_files[i].member)
-            snprintf(err, errlen, "%s: no %s of 128 KB in it", url, bios_files[i].member);
+            snprintf(err, errlen, "%s: no %s of %u KB in it", url, bios_files[i].member, (unsigned)(size >> 10));
         else if (at < 0)
-            snprintf(err, errlen, "%s: not a file of 128 KB", url);
+            snprintf(err, errlen, "%s: not a file of %u KB", url, (unsigned)(size >> 10));
         else
             snprintf(err, errlen, "%s: not the %s expected", url, bios_files[i].name);
         free(out);
@@ -311,7 +358,7 @@ uint8_t *ngt_bios_download(const char *root, int i, int (*progress)(void *, uint
     char bios[NGT_PATH];
     join_ci(bios, sizeof(bios), root, "bios");
     join_ci(path, pathlen, bios, bios_files[i].name);
-    if (ngt_mkdirs(bios) != 0 || ngt_write_whole(path, out, NGT_BIOS_SIZE) != 0)
+    if (ngt_mkdirs(bios) != 0 || ngt_write_whole(path, out, size) != 0)
     {
         snprintf(err, errlen, "%s cannot be written", path);
         free(out);
