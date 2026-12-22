@@ -23,7 +23,7 @@ def _usage(say):
     say('--get-bios   download the BIOS files the SD card lacks to ROOT/bios: the UniBIOS (uni-bios.rom),')
     say('             sfix.sfix and sm1.sm1 for arcade mode (MVS), and when the card has /roms/neogeocd the')
     say('             UniBIOS CD (uni-bioscd.rom), files that are copyright of their manufacturers')
-    say('pictures: the standard carousel pictures of the newest release onto the SD card at ROOT')
+    say('pictures: the standard carousel pictures of the newest release onto the SD card at ROOT, the cartridges\' and the discs\'')
     say('--zip FILE       from this %s instead' % pictures.ASSET)
     say('--replace-mine   also replace pictures you picked or made yourself')
     return 2
@@ -35,7 +35,7 @@ def _card_bios(say, card, get):
     lack = bios.missing(card)
     if not get:
         if lack:
-            say('The card lacks %s (picoNeoGeo looks in /bios and /roms/neogeo, for the CD BIOS /roms/neogeocd): '
+            say('The card lacks %s (picoNeoGeo looks in /bios and /roms/neogeo, for the CD BIOS in /bios and /roms/neogeocd): '
                 '--get-bios downloads %s to /bios.' % (', '.join(bios.name(i) for i in lack),
                                                       'them' if len(lack) > 1 else 'it'))
         return len(lack)

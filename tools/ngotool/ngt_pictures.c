@@ -13,16 +13,30 @@
 #include "miniz.h"
 #include "ngt_plat.h"
 
-#define ZIP_DIR "metadata/neogeo/" /* the set's folder in the zip, case ignored */
 #define MAX_ZIP (64u << 20)        /* the set is 7 MB */
 #define MAX_LIST (4u << 20)        /* the releases' list */
 #define MAX_FILE (4u << 20)
 #define MAX_FILES 4096
-#define REL_MAX 160
+#define REL_MAX 320
 #define LIST_TIMEOUT 15
 #define ZIP_TIMEOUT 60
 
 static const char *const own_records[] = {"release.txt", "installed.txt", "picked.txt"};
+
+/* The zip's two sets of pictures and their folders on the card (below
+ * Metadata, case ignored): the cartridges' by their sets' names, and the Neo
+ * Geo CD discs' by the names of their cue sheets, which hold spaces, brackets,
+ * commas and the like (loose: the names a card's FAT takes). Each folder keeps
+ * its own records. */
+typedef struct
+{
+    const char *zip_dir, *card_dir;
+    int loose;
+} pic_set_t;
+
+static const pic_set_t pic_sets[] = {{"metadata/neogeo/", "neogeo", 0}, {"metadata/neogeocd/", "neogeocd", 1}};
+#define SETS 2
+#define DISC_SET 1
 
 enum
 {
@@ -36,7 +50,8 @@ enum
 typedef struct
 {
     unsigned index;      /* in the zip */
-    char rel[REL_MAX];   /* below Metadata/neogeo, as the zip names it */
+    int set;             /* pic_sets[] */
+    char rel[REL_MAX];   /* below the set's folder, as the zip names it */
     uint32_t crc, size;
     char path[NGT_PATH]; /* on the card */
     int action;
@@ -136,12 +151,22 @@ static int find_ci(const char *dir, const char *name, char *out, size_t n)
     return hit != NULL;
 }
 
-/* the card's /metadata/neogeo, there or not */
-static void set_dir(const char *card, char *out, size_t n)
+/* the card's folder of the set (/metadata/neogeo, /metadata/neogeocd), there
+ * or not */
+static void set_dir(const char *card, int set, char *out, size_t n)
 {
     char meta[NGT_PATH];
     find_ci(card, "Metadata", meta, sizeof(meta));
-    find_ci(meta, "neogeo", out, n);
+    find_ci(meta, pic_sets[set].card_dir, out, n);
+}
+
+/* the card holds Neo Geo CD discs (/roms/neogeocd) */
+static int card_has_discs(const char *card)
+{
+    char roms[NGT_PATH], cd[NGT_PATH];
+    ngt_stat_t st;
+    find_ci(card, "roms", roms, sizeof(roms));
+    return find_ci(roms, "neogeocd", cd, sizeof(cd)) && ngt_stat(cd, &st) == 0 && st.dir;
 }
 
 /* --- Records ---------------------------------------------------------------------------- */
@@ -233,13 +258,17 @@ static void read_tag(const char *dir, char *tag, size_t taglen)
 void ngt_pictures_card(const char *card, char *tag, size_t taglen, int *files)
 {
     char dir[NGT_PATH], path[NGT_PATH];
-    records_t rs = {0};
-    set_dir(card, dir, sizeof(dir));
-    read_tag(dir, tag, taglen);
-    find_ci(dir, "installed.txt", path, sizeof(path));
-    read_lines(path, installed_line, &rs);
-    *files = rs.n;
-    free(rs.r);
+    *files = 0;
+    for (int s = SETS - 1; s >= 0; s--)
+    {
+        records_t rs = {0};
+        set_dir(card, s, dir, sizeof(dir));
+        read_tag(dir, tag, taglen); /* the cartridges' set's, read last */
+        find_ci(dir, "installed.txt", path, sizeof(path));
+        read_lines(path, installed_line, &rs);
+        *files += rs.n;
+        free(rs.r);
+    }
 }
 
 /* --- Releases ---------------------------------------------------------------------------- */
@@ -425,26 +454,74 @@ static int name_char(char c)
            c == '.';
 }
 
-/* a path below Metadata/neogeo that may be written: parts of letters,
- * digits, _ - and . (not first), no device name of Windows, 6 deep at most */
-static int safe_rel(const char *rel)
+/* s well formed UTF-8 (no overlong forms, no surrogates) */
+static int utf8_ok(const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)s; *p;)
+    {
+        if (*p < 0x80)
+        {
+            p++;
+            continue;
+        }
+        int more;
+        unsigned c;
+        if ((*p & 0xe0) == 0xc0)
+            more = 1, c = *p & 0x1fu;
+        else if ((*p & 0xf0) == 0xe0)
+            more = 2, c = *p & 0x0fu;
+        else if ((*p & 0xf8) == 0xf0)
+            more = 3, c = *p & 0x07u;
+        else
+            return 0;
+        p++;
+        for (int i = 0; i < more; i++, p++)
+        {
+            if ((*p & 0xc0) != 0x80)
+                return 0;
+            c = c << 6 | (*p & 0x3fu);
+        }
+        if ((more == 1 && c < 0x80) || (more == 2 && (c < 0x800 || (c >= 0xd800 && c <= 0xdfff))) ||
+            (more == 3 && (c < 0x10000 || c > 0x10ffff)))
+            return 0;
+    }
+    return 1;
+}
+
+/* a character a loose name may hold: none of Windows' forbidden ones */
+static int loose_char(unsigned char c)
+{
+    return c >= 0x20 && c != 0x7f && !strchr("<>:\"\\|?*", c);
+}
+
+/* a path below the set's folder that may be written, 6 deep at most, no part
+ * a device name of Windows. Strict (the cartridges' set): parts of letters,
+ * digits, _ - and . (not first), 64 at most. Loose (the discs'): parts of up
+ * to 255 bytes of UTF-8 without Windows' forbidden characters, not starting
+ * with a space or a dot, not ending with a space or a dot (Windows drops
+ * those), the whole not starting with '#' (a comment in the records). */
+static int safe_rel(const char *rel, int loose)
 {
     static const char *const devices[] = {"con", "prn", "aux", "nul", "com", "lpt"};
-    if (strlen(rel) >= REL_MAX)
+    if (strlen(rel) >= REL_MAX || (loose && (rel[0] == '#' || !utf8_ok(rel))))
         return 0;
     int parts = 0;
     for (const char *p = rel; *p;)
     {
         const char *e = strchr(p, '/');
         const size_t l = e ? (size_t)(e - p) : strlen(p);
-        if (!l || l > 64 || p[0] == '.' || ++parts > 6)
+        if (!l || l > (loose ? 255u : 64u) || p[0] == '.' || ++parts > 6)
+            return 0;
+        if (loose && (p[0] == ' ' || p[l - 1] == ' ' || p[l - 1] == '.'))
             return 0;
         for (size_t i = 0; i < l; i++)
-            if (!name_char(p[i]))
+            if (loose ? !loose_char((unsigned char)p[i]) : !name_char(p[i]))
                 return 0;
         size_t stem = 0;
         while (stem < l && p[stem] != '.')
             stem++;
+        while (stem && p[stem - 1] == ' ') /* "CON .555" is CON to Windows */
+            stem--;
         for (int d = 0; d < 6; d++)
             if ((stem == 3 && !strncasecmp(p, devices[d], 3)) ||
                 (d >= 4 && stem == 4 && !strncasecmp(p, devices[d], 3) && p[3] >= '0' && p[3] <= '9'))
@@ -458,7 +535,8 @@ static int safe_rel(const char *rel)
 
 static int by_rel(const void *a, const void *b)
 {
-    return strcmp(((const entry_t *)a)->rel, ((const entry_t *)b)->rel);
+    const entry_t *x = (const entry_t *)a, *y = (const entry_t *)b;
+    return x->set != y->set ? x->set - y->set : strcmp(x->rel, y->rel);
 }
 
 /* each entry's place on the card: its folders and name as the card has them
@@ -558,14 +636,18 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
         return fail(err, errlen, "%s", "not a zip file");
     const unsigned count = mz_zip_reader_get_num_files(&z);
     entry_t *e = (entry_t *)calloc(count ? count : 1, sizeof(entry_t));
-    records_t installed = {0}, picked = {0};
-    int n = 0, rc = -1;
+    records_t installed[SETS], picked[SETS];
+    char dir[SETS][NGT_PATH], path[NGT_PATH];
+    int n = 0, rc = -1, first[SETS + 1], picked_changed[SETS];
+    memset(installed, 0, sizeof(installed));
+    memset(picked, 0, sizeof(picked));
+    memset(picked_changed, 0, sizeof(picked_changed));
     if (!e)
     {
         fail(err, errlen, "%s", "out of memory");
         goto done;
     }
-    /* the set's files */
+    /* the sets' files */
     for (unsigned i = 0; i < count; i++)
     {
         mz_zip_archive_file_stat fs;
@@ -577,17 +659,20 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
         if (fs.m_is_directory)
             continue;
         const char *name = fs.m_filename;
-        const int inside = !strncasecmp(name, ZIP_DIR, strlen(ZIP_DIR));
-        const char *rel = inside ? name + strlen(ZIP_DIR) : name;
+        int set = -1;
+        for (int k = 0; k < SETS && set < 0; k++)
+            if (!strncasecmp(name, pic_sets[k].zip_dir, strlen(pic_sets[k].zip_dir)))
+                set = k;
+        const char *rel = set >= 0 ? name + strlen(pic_sets[set].zip_dir) : name;
         int own = 0;
         for (int k = 0; k < 3; k++)
-            own |= inside && !strcasecmp(rel, own_records[k]);
-        if (!inside || own)
+            own |= set >= 0 && !strcasecmp(rel, own_records[k]);
+        if (set < 0 || own)
         {
             rep->left_out++;
             continue;
         }
-        if (!safe_rel(rel))
+        if (!safe_rel(rel, pic_sets[set].loose))
         {
             fail(err, errlen, "not a picture set: it holds a name not taken (%s)", name);
             goto done;
@@ -598,6 +683,7 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
             goto done;
         }
         e[n].index = i;
+        e[n].set = set;
         snprintf(e[n].rel, sizeof(e[n].rel), "%s", rel);
         e[n].crc = fs.m_crc32;
         e[n].size = (uint32_t)fs.m_uncomp_size;
@@ -605,39 +691,53 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
     }
     if (!n)
     {
-        fail(err, errlen, "%s", "not a picture set: the zip holds nothing in Metadata/neogeo/");
+        fail(err, errlen, "%s", "not a picture set: the zip holds nothing in Metadata/neogeo/ or Metadata/neogeocd/");
         goto done;
     }
     qsort(e, (size_t)n, sizeof(*e), by_rel);
-    /* what the card has */
-    char dir[NGT_PATH], path[NGT_PATH];
-    set_dir(card, dir, sizeof(dir));
-    find_ci(dir, "installed.txt", path, sizeof(path));
-    read_lines(path, installed_line, &installed);
-    find_ci(dir, "picked.txt", path, sizeof(path));
-    read_lines(path, picked_line, &picked);
-    place_entries(dir, e, n);
-    uint64_t need = 64 * 1024;
-    int picked_changed = 0;
-    for (int i = 0; i < n; i++)
+    /* each set's part of e[]: first[s] .. first[s + 1] - 1 */
+    first[0] = 0;
+    for (int s = 1, i = 0; s <= SETS; s++)
     {
-        uint32_t crc;
-        record_t *was = find_record(&installed, e[i].rel), *pick = find_record(&picked, e[i].rel);
-        if (was)
-            was->seen = 1;
-        const int there = ngt_stat(e[i].path, &st) == 0, read = there && file_crc(e[i].path, &crc) == 0;
-        if (!there)
-            e[i].action = ADD;
-        else if (read && crc == e[i].crc)
-            e[i].action = CURRENT;
-        else if (replace_mine || (read && !pick && was && was->crc == crc))
-            e[i].action = UPDATE;
-        else
-            e[i].action = pick ? KEEP_PICKED : KEEP_MINE;
-        if (pick && replace_mine && e[i].action == UPDATE)
-            pick->seen = picked_changed = 1; /* the standard one from now on */
-        if (e[i].action == ADD || e[i].action == UPDATE)
-            need += e[i].size;
+        while (i < n && e[i].set < s)
+            i++;
+        first[s] = i;
+    }
+    rep->disc_files = first[DISC_SET + 1] - first[DISC_SET];
+    /* what the card has; a set the zip does not hold is left as it is */
+    uint64_t need = 64 * 1024;
+    for (int s = 0; s < SETS; s++)
+    {
+        entry_t *es = e + first[s];
+        const int ns = first[s + 1] - first[s];
+        if (!ns)
+            continue;
+        set_dir(card, s, dir[s], sizeof(dir[s]));
+        find_ci(dir[s], "installed.txt", path, sizeof(path));
+        read_lines(path, installed_line, &installed[s]);
+        find_ci(dir[s], "picked.txt", path, sizeof(path));
+        read_lines(path, picked_line, &picked[s]);
+        place_entries(dir[s], es, ns);
+        for (int i = 0; i < ns; i++)
+        {
+            uint32_t crc;
+            record_t *was = find_record(&installed[s], es[i].rel), *pick = find_record(&picked[s], es[i].rel);
+            if (was)
+                was->seen = 1;
+            const int there = ngt_stat(es[i].path, &st) == 0, read = there && file_crc(es[i].path, &crc) == 0;
+            if (!there)
+                es[i].action = ADD;
+            else if (read && crc == es[i].crc)
+                es[i].action = CURRENT;
+            else if (replace_mine || (read && !pick && was && was->crc == crc))
+                es[i].action = UPDATE;
+            else
+                es[i].action = pick ? KEEP_PICKED : KEEP_MINE;
+            if (pick && replace_mine && es[i].action == UPDATE)
+                pick->seen = picked_changed[s] = 1; /* the standard one from now on */
+            if (es[i].action == ADD || es[i].action == UPDATE)
+                need += es[i].size;
+        }
     }
     const uint64_t room = ngt_free_space(card);
     if (room != UINT64_MAX && room < need)
@@ -681,34 +781,43 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
         else
             rep->updated++;
     }
-    /* the standard files the set no longer has, unchanged */
-    for (int i = 0; i < installed.n; i++)
+    for (int s = 0; s < SETS; s++)
     {
-        uint32_t crc;
-        const record_t *r = &installed.r[i];
-        if (r->seen || !safe_rel(r->rel) || find_record(&picked, r->rel))
+        const int ns = first[s + 1] - first[s];
+        if (!ns)
             continue;
-        entry_t gone;
-        memset(&gone, 0, sizeof(gone));
-        snprintf(gone.rel, sizeof(gone.rel), "%s", r->rel);
-        place_entries(dir, &gone, 1);
-        if (file_crc(gone.path, &crc) == 0 && crc == r->crc && ngt_remove(gone.path) == 0)
+        /* the standard files the set no longer has, unchanged */
+        for (int i = 0; i < installed[s].n; i++)
         {
-            say(log, ctx, "removed, no longer in the set: %s", r->rel);
-            rep->removed++;
+            uint32_t crc;
+            const record_t *r = &installed[s].r[i];
+            if (r->seen || !safe_rel(r->rel, pic_sets[s].loose) || find_record(&picked[s], r->rel))
+                continue;
+            entry_t gone;
+            memset(&gone, 0, sizeof(gone));
+            snprintf(gone.rel, sizeof(gone.rel), "%s", r->rel);
+            place_entries(dir[s], &gone, 1);
+            if (file_crc(gone.path, &crc) == 0 && crc == r->crc && ngt_remove(gone.path) == 0)
+            {
+                say(log, ctx, "removed, no longer in the set: %s", r->rel);
+                rep->removed++;
+            }
         }
-    }
-    if (write_records(dir, e, n, &picked, picked_changed, tag) != 0)
-    {
-        fail(err, errlen, "%s: its records cannot be written", dir);
-        goto done;
+        if (write_records(dir[s], e + first[s], ns, &picked[s], picked_changed[s], tag) != 0)
+        {
+            fail(err, errlen, "%s: its records cannot be written", dir[s]);
+            goto done;
+        }
     }
     rc = 0;
 done:
     mz_zip_reader_end(&z);
     free(e);
-    free(installed.r);
-    free(picked.r);
+    for (int s = 0; s < SETS; s++)
+    {
+        free(installed[s].r);
+        free(picked[s].r);
+    }
     return rc;
 }
 
@@ -718,9 +827,11 @@ int ngt_pictures_update(const char *card, const char *zip_path, const ngt_releas
                         int replace_mine, int (*progress)(void *, uint64_t, uint64_t), void *pctx, ngt_log_fn log,
                         void *ctx)
 {
-    char tag[32], err[512];
+    char tag[32], disc_tag[32], err[512], dir[NGT_PATH];
     int files;
     ngt_pictures_card(card, tag, sizeof(tag), &files);
+    set_dir(card, DISC_SET, dir, sizeof(dir));
+    read_tag(dir, disc_tag, sizeof(disc_tag));
     if (!tag[0])
         say(log, ctx, "%s", "Standard pictures installed: none");
     else if (!strcmp(tag, NGT_LOCAL_TAG))
@@ -752,7 +863,10 @@ int ngt_pictures_update(const char *card, const char *zip_path, const ngt_releas
             rel = &latest;
         }
         say(log, ctx, "Newest release: %s (%s, %.1f MB)", rel->tag, rel->asset, rel->size / 1048576.0);
-        if (!force && !strcmp(tag, rel->tag))
+        /* a card with discs also needs the discs' pictures of that release
+         * (an earlier ngoTool installed only the cartridges'; a release
+         * before v0.2 has none, and is then downloaded again each time) */
+        if (!force && !strcmp(tag, rel->tag) && (!strcmp(disc_tag, rel->tag) || !card_has_discs(card)))
         {
             say(log, ctx, "The pictures of %s are already installed.", rel->tag);
             return 0;
@@ -777,7 +891,7 @@ int ngt_pictures_update(const char *card, const char *zip_path, const ngt_releas
     const int r = ngt_pictures_install(card, zip, len, from, replace_mine, &rep, log, ctx, err, sizeof(err));
     free(zip);
     if (rep.left_out)
-        say(log, ctx, "%d files of the zip left out (outside Metadata/neogeo/)", rep.left_out);
+        say(log, ctx, "%d files of the zip left out (outside Metadata/neogeo/ and Metadata/neogeocd/)", rep.left_out);
     if (r != 0)
     {
         say(log, ctx, "%s", err);
@@ -786,6 +900,8 @@ int ngt_pictures_update(const char *card, const char *zip_path, const ngt_releas
     say(log, ctx, "Pictures %s: %d added, %d updated, %d current, %d kept as yours, %d removed",
         strcmp(from, NGT_LOCAL_TAG) ? from : "from the zip file", rep.added, rep.updated, rep.current, rep.kept,
         rep.removed);
+    if (rep.disc_files)
+        say(log, ctx, "Of them %d of Neo Geo CD discs, in Metadata/neogeocd", rep.disc_files);
     return 1;
 }
 
@@ -810,7 +926,7 @@ uint8_t *ngt_pictures_get(const char *card, const char *name, size_t *len)
     *len = 0;
     if (!e)
         return NULL;
-    set_dir(card, dir, sizeof(dir));
+    set_dir(card, 0, dir, sizeof(dir));
     picture_rel(name, e->rel, sizeof(e->rel));
     place_entries(dir, e, 1);
     if (read_all(e->path, MAX_FILE, &d, len) != 0)
@@ -828,7 +944,7 @@ int ngt_pictures_pick(const char *card, char (*names)[16], int n, int own, const
     if (n < 1 || own < 1)
         return fail(err, errlen, "%s", "no name to write the picture under");
     char dir[NGT_PATH], path[NGT_PATH];
-    set_dir(card, dir, sizeof(dir));
+    set_dir(card, 0, dir, sizeof(dir));
     entry_t *e = (entry_t *)calloc((size_t)n, sizeof(entry_t));
     if (!e)
         return fail(err, errlen, "%s", "out of memory");

@@ -378,7 +378,7 @@ static unsigned __stdcall pictures_worker(void *arg)
     if (p->in_folder)
     {
         char line[NGT_PATH + 128];
-        snprintf(line, sizeof(line), "Into %s%sMetadata\\neogeo: copy the Metadata folder to the root of the SD card",
+        snprintf(line, sizeof(line), "Into %s%sMetadata\\neogeo and \\neogeocd: copy the Metadata folder to the root of the SD card",
                  p->card, p->card[0] && p->card[strlen(p->card) - 1] == '\\' ? "" : "\\");
         post_log(NULL, line);
     }
@@ -1168,9 +1168,9 @@ static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (p->in_folder)
         {
             SetDlgItemTextW(dlg, IDC_PIC_INTRO,
-                            L"The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo in the folder for "
-                            L"the copies. Copy its Metadata folder to the root of the SD card. Pictures you picked or "
-                            L"made yourself are kept.");
+                            L"The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo (the cartridges) "
+                            L"and \\Metadata\\neogeocd (the Neo Geo CD discs) in the folder for the copies. Copy its "
+                            L"Metadata folder to the root of the SD card. Pictures you picked or made yourself are kept.");
             SetDlgItemTextW(dlg, IDC_PIC_WHERE, L"In the folder:");
         }
         wchar_t *tag = ngt_widen(p->tag);
@@ -2302,10 +2302,10 @@ static const wchar_t help_text[] =
     L"\r\n"
     L"CAROUSEL PICTURES\r\n"
     L"Install carousel pictures... downloads the pictures released with picoNeoGeo and installs them into "
-    L"\\Metadata\\neogeo on the card, or updates them. It can be used as soon as a card or a folder is chosen, "
-    L"also while ngoTool is still looking for games. With Copies to a folder, the pictures go to "
-    L"<folder>\\Metadata\\neogeo instead: copy that Metadata folder to the root of the card. Pictures you picked "
-    L"or made yourself are kept.\r\n"
+    L"\\Metadata\\neogeo (the cartridges) and \\Metadata\\neogeocd (the Neo Geo CD discs) on the card, or updates "
+    L"them. It can be used as soon as a card or a folder is chosen, also while ngoTool is still looking for games. "
+    L"With Copies to a folder, the pictures go to <folder>\\Metadata instead: copy that Metadata folder to the root "
+    L"of the card. Pictures you picked or made yourself are kept.\r\n"
     L"\r\n"
     L"Pick carousel picture... chooses a game's picture from its demo. Select a game, with the SD card as the "
     L"target. ngoTool plays the game from power on for two minutes and shows a frame every half second; click one "

@@ -44,7 +44,7 @@ static int usage(const cli_t *c)
     say(c, "--get-bios   download the BIOS files the SD card lacks to ROOT/bios: the UniBIOS (uni-bios.rom),");
     say(c, "             sfix.sfix and sm1.sm1 for arcade mode (MVS), and when the card has /roms/neogeocd the");
     say(c, "             UniBIOS CD (uni-bioscd.rom), files that are copyright of their manufacturers");
-    say(c, "pictures: the standard carousel pictures of the newest release onto the SD card at ROOT");
+    say(c, "pictures: the standard carousel pictures of the newest release onto the SD card at ROOT, the cartridges' and the discs'");
     say(c, "--zip FILE       from this %s instead", NGT_PICTURES_ASSET);
     say(c, "--replace-mine   also replace pictures you picked or made yourself");
     say(c, "picture: frame FRAME of SET's attract mode (from power on, %d to %d) as its carousel picture on the",
@@ -81,7 +81,7 @@ static int card_bios(const cli_t *c, const char *root, int get)
             free(b);
         }
     if (!get && missing)
-        say(c, "The card lacks %s (picoNeoGeo looks in /bios and /roms/neogeo, for the CD BIOS /roms/neogeocd): "
+        say(c, "The card lacks %s (picoNeoGeo looks in /bios and /roms/neogeo, for the CD BIOS in /bios and /roms/neogeocd): "
                "--get-bios downloads %s to /bios.",
             names, missing & (missing - 1) ? "them" : "it");
     return get ? failed : missing;

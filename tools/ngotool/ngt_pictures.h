@@ -1,10 +1,13 @@
 /*
  * ngoTool's standard pictures: the carousel pictures released with
- * pico-neogeo (NeoGeoMetadata.zip, Metadata/neogeo/images/128/<c>/<set>.555)
- * installed on the SD card, from the newest release or a zip the user has.
+ * pico-neogeo (NeoGeoMetadata.zip) installed on the SD card, from the newest
+ * release or a zip the user has: the cartridges' (Metadata/neogeo/images/128/
+ * <c>/<set>.555) and the Neo Geo CD discs' (Metadata/neogeocd/images/128/<c>/
+ * <name of the disc's cue sheet>.555).
  *
- * The card's /metadata/neogeo keeps ngoTool's records (the board reads only
- * the pictures' own paths):
+ * Each of the card's two folders, /metadata/neogeo and /metadata/neogeocd,
+ * keeps ngoTool's records of its set (the board reads only the pictures' own
+ * paths); a set the zip does not hold is left as it is:
  *   release.txt    the release whose set is installed ("local": from a zip file)
  *   installed.txt  each standard file on the card and its CRC: the files the
  *                  next set may replace
@@ -40,10 +43,11 @@ typedef struct
 typedef struct
 {
     int added, updated, current, kept, removed, left_out;
+    int disc_files; /* of the zip's files, the discs' */
 } ngt_pic_report_t;
 
-/* What the card holds: the tag of its set ("" none) and the files its
- * record lists */
+/* What the card holds: the tag of its cartridges' set ("" none) and the
+ * files the records of both sets list */
 void ngt_pictures_card(const char *card, char *tag, size_t taglen, int *files);
 
 /* url's body (or a file's, for tests), malloc'd with a 0 after it; progress
@@ -76,7 +80,7 @@ int ngt_pictures_update(const char *card, const char *zip_path, const ngt_releas
                         int replace_mine, int (*progress)(void *, uint64_t, uint64_t), void *pctx, ngt_log_fn log,
                         void *ctx);
 
-/* The picture file the card has for name (Metadata/neogeo/images/128/<c>/
+/* The picture file the card has for the game name (Metadata/neogeo/images/128/<c>/
  * <name>.555), malloc()ed, len bytes; NULL: none */
 uint8_t *ngt_pictures_get(const char *card, const char *name, size_t *len);
 
