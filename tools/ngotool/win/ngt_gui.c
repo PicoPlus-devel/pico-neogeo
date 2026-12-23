@@ -7,9 +7,11 @@
  * the games ticked; Neo Geo CD discs lists the discs of a folder and copies
  * those ticked as they are (ngt_discs.h). Its
  * Install carousel pictures button installs the standard carousel pictures
- * on the card (or in the folder), its Pick carousel picture button runs the
- * selected game's attract mode and writes the frame the user picks as its
- * picture, or one of the game's online pictures (ngt_online.h). A worker
+ * on the card (or in the folder), or gets every game's online picture
+ * (ngt_pictures_online()), its Pick carousel picture button runs the
+ * selected game's or disc's attract mode and writes the frame the user picks
+ * as its title screen, in-game picture or box art, or one of its online
+ * pictures (ngt_online.h). A worker
  * thread does the
  * scanning, converting, installing and running; it tells the window what it
  * does through posted messages, which carry what they report.
@@ -136,6 +138,9 @@ typedef struct
     wchar_t zip[NGT_PATH]; /* "From a zip file": that zip */
     int replace;           /* the user's own pictures replaced too */
     int permille;
+    int online;            /* online pictures for every game (ngt_pictures_online()), not the standard ones */
+    int kind;              /* ... their kind (NGT_ONLINE_TITLE ...) */
+    int all;               /* ... the standard pictures replaced too */
 } pictures_t;
 
 /* A frame of the attract mode, from the picker's worker, or an online picture */
@@ -147,11 +152,13 @@ typedef struct
     uint16_t shown[NGT_SHOWN_W * NGT_SHOWN_H];    /* as the screen shows it, for the large views */
 } pick_frame_t;
 
-/* The picture picker: the game, its frames shown, the one picked */
+/* The picture picker: the game or the disc, its frames shown, the one picked */
 typedef struct
 {
     HWND dlg;
     ngt_game_t g;
+    int is_disc;               /* a Neo Geo CD disc, not g */
+    ngt_disc_t d;
     char *card;
     uint8_t *bios;
     wchar_t *bios_from;
@@ -166,9 +173,11 @@ typedef struct
     wchar_t online_text[256];  /* and the online pictures' */
     pick_frame_t **frames;     /* those shown, in the grid's order */
     int n, cap;
-    uint16_t now[NGT_PIC_W * NGT_PIC_H];
-    int has_now;
-    HBITMAP now_bmp;
+    uint16_t now[NGT_ONLINE_KINDS][NGT_PIC_W * NGT_PIC_H]; /* the card's pictures of it */
+    int has_now[NGT_ONLINE_KINDS];
+    HBITMAP now_bmp;           /* the one of kind */
+    int kind;                  /* Use as: what the picture picked is for (NGT_ONLINE_*) */
+    int frame_kind;            /* ... for a frame; an online picture is for its own kind */
     int scale;                 /* the thumbnails: the pictures this many times */
     HIMAGELIST images;
     int picked;                /* the frame picked (index), -1: none */
@@ -195,6 +204,7 @@ static struct
 {
     HWND dlg;
     wchar_t bios[NGT_PATH]; /* the UniBIOS the user chose, for this session ("": none) */
+    wchar_t cd_bios[NGT_PATH]; /* the CD BIOS */
     wchar_t bios_asked[NGT_PATH]; /* the card last asked about its BIOS files (ask_card_bios()) */
     int ready;
     RECT rects[NANCHORS];
@@ -223,6 +233,7 @@ static struct
     int discs_shown;              /* the discs' tab was shown once */
     wchar_t cd_asked[NGT_PATH];   /* the card last asked about the CD BIOS */
     wchar_t scanned_dest[TABS][NGT_PATH + 2]; /* dest_key() of each tab's last scan */
+    int pic_online, pic_kind, pic_all; /* the pictures window's choice, for this session */
 } app;
 
 static HWND item(int id)
@@ -436,9 +447,68 @@ static void pictures_free(pictures_t *p)
     free(p);
 }
 
+static int every_online_progress(void *ctx, int done, int total)
+{
+    pictures_t *p = (pictures_t *)ctx;
+    const int pm = total ? (int)((int64_t)done * 1000 / total) : 0;
+    p->permille = pm;
+    PostMessageW(app.dlg, WM_APP_PROGRESS, (WPARAM)pm,
+                 (LPARAM)(done < total ? wformat(L"Getting the online pictures: %d of %d games and discs...", done + 1,
+                                                 total)
+                                       : NULL));
+    return app.cancel != 0;
+}
+
+/* every game's online picture (ngt_pictures_online()) */
+static void online_pictures(pictures_t *p)
+{
+    char line[NGT_PATH + 160];
+    snprintf(line, sizeof(line), "Online pictures: %s from libretro-thumbnails (github.com/libretro-thumbnails)%s",
+             ngt_online_kind_plural[p->kind], p->all ? ", in place of every picture" : ", for those without one");
+    post_log(NULL, line);
+    PostMessageW(app.dlg, WM_APP_PROGRESS, 0, (LPARAM)wformat(L"Looking for the games and discs..."));
+    ngt_online_report_t rep;
+    char err[512];
+    const int r = ngt_pictures_online(p->card, p->in_folder, p->kind, p->all, every_online_progress, p, &rep, post_log,
+                                      NULL, err, sizeof(err));
+    if (r != 0)
+    {
+        snprintf(line, sizeof(line), "Stopped%s%s", r < 0 ? ": " : ".", r < 0 ? err : "");
+        post_log(NULL, line);
+    }
+    snprintf(line, sizeof(line),
+             "%d games and discs: %d written, %d with their picture kept, %d not online, %d failed", rep.games,
+             rep.written, rep.kept, rep.none, rep.failed);
+    post_log(NULL, line);
+    PostMessageW(app.dlg, WM_APP_PROGRESS, r == 0 ? 1000 : (WPARAM)p->permille, 0);
+    PostMessageW(app.dlg, WM_APP_STATUS, 0,
+                 (LPARAM)(r == 1                  ? wformat(L"Stopped: %d %ls written.", rep.written,
+                                                            rep.written == 1 ? L"picture" : L"pictures")
+                          : r < 0 || rep.failed    ? wformat(L"Not all pictures were written: see the log.")
+                          : !rep.games             ? wformat(L"There are no games or discs to get pictures for.")
+                                                   : wformat(L"Done: %d %ls written, %d %ls not online.", rep.written,
+                                                             rep.written == 1 ? L"picture" : L"pictures", rep.none,
+                                                             rep.none == 1 ? L"game or disc" : L"games and discs")));
+}
+
 static unsigned __stdcall pictures_worker(void *arg)
 {
     pictures_t *p = (pictures_t *)arg;
+    if (p->online)
+    {
+        post_log(NULL, "");
+        if (p->in_folder)
+        {
+            char line[NGT_PATH + 128];
+            snprintf(line, sizeof(line), "Into %s%sMetadata\\neogeo and \\neogeocd: copy the Metadata folder to the root of the SD card",
+                     p->card, p->card[0] && p->card[strlen(p->card) - 1] == '\\' ? "" : "\\");
+            post_log(NULL, line);
+        }
+        online_pictures(p);
+        pictures_free(p);
+        PostMessageW(app.dlg, WM_APP_DONE, JOB_PICTURES, 0);
+        return 0;
+    }
     char *zip = p->zip[0] ? ngt_narrow(p->zip) : NULL;
     wchar_t *tag = ngt_widen(p->rel.tag);
     post_log(NULL, "");
@@ -784,7 +854,9 @@ static void update_buttons(void)
     /* the pictures need no list: as soon as there is a card or a folder, also while the games are looked for */
     EnableWindow(item(IDC_PICTURES), app.job == JOB_NONE && (card[0] || folder[0]));
     const int sel = ListView_GetNextItem(item(IDC_GAMES), -1, LVNI_SELECTED);
-    EnableWindow(item(IDC_PICK), idle && app.tab == TAB_CARTS && card[0] && sel >= 0 && sel < app.list.n);
+    EnableWindow(item(IDC_PICK), idle && card[0] && sel >= 0 &&
+                                     (app.tab == TAB_CARTS ? sel < app.list.n
+                                                           : sel < app.discs.n && !app.discs.d[sel].problem[0]));
     SetDlgItemTextW(app.dlg, IDCANCEL, working ? L"Stop" : L"Close");
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
         EnableWindow(item(inputs[i]), !working);
@@ -1050,12 +1122,13 @@ typedef struct
 {
     char *card;
     int mask;                 /* the files (bits 1 << i) */
+    int want;                 /* the one whose bytes are wanted */
     volatile LONG state, cancel;
     volatile LONG at;         /* the file being downloaded */
     volatile LONG got, total; /* its bytes */
     int shown;                /* the file the dialog names, -1: none */
     wchar_t title[64];
-    uint8_t *bios;            /* the UniBIOS */
+    uint8_t *bios;            /* that one */
     char path[NGT_BIOS_FILES][NGT_PATH], err[NGT_BIOS_FILES][512];
 } bios_dl_t;
 
@@ -1086,7 +1159,7 @@ static DWORD WINAPI bios_dl_worker(void *arg)
         InterlockedExchange(&d->at, i);
         uint8_t *b = ngt_bios_download(d->card, i, bios_dl_progress, d, d->path[i], sizeof(d->path[i]), d->err[i],
                                        sizeof(d->err[i]));
-        if (i == NGT_BIOS_UNI)
+        if (i == d->want)
             d->bios = b;
         else
             free(b);
@@ -1137,9 +1210,9 @@ static HRESULT CALLBACK bios_dl_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, LON
 
 /* The files of mask (bits 1 << i) onto the card, with their progress, a line
  * each in the log and a message for those that failed; title the dialogs'.
- * The UniBIOS when it was one of them and came (uni_from its path, free()),
+ * File want when it was one of them and came (want_from its path, free()),
  * else NULL. */
-static uint8_t *download_bios(const char *card, int mask, const wchar_t *title, wchar_t **uni_from)
+static uint8_t *download_bios(const char *card, int mask, const wchar_t *title, int want, wchar_t **want_from)
 {
     bios_dl_t *d = (bios_dl_t *)calloc(1, sizeof(bios_dl_t));
     if (!d || !(d->card = _strdup(card)))
@@ -1148,6 +1221,7 @@ static uint8_t *download_bios(const char *card, int mask, const wchar_t *title, 
         return NULL;
     }
     d->mask = mask;
+    d->want = want;
     d->shown = -1;
     wchar_t content[512];
     int len = 0;
@@ -1211,8 +1285,8 @@ static uint8_t *download_bios(const char *card, int mask, const wchar_t *title, 
             const size_t l = wcslen(failed);
             _snwprintf(failed + l, 1023 - l, L"%ls\n\n", line);
         }
-        if (ok && i == NGT_BIOS_UNI && uni_from)
-            *uni_from = path, path = NULL;
+        if (ok && i == want && want_from)
+            *want_from = path, path = NULL;
         free(line);
         free(why);
         free(path);
@@ -1282,7 +1356,7 @@ static void ask_card_bios(const char *card)
         pressed = IDNO;
     free(text);
     if (pressed == IDYES)
-        free(download_bios(card, missing, L"ngoTool", NULL));
+        free(download_bios(card, missing, L"ngoTool", NGT_BIOS_UNI, NULL));
 }
 
 static int is_dir(const wchar_t *path)
@@ -1477,6 +1551,33 @@ static int pick_zip(HWND owner, wchar_t *out, int size)
     return open_file(owner, L"Choose " WIDEN(NGT_PICTURES_ASSET), types, 2, out, size);
 }
 
+/* the pictures window's controls for its choice: the standard pictures or the online ones */
+static void pic_choice(HWND dlg, const pictures_t *p)
+{
+    const int online = IsDlgButtonChecked(dlg, IDC_PIC_ONLINE) == BST_CHECKED;
+    static const int standard_ids[] = {IDC_PIC_WHERE, IDC_PIC_CARD, IDC_PIC_RELEASE, IDC_PIC_LATEST, IDC_PIC_REPLACE,
+                                       IDC_PIC_ZIP};
+    static const int online_ids[] = {IDC_PIC_ONLINE_TEXT, IDC_PIC_KIND_LABEL, IDC_PIC_KIND, IDC_PIC_ALL};
+    for (size_t i = 0; i < sizeof(standard_ids) / sizeof(standard_ids[0]); i++)
+        EnableWindow(GetDlgItem(dlg, standard_ids[i]), !online);
+    for (size_t i = 0; i < sizeof(online_ids) / sizeof(online_ids[0]); i++)
+        EnableWindow(GetDlgItem(dlg, online_ids[i]), online);
+    if (online)
+        SetDlgItemTextW(dlg, IDOK, L"&Get the pictures");
+    else if (p->have_rel)
+    {
+        wchar_t *tag = ngt_widen(p->rel.tag);
+        wchar_t *text = wformat(strcmp(p->tag, p->rel.tag) ? L"&Install %ls" : L"&Install %ls again", tag);
+        SetDlgItemTextW(dlg, IDOK, text);
+        free(text);
+        free(tag);
+    }
+    else
+        SetDlgItemTextW(dlg, IDOK, L"&Install");
+    EnableWindow(GetDlgItem(dlg, IDOK), online || p->have_rel);
+    SendMessageW(dlg, DM_SETDEFID, online || p->have_rel ? IDOK : IDC_PIC_ZIP, 0);
+}
+
 static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     pictures_t *p = (pictures_t *)GetWindowLongPtrW(dlg, DWLP_USER);
@@ -1489,11 +1590,19 @@ static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (p->in_folder)
         {
             SetDlgItemTextW(dlg, IDC_PIC_INTRO,
-                            L"The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo (the cartridges) "
-                            L"and \\Metadata\\neogeocd (the Neo Geo CD discs) in the folder for the copies. Copy its "
-                            L"Metadata folder to the root of the SD card. Pictures you picked or made yourself are kept.");
+                            L"The carousel pictures of the games and discs, for \\Metadata\\neogeo and "
+                            L"\\Metadata\\neogeocd in the folder for the copies. Copy its Metadata folder to the root "
+                            L"of the SD card.");
             SetDlgItemTextW(dlg, IDC_PIC_WHERE, L"In the folder:");
+            SetDlgItemTextW(dlg, IDC_PIC_ONLINE, L"&Online pictures, for each game and disc in the folder");
         }
+        HWND kind = GetDlgItem(dlg, IDC_PIC_KIND);
+        static const wchar_t *const kinds[NGT_ONLINE_KINDS] = {L"Title screens", L"In-game pictures", L"Box art"};
+        for (int k = 0; k < NGT_ONLINE_KINDS; k++)
+            SendMessageW(kind, CB_ADDSTRING, 0, (LPARAM)kinds[k]);
+        SendMessageW(kind, CB_SETCURSEL, (WPARAM)app.pic_kind, 0);
+        CheckDlgButton(dlg, IDC_PIC_ALL, app.pic_all ? BST_CHECKED : BST_UNCHECKED);
+        CheckRadioButton(dlg, IDC_PIC_STANDARD, IDC_PIC_ONLINE, app.pic_online ? IDC_PIC_ONLINE : IDC_PIC_STANDARD);
         wchar_t *tag = ngt_widen(p->tag);
         wchar_t *text = !p->tag[0]                       ? wformat(L"none")
                         : !strcmp(p->tag, NGT_LOCAL_TAG) ? wformat(L"from a zip file (%d files)", p->files)
@@ -1502,7 +1611,7 @@ static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         free(text);
         free(tag);
         SetDlgItemTextW(dlg, IDC_PIC_LATEST, L"looking it up...");
-        EnableWindow(GetDlgItem(dlg, IDOK), FALSE);
+        pic_choice(dlg, p);
         latest_t *l = (latest_t *)calloc(1, sizeof(latest_t));
         HANDLE t = NULL;
         if (l)
@@ -1514,7 +1623,7 @@ static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             CloseHandle(t);
         else
             free(l), SetDlgItemTextW(dlg, IDC_PIC_LATEST, L"cannot be looked up");
-        SetFocus(GetDlgItem(dlg, IDC_PIC_ZIP));
+        SetFocus(GetDlgItem(dlg, app.pic_online ? IDOK : IDC_PIC_ZIP));
         return FALSE;
     }
 
@@ -1529,20 +1638,15 @@ static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             wchar_t *text = wformat(L"%ls (%.1f MB)", tag, l->rel.size / 1048576.0);
             SetDlgItemTextW(dlg, IDC_PIC_LATEST, text);
             free(text);
-            text = wformat(strcmp(p->tag, l->rel.tag) ? L"&Install %ls" : L"&Install %ls again", tag);
-            SetDlgItemTextW(dlg, IDOK, text);
-            free(text);
             free(tag);
-            EnableWindow(GetDlgItem(dlg, IDOK), TRUE);
-            SendMessageW(dlg, DM_SETDEFID, IDOK, 0);
         }
         else
         {
             wchar_t *err = ngt_widen(l->err);
             SetDlgItemTextW(dlg, IDC_PIC_LATEST, err);
             free(err);
-            SendMessageW(dlg, DM_SETDEFID, IDC_PIC_ZIP, 0);
         }
+        pic_choice(dlg, p);
         free(l);
         return TRUE;
     }
@@ -1550,14 +1654,32 @@ static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
         switch (LOWORD(wp))
         {
+        case IDC_PIC_STANDARD:
+        case IDC_PIC_ONLINE:
+            if (HIWORD(wp) == BN_CLICKED)
+                pic_choice(dlg, p);
+            return TRUE;
         case IDOK:
-            if (p->have_rel)
+        {
+            const LRESULT kind = SendDlgItemMessageW(dlg, IDC_PIC_KIND, CB_GETCURSEL, 0, 0);
+            app.pic_online = IsDlgButtonChecked(dlg, IDC_PIC_ONLINE) == BST_CHECKED;
+            app.pic_kind = kind >= 0 && kind < NGT_ONLINE_KINDS ? (int)kind : NGT_ONLINE_TITLE;
+            app.pic_all = IsDlgButtonChecked(dlg, IDC_PIC_ALL) == BST_CHECKED;
+            if (app.pic_online)
+            {
+                p->online = 1;
+                p->kind = app.pic_kind;
+                p->all = app.pic_all;
+                EndDialog(dlg, 1);
+            }
+            else if (p->have_rel)
             {
                 p->replace = IsDlgButtonChecked(dlg, IDC_PIC_REPLACE) == BST_CHECKED;
                 p->zip[0] = 0;
                 EndDialog(dlg, 1);
             }
             return TRUE;
+        }
         case IDC_PIC_ZIP:
             if (pick_zip(dlg, p->zip, NGT_PATH))
             {
@@ -1669,9 +1791,50 @@ static int pick_frame(void *ctx, int f, const uint16_t *fb)
     return p->stop != 0;
 }
 
+static int pick_unpacking(void *ctx, uint64_t done, uint64_t total)
+{
+    pick_t *p = (pick_t *)ctx;
+    const int pc = total ? (int)(done * 100 / total) : 0;
+    if (pc != p->percent)
+    {
+        p->percent = pc;
+        pick_text(p, wformat(L"Unpacking the disc: %d%%", pc));
+    }
+    return p->stop != 0;
+}
+
+/* the disc's attract mode, from its sheet: its own, the card's copy's, or a
+ * zip unpacked for it. What went wrong, NULL: nothing. */
+static wchar_t *run_disc(pick_t *p)
+{
+    char dest[NGT_PATH], cue[NGT_PATH], temp[NGT_PATH], why[2 * NGT_PATH] = "";
+    ngt_disc_dest(dest, sizeof(dest), p->card, NULL);
+    pick_text(p, wformat(L"Reading the disc..."));
+    const int r = ngt_disc_open(dest, &p->d, cue, sizeof(cue), temp, sizeof(temp), pick_unpacking, p, why, sizeof(why));
+    int ok = r != 0;
+    if (r == 1)
+    {
+        ok = ngt_run_disc(cue, p->bios, NGT_FIRST_FRAME, NGT_FRAME_STEP, NGT_LAST_DISC_FRAME, pick_frame, p, why,
+                          sizeof(why));
+        ngt_disc_close(&p->d, temp);
+    }
+    if (ok || p->stop)
+        return NULL;
+    wchar_t *w = ngt_widen(why), *end = wformat(L"The disc does not run: %ls", w);
+    free(w);
+    return end;
+}
+
 static unsigned __stdcall pick_worker(void *arg)
 {
     pick_t *p = (pick_t *)arg;
+    if (p->is_disc)
+    {
+        wchar_t *e = run_disc(p);
+        if (!PostMessageW(p->dlg, WM_APP_PICK_END, 0, (LPARAM)e))
+            free(e);
+        return 0;
+    }
     ngo_header_t h;
     char why[256];
     wchar_t *end = NULL;
@@ -1718,7 +1881,9 @@ static unsigned __stdcall online_worker(void *arg)
             break;
         }
         char why[512];
-        const int r = ngt_online_get(p->g.set, k, pf->pic, pf->shown, online_progress, p, why, sizeof(why));
+        const int r = p->is_disc
+                          ? ngt_online_get_disc(p->d.name, k, pf->pic, pf->shown, online_progress, p, why, sizeof(why))
+                          : ngt_online_get(p->g.set, k, pf->pic, pf->shown, online_progress, p, why, sizeof(why));
         if (r == 0)
         {
             pf->kind = k;
@@ -1822,6 +1987,8 @@ static void pick_free(pick_t *p)
         DeleteObject(p->sel_bmp);
     if (p->pop_bmp)
         DeleteObject(p->pop_bmp);
+    if (p->is_disc)
+        ngt_disc_free(&p->d);
     free(p->card);
     free(p->bios);
     free(p->bios_from);
@@ -1866,7 +2033,9 @@ enum { GROUP_ONLINE = 1, GROUP_FRAMES = 2 }; /* the grid's sections */
 static void frame_label(const pick_t *p, int i, wchar_t *out, size_t n)
 {
     const pick_frame_t *f = p->frames[i];
-    const int on_card = p->has_now && !memcmp(f->pic, p->now, sizeof(p->now));
+    int on_card = 0;
+    for (int k = 0; k < NGT_ONLINE_KINDS; k++)
+        on_card |= p->has_now[k] && !memcmp(f->pic, p->now[k], sizeof(p->now[k]));
     if (f->kind >= 0)
         swprintf(out, n, L"%ls%ls", online_label[f->kind], on_card ? L", on the card" : L"");
     else
@@ -1888,6 +2057,21 @@ static void pick_run_text(pick_t *p, const wchar_t *text)
     pick_status(p);
 }
 
+/* Use as set to kind, and the card's picture of that kind shown */
+static void pick_kind(pick_t *p, int kind)
+{
+    p->kind = kind;
+    SendDlgItemMessageW(p->dlg, IDC_PK_KIND, CB_SETCURSEL, (WPARAM)kind, 0);
+    if (p->now_bmp)
+        DeleteObject(p->now_bmp);
+    p->now_bmp = p->has_now[kind] ? pic_bitmap(p->now[kind], p->scale) : NULL;
+    static const wchar_t *const text[NGT_ONLINE_KINDS] = {L"On the card now, title screen:",
+                                                          L"On the card now, in-game picture:",
+                                                          L"On the card now, box art:"};
+    SetDlgItemTextW(p->dlg, IDC_PK_NOW_LABEL, text[kind]);
+    InvalidateRect(GetDlgItem(p->dlg, IDC_PK_NOW), NULL, FALSE);
+}
+
 /* the frame selected in the grid shown large (sel -1: none) */
 static void pick_select(pick_t *p, int sel)
 {
@@ -1906,11 +2090,15 @@ static void pick_select(pick_t *p, int sel)
     }
     SetDlgItemTextW(p->dlg, IDC_PK_SEL_LABEL, text);
     InvalidateRect(GetDlgItem(p->dlg, IDC_PK_SEL), NULL, FALSE);
+    const int kind = sel >= 0 && p->frames[sel]->kind >= 0 ? p->frames[sel]->kind : p->frame_kind;
+    if (sel >= 0 && kind != p->kind)
+        pick_kind(p, kind);
 }
 
 static void sel_draw(const pick_t *p, const DRAWITEMSTRUCT *di)
 {
-    FillRect(di->hDC, &di->rcItem, GetSysColorBrush(COLOR_3DSHADOW));
+    /* only the border: a fill below the picture would show for a moment */
+    FrameRect(di->hDC, &di->rcItem, GetSysColorBrush(COLOR_3DSHADOW));
     RECT r = di->rcItem;
     InflateRect(&r, -1, -1);
     if (p->sel_bmp)
@@ -2108,17 +2296,19 @@ static LRESULT CALLBACK frames_proc(HWND lv, UINT msg, WPARAM wp, LPARAM lp, UIN
 static void pick_layout(pick_t *p)
 {
     HWND dlg = p->dlg;
-    RECT c, u = {7, 8, 90, 14}, v = {4, 0, 53, 0};
+    RECT c, u = {7, 8, 90, 14}, v = {4, 0, 53, 0}, k = {28, 60, 74, 0};
     GetClientRect(dlg, &c);
     MapDialogRect(dlg, &u); /* margin, a line of text, the button's width and height */
     MapDialogRect(dlg, &v); /* the gap, Cancel's width */
+    MapDialogRect(dlg, &k); /* Use as: the label's width, the list's height and width */
     const int m = u.left, line = u.top, bw = u.right, bh = u.bottom, gap = v.left, cw = v.right;
     const int pw = NGT_PIC_W * p->scale + 2, ph = NGT_PIC_H * p->scale + 2;
     const int lw = NGT_SHOWN_W * p->scale + 2, lh = NGT_SHOWN_H * p->scale + 2;
     const int W = c.right, H = c.bottom, top = m + 3 * line + gap * 2;
     const int gx = m + lw + 2 * m, by = H - m - bh, sy = top + line + gap + ph + 3 * gap;
     p->need_h = sy + line + gap + lh + 2 * gap + bh + m;
-    HDWP d = BeginDeferWindowPos(10);
+    const int ox = W - m - cw - gap - bw, kx = ox - 2 * gap - k.right; /* Use this picture, Use as */
+    HDWP d = BeginDeferWindowPos(12);
 #define PLACE(id, x, y, w, h)                                                                                         \
     if (d)                                                                                                             \
     d = DeferWindowPos(d, GetDlgItem(dlg, id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
@@ -2129,8 +2319,10 @@ static void pick_layout(pick_t *p)
     PLACE(IDC_PK_SEL, m, sy + line + gap, lw, lh);
     PLACE(IDC_PK_FRAMES, gx, top, W - gx - m, by - gap * 2 - top);
     PLACE(IDC_PK_ONLINE, m, by, bw, bh);
-    PLACE(IDC_PK_STATUS, m + bw + 2 * gap, by + (bh - line) / 2, W - 2 * m - 2 * bw - cw - 5 * gap, line);
-    PLACE(IDOK, W - m - cw - gap - bw, by, bw, bh);
+    PLACE(IDC_PK_STATUS, m + bw + 2 * gap, by + (bh - line) / 2, kx - k.left - 2 * gap - (m + bw + 2 * gap), line);
+    PLACE(IDC_PK_KIND_LABEL, kx - k.left, by + (bh - line) / 2, k.left, line);
+    PLACE(IDC_PK_KIND, kx, by, k.right, k.top);
+    PLACE(IDOK, ox, by, bw, bh);
     PLACE(IDCANCEL, W - m - cw, by, cw, bh);
 #undef PLACE
     if (d)
@@ -2146,12 +2338,15 @@ static void pick_init(pick_t *p, HWND dlg)
     p->pop_item = -1;
     const int dpi = pick_dpi();
     p->scale = (dpi + 48) / 96 < 1 ? 1 : (dpi + 48) / 96;
-    wchar_t *title = ngt_widen(p->g.title[0] ? p->g.title : p->g.set), *set = ngt_widen(p->g.set);
-    const int online = ngt_online_kinds(p->g.set) != 0;
-    wchar_t *text = wformat(L"%ls (%ls): its attract mode from power on, a frame every half second for two minutes, "
+    wchar_t *title = ngt_widen(p->is_disc ? p->d.name : p->g.title[0] ? p->g.title : p->g.set);
+    wchar_t *set = p->is_disc ? wformat(L"Neo Geo CD") : ngt_widen(p->g.set);
+    int online = !p->is_disc && ngt_online_kinds(p->g.set) != 0;
+    for (int k = 0; p->is_disc && k < NGT_ONLINE_KINDS; k++)
+        online |= ngt_online_disc(p->d.name, k) != NULL;
+    wchar_t *text = wformat(L"%ls (%ls): its attract mode from power on, a frame every half second for %ls minutes, "
                             L"each as the carousel shows it. %ls Click a picture to see it larger on the left, or "
-                            L"rest the mouse pointer on it. Pick the one for its picture. UniBIOS: %ls",
-                            title, set,
+                            L"rest the mouse pointer on it. Pick one, and what it is used as. BIOS: %ls",
+                            title, set, p->is_disc ? L"three" : L"two",
                             online ? L"Get online pictures adds its title screen, a picture of it being played and "
                                      L"its box art from libretro-thumbnails, in a section above the frames."
                                    : L"libretro-thumbnails has no online pictures of this game.",
@@ -2163,17 +2358,21 @@ static void pick_init(pick_t *p, HWND dlg)
     free(text);
     free(title);
     free(set);
-    /* the picture on the card now */
-    size_t len = 0;
-    uint8_t *f = ngt_pictures_get(p->card, p->g.set, &len);
-    if (f && len == NGT_PIC_FILE && f[0] == NGT_PIC_W && f[1] == 0 && f[2] == NGT_PIC_H && f[3] == 0)
+    /* the pictures on the card now */
+    for (int k = 0; k < NGT_ONLINE_KINDS; k++)
     {
-        for (int i = 0; i < NGT_PIC_W * NGT_PIC_H; i++)
-            p->now[i] = (uint16_t)(f[4 + 2 * i] | f[5 + 2 * i] << 8);
-        p->has_now = 1;
-        p->now_bmp = pic_bitmap(p->now, p->scale);
+        size_t len = 0;
+        uint8_t *f = ngt_pictures_get(p->card, p->is_disc ? p->d.name : p->g.set, p->is_disc, k, &len);
+        if (f && len == NGT_PIC_FILE && f[0] == NGT_PIC_W && f[1] == 0 && f[2] == NGT_PIC_H && f[3] == 0)
+        {
+            for (int i = 0; i < NGT_PIC_W * NGT_PIC_H; i++)
+                p->now[k][i] = (uint16_t)(f[4 + 2 * i] | f[5 + 2 * i] << 8);
+            p->has_now[k] = 1;
+        }
+        free(f);
+        SendDlgItemMessageW(dlg, IDC_PK_KIND, CB_ADDSTRING, 0, (LPARAM)online_label[k]);
     }
-    free(f);
+    pick_kind(p, NGT_ONLINE_TITLE);
     /* the grid of frames */
     HWND lv = GetDlgItem(dlg, IDC_PK_FRAMES);
     ListView_SetExtendedListViewStyle(lv, LVS_EX_DOUBLEBUFFER);
@@ -2284,7 +2483,7 @@ static void pick_add(pick_t *p, pick_frame_t *pf)
     }
     wchar_t status[96];
     swprintf(status, 96, L"Running its attract mode: %d s of %d s", (int)(pf->frame / NGT_FRAME_RATE),
-             (int)(NGT_LAST_FRAME / NGT_FRAME_RATE));
+             (int)((p->is_disc ? NGT_LAST_DISC_FRAME : NGT_LAST_FRAME) / NGT_FRAME_RATE));
     pick_run_text(p, status);
 }
 
@@ -2324,7 +2523,7 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (lp)
             pick_run_text(p, (wchar_t *)lp);
         else
-            pick_run_text(p, p->n > p->online_n ? L"Pick a picture: it is written to the card as the game's picture."
+            pick_run_text(p, p->n > p->online_n ? L"Pick a picture: it is written to the card."
                                                 : L"The game showed no frames.");
         free((void *)lp);
         return TRUE;
@@ -2357,7 +2556,7 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (!p || di->CtlID != IDC_PK_NOW)
             break;
-        FillRect(di->hDC, &di->rcItem, GetSysColorBrush(COLOR_3DSHADOW));
+        FrameRect(di->hDC, &di->rcItem, GetSysColorBrush(COLOR_3DSHADOW));
         if (p->now_bmp)
         {
             HDC mem = CreateCompatibleDC(di->hDC);
@@ -2407,6 +2606,18 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_PK_ONLINE:
             pick_online(p);
             return TRUE;
+        case IDC_PK_KIND:
+            if (HIWORD(wp) == CBN_SELCHANGE)
+            {
+                const LRESULT k = SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0);
+                if (k >= 0 && k < NGT_ONLINE_KINDS)
+                {
+                    pick_kind(p, (int)k);
+                    if (p->sel < 0 || p->frames[p->sel]->kind < 0) /* the next frame selected is for it too */
+                        p->frame_kind = (int)k;
+                }
+            }
+            return TRUE;
         }
         break;
 
@@ -2426,10 +2637,17 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
-/* No UniBIOS on the card or beside the games: what to do */
+/* No UniBIOS (cd: no CD BIOS) on the card or beside the games: what to do */
 enum { BIOS_DOWNLOAD = 101, BIOS_CHOOSE = 102 };
-static int ask_bios(void)
+static int ask_bios(int cd)
 {
+    static const TASKDIALOG_BUTTON cd_buttons[] = {
+        {BIOS_DOWNLOAD, L"Download it onto the SD card\n"
+                        L"The Universe BIOS CD 3.3 from its author's site (" NGT_UNIBIOS_SITE_W L"), the file "
+                        L"updateAll installs. It goes to \\bios, where picoNeoGeo uses it too."},
+        {BIOS_CHOOSE, L"Choose the file\nuni-bioscd.rom or another Neo Geo CD BIOS, or a zip that holds it, such as "
+                      L"uni-bioscd-33.zip."},
+    };
     static const TASKDIALOG_BUTTON buttons[] = {
         {BIOS_DOWNLOAD, L"Download it onto the SD card\n"
                         L"The Universe BIOS 4.0 from its author's site (" NGT_UNIBIOS_SITE_W L"), the file updateAll "
@@ -2444,12 +2662,16 @@ static int ask_bios(void)
     c.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
     c.pszWindowTitle = L"Pick a carousel picture";
     c.pszMainIcon = TD_INFORMATION_ICON;
-    c.pszMainInstruction = L"The Neo Geo UniBIOS is needed";
-    c.pszContent = L"To pick a picture, ngoTool plays the game's demo as picoNeoGeo does, with the Universe BIOS "
-                   L"(uni-bios.rom). It is not on the SD card, in \\bios or \\roms\\neogeo, nor beside your games.";
+    c.pszMainInstruction = cd ? L"A Neo Geo CD BIOS is needed" : L"The Neo Geo UniBIOS is needed";
+    c.pszContent = cd ? L"To pick a picture, ngoTool plays the disc's demo as picoNeoGeo does, with a Neo Geo CD BIOS "
+                        L"(uni-bioscd.rom). None is on the SD card, in \\bios or \\roms\\neogeocd, nor beside your "
+                        L"discs."
+                      : L"To pick a picture, ngoTool plays the game's demo as picoNeoGeo does, with the Universe BIOS "
+                        L"(uni-bios.rom). It is not on the SD card, in \\bios or \\roms\\neogeo, nor beside your "
+                        L"games.";
     c.pszFooterIcon = TD_WARNING_ICON;
     c.pszFooter = WIDEN(NGT_BIOS_COPYRIGHT);
-    c.pButtons = buttons;
+    c.pButtons = cd ? cd_buttons : buttons;
     c.cButtons = 2;
     c.nDefaultButton = BIOS_DOWNLOAD;
     c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
@@ -2459,20 +2681,23 @@ static int ask_bios(void)
     return pressed;
 }
 
-/* The UniBIOS for p's game: on the card or beside the games, the file chosen
- * before (this session), else what the user says: downloaded onto the card,
- * or a file chosen. NULL: none. */
+/* The UniBIOS for p's game, the CD BIOS for its disc: on the card or beside
+ * the games, the file chosen before (this session), else what the user says:
+ * downloaded onto the card, or a file chosen. NULL: none. */
 static uint8_t *pick_bios(pick_t *p)
 {
+    const int cd = p->is_disc;
+    wchar_t *chosen = cd ? app.cd_bios : app.bios;
     char from[NGT_PATH] = "";
-    uint8_t *b = ngt_find_bios(p->card, p->g.path, from, sizeof(from));
+    uint8_t *b = cd ? ngt_find_cd_bios(p->card, p->d.where, from, sizeof(from))
+                    : ngt_find_bios(p->card, p->g.path, from, sizeof(from));
     if (!b)
     {
         wchar_t src[NGT_PATH];
         field_path(IDC_SRC, src, NGT_PATH);
         char *s = src[0] ? ngt_narrow(src) : NULL;
         if (s)
-            b = ngt_bios_in(s, 0, from, sizeof(from));
+            b = cd ? ngt_cd_bios_in(s, from, sizeof(from)) : ngt_bios_in(s, 0, from, sizeof(from));
         free(s);
     }
     if (b)
@@ -2480,26 +2705,27 @@ static uint8_t *pick_bios(pick_t *p)
         p->bios_from = ngt_widen(from);
         return b;
     }
-    if (app.bios[0])
+    if (chosen[0])
     {
-        char *path = ngt_narrow(app.bios);
-        b = ngt_bios_file(path);
+        char *path = ngt_narrow(chosen);
+        b = cd ? ngt_cd_bios_file(path) : ngt_bios_file(path);
         free(path);
         if (b)
         {
-            p->bios_from = wformat(L"%ls", app.bios);
+            p->bios_from = wformat(L"%ls", chosen);
             return b;
         }
-        app.bios[0] = 0;
+        chosen[0] = 0;
     }
     for (;;)
     {
-        const int choice = ask_bios();
+        const int choice = ask_bios(cd);
         if (choice == BIOS_DOWNLOAD)
         {
             /* (the CD's is not asked for here) */
-            const int missing = (ngt_bios_missing(p->card) & ~(1 << NGT_BIOS_CD)) | 1 << NGT_BIOS_UNI;
-            if ((b = download_bios(p->card, missing, L"Pick a carousel picture", &p->bios_from)) != NULL)
+            const int want = cd ? NGT_BIOS_CD : NGT_BIOS_UNI;
+            const int missing = (cd ? 0 : ngt_bios_missing(p->card) & ~(1 << NGT_BIOS_CD)) | 1 << want;
+            if ((b = download_bios(p->card, missing, L"Pick a carousel picture", want, &p->bios_from)) != NULL)
                 return b;
             continue;
         }
@@ -2507,42 +2733,56 @@ static uint8_t *pick_bios(pick_t *p)
             return NULL;
         static const COMDLG_FILTERSPEC types[] = {{L"The UniBIOS (uni-bios.rom, or its zip)", L"*.rom;*.zip"},
                                                   {L"All files", L"*.*"}};
-        while (!b && open_file(app.dlg, L"Choose the UniBIOS (uni-bios.rom, or its zip)", types, 2, app.bios, NGT_PATH))
+        static const COMDLG_FILTERSPEC cd_types[] = {{L"A Neo Geo CD BIOS (or its zip)", L"*.rom;*.bin;*.zip"},
+                                                     {L"All files", L"*.*"}};
+        while (!b && open_file(app.dlg,
+                               cd ? L"Choose the Neo Geo CD BIOS (uni-bioscd.rom, or its zip)"
+                                  : L"Choose the UniBIOS (uni-bios.rom, or its zip)",
+                               cd ? cd_types : types, 2, chosen, NGT_PATH))
         {
-            char *path = ngt_narrow(app.bios);
-            b = ngt_bios_file(path);
+            char *path = ngt_narrow(chosen);
+            b = cd ? ngt_cd_bios_file(path) : ngt_bios_file(path);
             free(path);
             if (!b)
             {
                 MessageBoxW(app.dlg,
-                            L"That is not the UniBIOS: uni-bios.rom (128 KB), or a zip holding it, such as "
-                            L"uni-bios-40.zip.",
+                            cd ? L"That is not a Neo Geo CD BIOS: uni-bioscd.rom (512 KB), or a zip holding it, such as "
+                                 L"uni-bioscd-33.zip."
+                               : L"That is not the UniBIOS: uni-bios.rom (128 KB), or a zip holding it, such as "
+                                 L"uni-bios-40.zip.",
                             L"Pick a carousel picture", MB_OK | MB_ICONWARNING);
-                app.bios[0] = 0;
+                chosen[0] = 0;
             }
         }
         if (b)
         {
-            p->bios_from = wformat(L"%ls", app.bios);
+            p->bios_from = wformat(L"%ls", chosen);
             return b;
         }
     }
 }
 
-/* the Pick carousel picture button: the selected game's picker, then its picture
- * onto the card */
+/* the Pick carousel picture button: the selected game's or disc's picker, then
+ * its picture onto the card */
 static void pick_picture(void)
 {
     const int r = ListView_GetNextItem(item(IDC_GAMES), -1, LVNI_SELECTED);
     wchar_t card[NGT_PATH] = L"";
     if (to_card())
         card_path(card, NGT_PATH);
-    if (app.tab != TAB_CARTS || r < 0 || r >= app.list.n || !card[0])
+    const int disc = app.tab == TAB_DISCS;
+    if (r < 0 || r >= (disc ? app.discs.n : app.list.n) || !card[0])
         return;
     pick_t *p = (pick_t *)calloc(1, sizeof(pick_t));
     if (!p)
         return;
-    p->g = app.list.g[r];
+    if (!disc)
+        p->g = app.list.g[r];
+    else if (!(p->is_disc = ngt_disc_dup(&p->d, &app.discs.d[r])))
+    {
+        pick_free(p);
+        return;
+    }
     p->card = ngt_narrow(card);
     if (!(p->bios = pick_bios(p)))
     {
@@ -2552,20 +2792,22 @@ static void pick_picture(void)
     if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_PICK), app.dlg, pick_proc, (LPARAM)p) == 1 &&
         p->picked >= 0)
     {
-        static const char *const online_what[NGT_ONLINE_KINDS] = {"title screen", "in-game picture", "box art"};
         const pick_frame_t *f = p->frames[p->picked];
-        char line[256], err[512];
+        const char *name = disc ? p->d.name : p->g.set, *as = ngt_online_kind_words[p->kind];
+        char line[512], err[512];
         if (f->kind >= 0)
-            snprintf(line, sizeof(line), "%s: its %s from libretro-thumbnails", p->g.set, online_what[f->kind]);
+            snprintf(line, sizeof(line), "%s: its %s from libretro-thumbnails, as its %s", name,
+                     ngt_online_kind_words[f->kind], as);
         else
-            snprintf(line, sizeof(line), "%s: the picture of frame %d (%.1f s)", p->g.set, f->frame,
-                     f->frame / NGT_FRAME_RATE);
+            snprintf(line, sizeof(line), "%s: the picture of frame %d (%.1f s), as its %s", name, f->frame,
+                     f->frame / NGT_FRAME_RATE, as);
         log_line(L"");
         post_log(NULL, line);
-        const int n = ngt_picker_write(p->card, &p->g, f->pic, post_log, NULL, err, sizeof(err));
+        const int n = disc ? ngt_picker_write_disc(p->card, name, p->kind, f->pic, post_log, NULL, err, sizeof(err))
+                           : ngt_picker_write(p->card, &p->g, p->kind, f->pic, post_log, NULL, err, sizeof(err));
         if (n < 0)
             post_log(NULL, err);
-        wchar_t *set = ngt_widen(p->g.set);
+        wchar_t *set = ngt_widen(name);
         wchar_t *text = n < 0 ? wformat(L"The picture of %ls is not written: see the log.", set)
                               : wformat(L"The picture of %ls is on the card.", set);
         SetDlgItemTextW(app.dlg, IDC_STATUS, text);
@@ -2632,7 +2874,7 @@ static const struct
     {IDC_PICK, L"Play the selected game's demo and choose a frame, or one of its online pictures, as its picture in "
                L"the carousel. Select a game, with Copies to the SD card chosen."},
     {IDC_PICTURES, L"Download the carousel pictures released with picoNeoGeo and install them on the SD card, or in "
-                   L"the folder for the copies. Pictures you picked or made yourself are kept."},
+                   L"the folder for the copies, or get a picture of each game and disc from libretro-thumbnails."},
     {IDOK, L"Make the copies (.NGO) of the ticked games."},
     {IDCANCEL, L"Close ngoTool. While a conversion, a copy or a download runs, stop it."},
 };
@@ -2671,7 +2913,8 @@ static const wchar_t *tip_for(int id)
         case IDC_FOLDER_BROWSE:
             return L"Choose a folder for the copies. Copy its folders to \\roms\\neogeocd on the card afterwards.";
         case IDC_PICK:
-            return L"Pick carousel picture is for the cartridges: choose their tab.";
+            return L"Play the selected disc's demo and choose a frame, or one of its online pictures, as its picture "
+                   L"in the carousel. Select a disc, with Copies to the SD card chosen.";
         case IDOK:
             return L"Copy the ticked discs to the card as they are, zips unpacked.";
         }
@@ -2872,28 +3115,39 @@ static const wchar_t help_text[] =
     L"CAROUSEL PICTURES\r\n"
     L"Install carousel pictures... downloads the pictures released with picoNeoGeo and installs them into "
     L"\\Metadata\\neogeo (the cartridges) and \\Metadata\\neogeocd (the Neo Geo CD discs) on the card, or updates "
-    L"them. It can be used as soon as a card or a folder is chosen, also while ngoTool is still looking for games. "
+    L"them: title screens, in-game pictures and box art, which the carousel shows as you choose there, and the "
+    L"games' data. It can be used as soon as a card or a folder is chosen, also while ngoTool is still looking for games. "
     L"With Copies to a folder, the pictures go to <folder>\\Metadata instead: copy that Metadata folder to the root "
     L"of the card. Pictures you picked or made yourself are kept.\r\n"
     L"\r\n"
-    L"Pick carousel picture... chooses a game's picture from its demo. Select a game, with the SD card as the "
-    L"target. ngoTool plays the game from power on for two minutes and shows a frame every half second; click one "
-    L"and press Use this picture. The frame clicked is shown larger on the left, and resting the mouse pointer on a "
-    L"frame shows it larger still. The game's other versions get the picture too, unless they have one of their "
-    L"own.\r\n"
+    L"In the same window, Online pictures gets a picture of each game and disc on the card from libretro-thumbnails "
+    L"(github.com/libretro-thumbnails), without an account: their title screens, in-game pictures or box art. "
+    L"Only games and discs without a picture of that kind get one. With Replace all pictures of this kind ticked, "
+    L"every game and disc gets one. A game libretro-thumbnails has no such picture of keeps the one it has. The "
+    L"standard pictures, installed later, leave these pictures alone.\r\n"
+    L"\r\n"
+    L"Pick carousel picture... chooses a picture of a game or a disc from its demo. Select a game or a disc, with "
+    L"the SD card as the target. ngoTool plays it from power on, a game for two minutes and a disc for three, and "
+    L"shows a frame every half second; click one and press Use this picture. The frame clicked is shown larger on "
+    L"the left, and resting the mouse pointer on a frame shows it larger still. Use as says which of the carousel's "
+    L"pictures it becomes: the title screen, the in-game picture or the box art. A game's other versions get the "
+    L"picture too, unless they have one of their own.\r\n"
     L"\r\n"
     L"Get online pictures, in the same window, adds the game's title screen, a picture of it being played and its "
     L"box art from libretro-thumbnails (github.com/libretro-thumbnails), in a section of their own above the "
-    L"frames; it needs no account. The title screen is selected when it arrives. Pick one of them the same way. A "
-    L"title screen or in-game picture is shown as the monitor shows it, box art whole on black.\r\n"
+    L"frames; it needs no account. The title screen is selected when it arrives. Pick one of them the same way: Use "
+    L"as is then set to what it is. A title screen or in-game picture is shown as the monitor shows it, box art "
+    L"whole on black.\r\n"
     L"\r\n"
     L"This needs the Neo Geo UniBIOS (uni-bios.rom), as the board does. ngoTool takes it from the card's \\bios or "
     L"\\roms\\neogeo folder, or from beside your games. When there is none, it offers to download it onto the card "
-    L"from its author's site, with the MVS files the card lacks, or to let you choose the file.\r\n"
+    L"from its author's site, with the MVS files the card lacks, or to let you choose the file. A disc needs a Neo "
+    L"Geo CD BIOS (uni-bioscd.rom), from \\bios or \\roms\\neogeocd, in the same way. A disc in a zip is unpacked "
+    L"to a temporary folder while it plays, unless the card has it.\r\n"
     L"\r\n"
     L"COMMAND LINE\r\n"
     L"ngoTool.exe also runs in a command window: ngoTool.exe help lists its commands (convert, list, discs, "
-    L"pictures, picture).";
+    L"pictures, online, picture).";
 
 static INT_PTR CALLBACK help_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {

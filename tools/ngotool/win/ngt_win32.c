@@ -250,6 +250,28 @@ int ngt_rmdir(const char *path)
     return ok ? 0 : -1;
 }
 
+int ngt_temp_dir(char *out, size_t n)
+{
+    wchar_t tmp[MAX_PATH + 1], dir[MAX_PATH + 64];
+    const DWORD l = GetTempPathW(MAX_PATH + 1, tmp); /* ends with a separator */
+    if (!l || l > MAX_PATH)
+        return -1;
+    for (int i = 0; i < 100; i++)
+    {
+        swprintf(dir, MAX_PATH + 64, L"%lsngoTool-%lu-%d", tmp, (unsigned long)GetCurrentProcessId(), i);
+        if (CreateDirectoryW(dir, NULL))
+        {
+            char *s = ngt_narrow(dir);
+            const int r = snprintf(out, n, "%s", s);
+            free(s);
+            return r > 0 && (size_t)r < n ? 0 : -1;
+        }
+        if (GetLastError() != ERROR_ALREADY_EXISTS)
+            return -1;
+    }
+    return -1;
+}
+
 int ngt_rename(const char *from, const char *to)
 {
     wchar_t *f = wpath(from), *t = wpath(to);

@@ -1,8 +1,10 @@
 """ngoTool's standard pictures (ngt_pictures.h, ngt_pictures.c): the carousel
 pictures released with pico-neogeo (NeoGeoMetadata.zip) installed on the SD
 card, from the newest release or a zip the user has: the cartridges'
-(Metadata/neogeo/images/128/<c>/<set>.555) and the Neo Geo CD discs'
-(Metadata/neogeocd/images/128/<c>/<name of the disc's cue sheet>.555).
+(Metadata/neogeo/images/<kind>/<c>/<set>.555) and the Neo Geo CD discs'
+(Metadata/neogeocd/images/<kind>/<c>/<name of the disc's cue sheet>.555), of
+each of the three kinds the carousel shows (KIND_FOLDERS). It takes whatever
+files the zip holds there, the game info (info.tsv) too.
 
 Each of the card's two folders, /metadata/neogeo and /metadata/neogeocd,
 keeps ngoTool's records of its set (the board reads only the pictures' own
@@ -37,14 +39,14 @@ USER_AGENT = 'ngoTool (pico-neogeo)'
 # (loose: the names a card's FAT takes). Each folder keeps its own records.
 SETS = (('metadata/neogeo/', 'neogeo', False), ('metadata/neogeocd/', 'neogeocd', True))
 DISC_SET = 1
-MAX_ZIP = 64 << 20            # the set is 7 MB
+MAX_ZIP = 64 << 20            # the set is 15 MB
 MAX_LIST = 4 << 20
 MAX_FILE = 4 << 20
 MAX_FILES = 4096
 REL_MAX = 320
 LIST_TIMEOUT = 15
 ZIP_TIMEOUT = 60
-OWN = ('release.txt', 'installed.txt', 'picked.txt')
+OWN = ('release.txt', 'installed.txt', 'picked.txt', 'online.txt')
 ADD, UPDATE, CURRENT, KEEP_PICKED, KEEP_MINE = range(5)
 _TAG = re.compile(r'v([0-9]{1,9})\.([0-9]{1,9})(?:\.([0-9]{1,9}))?\Z')
 _PART = re.compile(r'[A-Za-z0-9_.-]{1,64}\Z')
@@ -409,7 +411,7 @@ def install(card, data, tag, replace_mine, log):
                 e['action'] = UPDATE
             else:
                 e['action'] = KEEP_PICKED if pick else KEEP_MINE
-            if pick and replace_mine and e['action'] == UPDATE:
+            if pick and replace_mine:  # also when it is the standard one already
                 pick[1] = picked_changed[0] = True  # the standard one from now on
             if e['action'] in (ADD, UPDATE):
                 need += e['size']
@@ -512,3 +514,189 @@ def update(card, zip_path, force, replace_mine, log, progress=None):
     if rep.disc_files:
         log('Of them %d of Neo Geo CD discs, in Metadata/neogeocd' % rep.disc_files)
     return 1
+
+
+# --- Online pictures for every game of a card ------------------------------------------
+
+_O_WRITE, _O_HAS = range(2)
+
+
+class OnlineReport:
+    def __init__(self):
+        self.games = 0     # the cartridges and discs found
+        self.written = 0   # that got their online picture
+        self.kept = 0      # whose picture was kept (not all_)
+        self.none = 0      # of which libretro-thumbnails has no such picture
+        self.failed = 0    # whose picture could not be written
+
+
+def _picture_names(g):
+    """a cartridge's own names (ngt_picture_names() without clones): its set,
+    the table's name and its Darksoft folders"""
+    from . import tables
+    out = []
+
+    def add(n):
+        n = n[:15]
+        if not any(_low(x) == _low(n) for x in out) and len(out) < 16:
+            out.append(n)
+    add(g.set)
+    if 0 <= g.id < len(tables.GAMES):
+        add(tables.GAMES[g.id][0])
+        for folder, game in tables.ALIASES:
+            if game == g.id:
+                add(folder)
+    return out
+
+
+# each kind of picture's folder in images/ (online.TITLE, INGAME, BOXART)
+KIND_FOLDERS = ('128', 'ingame', 'boxart')
+
+
+def _picture_rel(name, kind):
+    low = ''.join(chr(ord(c) + 32) if 'A' <= c <= 'Z' else c for c in name)
+    return 'images/%s/%s/%s.555' % (KIND_FOLDERS[kind], low[:1], low)
+
+
+def _online_line(s):
+    m = re.match(r'([0-9a-fA-F]{8}) ([a-z]+) (.+)', s)
+    if not m:
+        return None
+    from . import online
+    if m.group(2) not in online.KIND_KEYS:
+        return None
+    return [_cut(m.group(3)), int(m.group(1), 16), online.KIND_KEYS.index(m.group(2))]
+
+
+def _write_online(d, records):
+    from . import online
+    lines = ['# ngoTool: the pictures it wrote from libretro-thumbnails (github.com/libretro-thumbnails),\n'
+             '# their CRCs and kinds (the next run may replace them; the standard set keeps them)\n']
+    lines += ['%08x %s %s\n' % (r[1], online.KIND_KEYS[r[2]], r[0]) for r in records]
+    path = _find_ci(d, 'online.txt')
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    except OSError:
+        return False
+    return _write_whole(path, ''.join(lines).encode('utf-8', 'surrogateescape'))
+
+
+def online_update(root, in_folder, kind, all_, log, progress=None):
+    """ngt_pictures_online(): every game of the card at root (in_folder: root
+    holds the copies and the discs itself) gets kind's picture from
+    libretro-thumbnails where it has one, in kind's folder, under each of
+    the game's own names: a game without a picture of that kind; with all_,
+    every game, whatever picture of that kind it has. progress(done, total)
+    before each game returns True to stop. (status, report, error): 0 done,
+    1 stopped, -1 failed (on the first picture that could not be fetched)."""
+    from . import discs, job, online
+    rep = OnlineReport()
+    say = log or (lambda line: None)
+    if not 0 <= kind < online.KINDS:
+        return -1, rep, 'no such kind of picture'
+    st = plat.stat(root)
+    if st is None or not st.dir:
+        return -1, rep, '%s: no such folder' % root
+    if in_folder:
+        games_dir = discs_dir = root
+    else:
+        roms = _find_ci(root, 'roms')
+        games_dir, discs_dir = _find_ci(roms, 'neogeo'), _find_ci(roms, 'neogeocd')
+    games = []
+    st = plat.stat(games_dir)
+    if st is not None and st.dir:
+        games = job.gather([games_dir])
+    found = []
+    st = plat.stat(discs_dir)
+    if st is not None and st.dir:
+        discs.scan(discs_dir, found)
+
+    # each game's pictures: a cartridge's under each of its own names, a disc's (one the board
+    # lists: a sheet loose or in a folder, not a zip) under its sheet's name
+    items, entries = [], []  # items: (name, disc); entries: [set, rel, item, path, action]
+    for g in games:
+        for n in _picture_names(g):
+            rel = _picture_rel(n, kind)
+            if _safe_rel(rel):
+                entries.append([0, rel, len(items), '', 0])
+        items.append((g.set, False))
+    for d in found:
+        if d.form == discs.ZIP:
+            continue
+        first = d.name.encode('utf-8', 'surrogateescape')[:1]
+        c = chr(first[0] + 32) if first and 65 <= first[0] <= 90 else first.decode('latin-1')
+        rel = 'images/%s/%s/%s.555' % (KIND_FOLDERS[kind], c, d.name)
+        if first and first[0] < 128 and _safe_rel(rel, True):
+            entries.append([DISC_SET, rel, len(items), '', 0])
+        items.append((d.name, True))
+    rep.games = len(items)
+
+    # what each file is
+    dirs, online_recs, changed = [], [], [False] * len(SETS)
+    for s in range(len(SETS)):
+        d = _set_dir(root, s)
+        dirs.append(d)
+        recs = [r for r in map(_online_line, _read_lines(_find_ci(d, 'online.txt'))) if r]
+        online_recs.append(recs)
+        mine = [e for e in entries if e[0] == s]
+        for e, path in zip(mine, _place(d, [e[1] for e in mine])):
+            e[3] = path
+            e[4] = _O_WRITE if all_ or plat.stat(path) is None else _O_HAS
+
+    status, err, cache = 0, '', {}
+    for k, (label, is_disc) in enumerate(items):
+        if progress and progress(k, len(items)):
+            status = 1
+            break
+        mine_ = [e for e in entries if e[2] == k]
+        write = [e for e in mine_ if e[4] == _O_WRITE]
+        if not write:
+            rep.kept += 1
+            continue
+        src = online.disc(label, kind) if is_disc else online.name(label, kind)
+        key = (is_disc, src)
+        if src is not None and key not in cache:
+            try:
+                pic = (online.get_disc if is_disc else online.get)(label, kind, _fetch_for_online)
+            except online.Error as e:
+                status, err = -1, '%s: %s' % (label, e)
+                break
+            cache[key] = online.pic_file(pic) if pic is not None else None
+        data = cache.get(key) if src is not None else None
+        if data is None:
+            rep.none += 1
+            say('%s: libretro-thumbnails has no %s of it' % (label, online.KIND_WORDS[kind]))
+            continue
+        crc = zlib.crc32(data)
+        ok = True
+        for e in write:
+            try:
+                os.makedirs(os.path.dirname(e[3]), exist_ok=True)
+                written = _write_whole(e[3], data)
+            except OSError:
+                written = False
+            if not written:
+                say('%s: %s cannot be written' % (label, e[1]))
+                ok = False
+                continue
+            r = _find_record(online_recs[e[0]], e[1])
+            if r is None:
+                r = [_cut(e[1]), crc, kind]
+                online_recs[e[0]].append(r)
+            r[1], r[2] = crc, kind
+            changed[e[0]] = True
+        if ok:
+            rep.written += 1
+            say('%s: %s written' % (label, online.KIND_WORDS[kind]))
+        else:
+            rep.failed += 1
+    if status == 0 and progress:
+        progress(len(items), len(items))
+    for s in range(len(SETS)):
+        if changed[s] and not _write_online(dirs[s], online_recs[s]) and status != -1:
+            status, err = -1, 'online.txt, the record of the pictures written, cannot be written'
+    return status, rep, err
+
+
+def _fetch_for_online(url, limit, timeout):
+    return _fetch(url, limit, timeout)

@@ -120,6 +120,13 @@ int ngt_rmdir(const char *path)
     return rmdir(path);
 }
 
+int ngt_temp_dir(char *out, size_t n)
+{
+    const char *t = getenv("TMPDIR");
+    const int l = snprintf(out, n, "%s/ngotool-XXXXXX", t && *t ? t : "/tmp");
+    return l > 0 && (size_t)l < n && mkdtemp(out) ? 0 : -1;
+}
+
 int ngt_rename(const char *from, const char *to)
 {
     return rename(from, to);

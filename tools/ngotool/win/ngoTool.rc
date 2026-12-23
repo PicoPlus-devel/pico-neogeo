@@ -54,25 +54,37 @@ END
 
 /* The standard pictures: what the card has, the newest release, and where to
    install them from */
-IDD_PICTURES DIALOGEX 0, 0, 320, 130
+IDD_PICTURES DIALOGEX 0, 0, 320, 201
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Install carousel pictures"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo on the SD card. "
-                    "Pictures you picked or made yourself are kept.", IDC_PIC_INTRO, 7, 7, 306, 26, SS_NOPREFIX
-    LTEXT           "On the card:", IDC_PIC_WHERE, 7, 40, 62, 8
-    LTEXT           "", IDC_PIC_CARD, 72, 40, 241, 8, SS_ENDELLIPSIS | SS_NOPREFIX
-    LTEXT           "Newest release:", -1, 7, 53, 62, 8
-    LTEXT           "", IDC_PIC_LATEST, 72, 53, 241, 26, SS_NOPREFIX
-    AUTOCHECKBOX    "&Also replace the pictures I picked or made myself", IDC_PIC_REPLACE, 7, 86, 306, 10
-    DEFPUSHBUTTON   "&Install", IDOK, 107, 109, 80, 14
-    PUSHBUTTON      "From a &zip file...", IDC_PIC_ZIP, 191, 109, 70, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 265, 109, 48, 14
+    LTEXT           "The carousel pictures of the games and discs, for \\Metadata\\neogeo and "
+                    "\\Metadata\\neogeocd on the SD card.", IDC_PIC_INTRO, 7, 7, 306, 26, SS_NOPREFIX
+    AUTORADIOBUTTON "The &standard pictures, released with picoNeoGeo: title screens, in-game pictures, box art", IDC_PIC_STANDARD, 7, 38, 306, 10,
+                    WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&Online pictures, for each game and disc on the card", IDC_PIC_ONLINE, 7, 106, 306, 10
+    LTEXT           "On the card:", IDC_PIC_WHERE, 19, 53, 62, 8, WS_GROUP
+    LTEXT           "", IDC_PIC_CARD, 84, 53, 229, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT           "Newest release:", IDC_PIC_RELEASE, 19, 65, 62, 8
+    LTEXT           "", IDC_PIC_LATEST, 84, 65, 229, 18, SS_NOPREFIX
+    AUTOCHECKBOX    "&Also replace the pictures I picked or made myself", IDC_PIC_REPLACE, 19, 86, 294, 10,
+                    WS_GROUP | WS_TABSTOP
+    LTEXT           "From libretro-thumbnails (github.com/libretro-thumbnails); no account is needed. A game "
+                    "it has no such picture of keeps the picture it has.", IDC_PIC_ONLINE_TEXT,
+                    19, 120, 294, 18, SS_NOPREFIX
+    LTEXT           "&Kind:", IDC_PIC_KIND_LABEL, 19, 145, 40, 8
+    COMBOBOX        IDC_PIC_KIND, 84, 143, 110, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_GROUP | WS_TABSTOP
+    AUTOCHECKBOX    "&Replace all pictures of this kind (else only games and discs without one get it)", IDC_PIC_ALL,
+                    19, 162, 294, 10, WS_GROUP | WS_TABSTOP
+    DEFPUSHBUTTON   "&Install", IDOK, 87, 180, 100, 14, WS_GROUP
+    PUSHBUTTON      "From a &zip file...", IDC_PIC_ZIP, 191, 180, 70, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 265, 180, 48, 14
 END
 
-/* The picture picker: the frames of a game's attract mode, and its online
-   pictures (Get online pictures), one to pick.
+/* The picture picker: the frames of a game's or a disc's attract mode, and its
+   online pictures (Get online pictures), one to pick, as the title screen, the
+   in-game picture or the box art (Use as).
    Laid out by ngt_gui.c (pick_layout()) for the size of its pictures. */
 IDD_PICK DIALOGEX 0, 0, 470, 300
 STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX |
@@ -88,7 +100,9 @@ BEGIN
     CONTROL         "", IDC_PK_FRAMES, WC_LISTVIEW, LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE |
                     WS_BORDER | WS_TABSTOP, 95, 30, 368, 240
     PUSHBUTTON      "&Get online pictures", IDC_PK_ONLINE, 7, 279, 85, 14
-    LTEXT           "", IDC_PK_STATUS, 98, 281, 212, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT           "", IDC_PK_STATUS, 98, 281, 104, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT           "Use &as:", IDC_PK_KIND_LABEL, 206, 281, 28, 8
+    COMBOBOX        IDC_PK_KIND, 238, 279, 74, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     DEFPUSHBUTTON   "&Use this picture", IDOK, 316, 279, 90, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 410, 279, 53, 14
 END

@@ -42,6 +42,8 @@ int ngt_mkdirs(const char *path);
 int ngt_remove(const char *path);
 /* 0: the folder at path, which was empty, is gone */
 int ngt_rmdir(const char *path);
+/* 0: a new, empty folder in the system's folder for temporary files, its path in out */
+int ngt_temp_dir(char *out, size_t n);
 /* 0: from over to (which may be there already) */
 int ngt_rename(const char *from, const char *to);
 /* The clusters of an open file taken for size bytes now, in one piece when

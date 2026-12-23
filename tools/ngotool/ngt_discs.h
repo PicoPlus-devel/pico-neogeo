@@ -82,6 +82,19 @@ int ngt_disc_state(const char *dest, const ngt_disc_t *d);
 int ngt_disc_copy(const char *dest, const ngt_disc_t *d, int (*progress)(void *ctx, uint64_t done, uint64_t total),
                   void *pctx, ngt_log_fn log, void *ctx);
 
+/* d's own copy, for a use of it that outlives its list. 0: out of memory */
+int ngt_disc_dup(ngt_disc_t *out, const ngt_disc_t *d);
+void ngt_disc_free(ngt_disc_t *d);
+
+/* A sheet of d that can be played from where it is, its path in cue: d's
+ * own, for a zip its copy in dest (may be NULL) when that is current, else
+ * the zip unpacked to a folder for temporary files, whose path temp gets
+ * ("" otherwise); ngt_disc_close() removes that. progress as
+ * ngt_disc_copy()'s. 1: done, 0: failed (err), -1: stopped. */
+int ngt_disc_open(const char *dest, const ngt_disc_t *d, char *cue, size_t cuelen, char *temp, size_t templen,
+                  int (*progress)(void *ctx, uint64_t done, uint64_t total), void *pctx, char *err, size_t errlen);
+void ngt_disc_close(const ngt_disc_t *d, const char *temp);
+
 /* The discs the board lists from dest (the card's): a line for the log when
  * that is more than it shows, else "" */
 void ngt_disc_count(const char *dest, char *note, size_t n);

@@ -750,6 +750,100 @@ int ngt_disc_copy(const char *dest, const ngt_disc_t *d, int (*progress)(void *c
     return r;
 }
 
+int ngt_disc_dup(ngt_disc_t *out, const ngt_disc_t *d)
+{
+    *out = *d;
+    out->file = (char **)calloc((size_t)d->nfiles + 1, sizeof(char *));
+    out->size = (uint64_t *)malloc(sizeof(uint64_t) * ((size_t)d->nfiles + 1));
+    out->nfiles = 0;
+    int ok = out->file && out->size;
+    for (int i = 0; ok && i < d->nfiles; i++)
+    {
+        const size_t l = strlen(d->file[i]) + 1;
+        ok = (out->file[i] = (char *)malloc(l)) != NULL;
+        if (ok)
+        {
+            memcpy(out->file[i], d->file[i], l);
+            out->size[i] = d->size[i];
+            out->nfiles++;
+        }
+    }
+    if (!ok)
+        disc_free(out);
+    return ok;
+}
+
+void ngt_disc_free(ngt_disc_t *d)
+{
+    disc_free(d);
+}
+
+typedef struct
+{
+    char *s;
+    size_t n;
+} last_line_t;
+
+static void last_line(void *ctx, const char *line)
+{
+    const last_line_t *l = (const last_line_t *)ctx;
+    snprintf(l->s, l->n, "%s", line);
+}
+
+int ngt_disc_open(const char *dest, const ngt_disc_t *d, char *cue, size_t cuelen, char *temp, size_t templen,
+                  int (*progress)(void *ctx, uint64_t done, uint64_t total), void *pctx, char *err, size_t errlen)
+{
+    char dir[NGT_PATH];
+    temp[0] = 0;
+    if (d->problem[0] || !d->nfiles)
+    {
+        snprintf(err, errlen, "%s: %s", d->name, d->problem);
+        return 0;
+    }
+    if (d->form != NGT_DISC_ZIP)
+    {
+        ngt_join(cue, cuelen, d->where, d->file[0]);
+        return 1;
+    }
+    if (dest && ngt_disc_state(dest, d) == NGT_CURRENT)
+        ngt_join(dir, sizeof(dir), dest, d->name);
+    else
+    {
+        if (ngt_temp_dir(temp, templen) != 0)
+        {
+            temp[0] = 0;
+            snprintf(err, errlen, "%s", "no folder for temporary files can be made");
+            return 0;
+        }
+        last_line_t l = {err, errlen};
+        const int r = ngt_disc_copy(temp, d, progress, pctx, last_line, &l);
+        if (r != 1)
+        {
+            ngt_disc_close(d, temp);
+            temp[0] = 0;
+            return r;
+        }
+        ngt_join(dir, sizeof(dir), temp, d->name);
+    }
+    ngt_join(cue, cuelen, dir, base_name(d->file[0]));
+    return 1;
+}
+
+void ngt_disc_close(const ngt_disc_t *d, const char *temp)
+{
+    if (!temp[0])
+        return;
+    char dir[NGT_PATH], path[NGT_PATH];
+    ngt_join(dir, sizeof(dir), temp, d->name);
+    for (int i = 0; i < d->nfiles; i++)
+    {
+        ngt_join(path, sizeof(path), dir, base_name(d->file[i]));
+        ngt_remove(path);
+    }
+    ngt_rmdir(dir);
+    ngt_rmdir(temp);
+}
+
 void ngt_disc_count(const char *dest, char *note, size_t n)
 {
     note[0] = 0;

@@ -10,6 +10,8 @@
 
 #include "miniz.h"
 #include "ng.h"
+#include "ng_internal.h" /* the CD's sound memory, for ng_synth_start() */
+#include "ngcd_disc.h"
 #include "ng_synth.h"
 #include "ngo.h"
 #include "ngt_convert.h"
@@ -154,22 +156,28 @@ uint8_t *ngt_bios_on_card(const char *root, char *from, size_t fromlen)
     return ngt_bios_in(neogeo, 0, from, fromlen);
 }
 
-uint8_t *ngt_find_bios(const char *root, const char *game_path, char *from, size_t fromlen)
+/* the folder path is in */
+static void parent_dir(const char *path, char *dir, size_t n)
 {
-    uint8_t *b = root ? ngt_bios_on_card(root, from, fromlen) : NULL;
-    if (b || !game_path)
-        return b;
-    char dir[NGT_PATH];
-    snprintf(dir, sizeof(dir), "%s", game_path);
+    snprintf(dir, n, "%s", path);
     size_t l = strlen(dir);
     while (l > 1 && (dir[l - 1] == '/' || dir[l - 1] == NGT_SEP))
         dir[--l] = 0;
     while (l && dir[l - 1] != '/' && dir[l - 1] != NGT_SEP)
         l--;
     if (!l)
-        snprintf(dir, sizeof(dir), ".");
+        snprintf(dir, n, ".");
     else
         dir[l > 1 ? l - 1 : 1] = 0;
+}
+
+uint8_t *ngt_find_bios(const char *root, const char *game_path, char *from, size_t fromlen)
+{
+    uint8_t *b = root ? ngt_bios_on_card(root, from, fromlen) : NULL;
+    if (b || !game_path)
+        return b;
+    char dir[NGT_PATH];
+    parent_dir(game_path, dir, sizeof(dir));
     return ngt_bios_in(dir, 0, from, fromlen);
 }
 
@@ -240,25 +248,75 @@ static int mvs_in(const char *dir, const char *name)
     return ngt_stat(path, &st) == 0 && !st.dir && zip_holds(path, name, NGT_BIOS_SIZE);
 }
 
-/* A Neo Geo CD BIOS in dir, as the board looks for one (main.cpp
- * cdBiosNames, cdBiosFind()): a file of 512 KB, or the member of a zip */
-static int cd_bios_in(const char *dir)
+/* the member of the zip (len bytes), NULL: the file itself, as a CD BIOS the
+ * core knows */
+static uint8_t *cd_bios_of(const uint8_t *d, uint32_t n, const char *member)
 {
-    static const struct
+    uint8_t *b = NULL;
+    if (!member)
     {
-        const char *file, *member; /* file: a name, or a prefix when it ends in '*' (then ".zip") */
-    } names[] = {
-        {"uni-bioscd.rom", NULL}, {"uni-bioscd*", "uni-bioscd.rom"}, {"neocd.bin", NULL},
-        {"neocdz.zip", "neocd.bin"}, {"top-sp1.bin", NULL},          {"front-sp1.bin", NULL},
-        {"neocd.zip", "top-sp1.bin"}, {"neocd.zip", "front-sp1.bin"},
-    };
-    char **list = ngt_list(dir);
-    char path[NGT_PATH];
-    int hit = 0;
-    for (size_t k = 0; k < sizeof(names) / sizeof(names[0]) && !hit; k++)
-        for (char **p = list; p && *p && !hit; p++)
+        if (n == NGT_BIOS_CD_SIZE && (b = (uint8_t *)malloc(n)) != NULL)
+            memcpy(b, d, n);
+    }
+    else
+    {
+        mz_zip_archive z;
+        memset(&z, 0, sizeof(z));
+        if (!mz_zip_reader_init_mem(&z, d, n, 0))
+            return NULL;
+        const int at = mz_zip_reader_locate_file(&z, member, NULL, 0); /* case ignored */
+        mz_zip_archive_file_stat st;
+        if (at >= 0 && mz_zip_reader_file_stat(&z, (mz_uint)at, &st) && st.m_uncomp_size == NGT_BIOS_CD_SIZE &&
+            (b = (uint8_t *)malloc(NGT_BIOS_CD_SIZE)) != NULL &&
+            !mz_zip_reader_extract_to_mem(&z, (mz_uint)at, b, NGT_BIOS_CD_SIZE, 0))
         {
-            const char *f = names[k].file;
+            free(b);
+            b = NULL;
+        }
+        mz_zip_reader_end(&z);
+    }
+    if (b && ng_cd_bios_kind((const uint16_t *)b) == NG_CD_BIOS_UNKNOWN)
+    {
+        free(b);
+        b = NULL;
+    }
+    return b;
+}
+
+/* The CD BIOSes the board takes, in its order (main.cpp cdBiosNames,
+ * cdBiosFind()): a file of 512 KB, or the member of a zip */
+static const struct
+{
+    const char *file, *member; /* file: a name, or a prefix when it ends in '*' (then ".zip") */
+} cd_bios_names[] = {
+    {"uni-bioscd.rom", NULL}, {"uni-bioscd*", "uni-bioscd.rom"}, {"neocd.bin", NULL},
+    {"neocdz.zip", "neocd.bin"}, {"top-sp1.bin", NULL},          {"front-sp1.bin", NULL},
+    {"neocd.zip", "top-sp1.bin"}, {"neocd.zip", "front-sp1.bin"},
+};
+#define NCD_BIOS (sizeof(cd_bios_names) / sizeof(cd_bios_names[0]))
+
+uint8_t *ngt_cd_bios_file(const char *path)
+{
+    uint32_t n = 0;
+    uint8_t *d = read_file(path, BIOS_ZIP_MAX, &n), *b = NULL;
+    if (d && n >= 4 && !memcmp(d, "PK\3\4", 4))
+        for (size_t k = 0; k < NCD_BIOS && !b; k++)
+            b = cd_bios_names[k].member ? cd_bios_of(d, n, cd_bios_names[k].member) : NULL;
+    else if (d)
+        b = cd_bios_of(d, n, NULL);
+    free(d);
+    return b;
+}
+
+uint8_t *ngt_cd_bios_in(const char *dir, char *from, size_t fromlen)
+{
+    char **list = ngt_list(dir);
+    char path[NGT_PATH] = "";
+    uint8_t *b = NULL;
+    for (size_t k = 0; k < NCD_BIOS && !b; k++)
+        for (char **p = list; p && *p && !b; p++)
+        {
+            const char *f = cd_bios_names[k].file;
             const size_t fl = strlen(f), l = strlen(*p);
             const int match = f[fl - 1] == '*' ? l >= fl - 1 + 4 && !strncasecmp(*p, f, fl - 1) &&
                                                      !strcasecmp(*p + l - 4, ".zip")
@@ -266,13 +324,39 @@ static int cd_bios_in(const char *dir)
             if (!match)
                 continue;
             ngt_join(path, sizeof(path), dir, *p);
-            ngt_stat_t st;
-            if (ngt_stat(path, &st) != 0 || st.dir)
-                continue;
-            hit = names[k].member ? zip_holds(path, names[k].member, NGT_BIOS_CD_SIZE) : st.size == NGT_BIOS_CD_SIZE;
+            uint32_t n = 0;
+            uint8_t *d = read_file(path, cd_bios_names[k].member ? BIOS_ZIP_MAX : NGT_BIOS_CD_SIZE, &n);
+            b = d ? cd_bios_of(d, n, cd_bios_names[k].member) : NULL;
+            free(d);
         }
     ngt_free_list(list);
-    return hit;
+    if (b)
+        snprintf(from, fromlen, "%s", path);
+    return b;
+}
+
+static uint8_t *cd_bios_on_card(const char *root, char *from, size_t fromlen)
+{
+    char bios[NGT_PATH], roms[NGT_PATH], cd[NGT_PATH];
+    join_ci(bios, sizeof(bios), root, "bios");
+    uint8_t *b = ngt_cd_bios_in(bios, from, fromlen);
+    if (b)
+        return b;
+    join_ci(roms, sizeof(roms), root, "roms");
+    join_ci(cd, sizeof(cd), roms, "neogeocd");
+    return ngt_cd_bios_in(cd, from, fromlen);
+}
+
+uint8_t *ngt_find_cd_bios(const char *root, const char *where, char *from, size_t fromlen)
+{
+    uint8_t *b = root ? cd_bios_on_card(root, from, fromlen) : NULL;
+    if (b || !where)
+        return b;
+    if ((b = ngt_cd_bios_in(where, from, fromlen)) != NULL)
+        return b;
+    char dir[NGT_PATH];
+    parent_dir(where, dir, sizeof(dir));
+    return ngt_cd_bios_in(dir, from, fromlen);
 }
 
 int ngt_bios_missing(const char *root)
@@ -291,8 +375,12 @@ int ngt_bios_missing(const char *root)
             missing |= 1 << i;
     join_ci(cd, sizeof(cd), roms, "neogeocd");
     ngt_stat_t st;
-    if (ngt_stat(cd, &st) == 0 && st.dir && !cd_bios_in(bios) && !cd_bios_in(cd))
-        missing |= 1 << NGT_BIOS_CD;
+    if (ngt_stat(cd, &st) == 0 && st.dir)
+    {
+        if (!(b = cd_bios_on_card(root, from, sizeof(from))))
+            missing |= 1 << NGT_BIOS_CD;
+        free(b);
+    }
     return missing;
 }
 
@@ -428,6 +516,147 @@ int ngt_run_attract(const uint8_t *copy, const uint8_t *bios, int first, int ste
     return ok;
 }
 
+/* --- Running a disc ------------------------------------------------------------------- */
+
+typedef struct
+{
+    FILE *f;
+    uint64_t size;
+} disc_file_t;
+
+static void *disc_open_file(const char *path)
+{
+    ngt_stat_t st;
+    disc_file_t *d = ngt_stat(path, &st) == 0 && !st.dir ? (disc_file_t *)malloc(sizeof(disc_file_t)) : NULL;
+    if (!d)
+        return NULL;
+    d->size = st.size;
+    if (!(d->f = ngt_fopen(path, "rb")))
+    {
+        free(d);
+        return NULL;
+    }
+    return d;
+}
+
+static uint64_t disc_size(void *f)
+{
+    return ((disc_file_t *)f)->size;
+}
+
+static uint32_t disc_read_at(void *f, uint64_t off, void *dst, uint32_t len)
+{
+    FILE *h = ((disc_file_t *)f)->f;
+    return ngt_seek(h, off) == 0 ? (uint32_t)fread(dst, 1, len, h) : 0;
+}
+
+static void disc_close_file(void *f)
+{
+    fclose(((disc_file_t *)f)->f);
+    free(f);
+}
+
+static void *disc_alloc(uint32_t n)
+{
+    return malloc(n);
+}
+
+/* The discs that ask something at their first start (whether to format the
+ * backup memory, or keep saves there), which holds up their attract mode: B
+ * (no) at this frame, for six frames, as tools/pictures_cd.txt gives it */
+static const struct
+{
+    const char *name; /* how the sheet's name starts */
+    int frame;
+    uint32_t in;
+} disc_keys[] = {
+    {"Big Tournament Golf", 2300, NG_IN_B},
+    {"Galaxy Fight", 2400, NG_IN_B},
+};
+
+typedef struct
+{
+    ng_cd_t cd;
+    uint16_t prg[NG_CD_PRG_BYTES / 2];
+    uint8_t spr[NG_CD_SPR_BYTES], pcm[NG_CD_PCM_BYTES], z80[NG_CD_Z80_BYTES], fix[NG_CD_FIX_BYTES];
+    uint8_t sectors[NG_CD_SECTOR_BUF_BYTES], bram[NG_CD_BRAM_BYTES], data[NG_CD_DATA_BYTES];
+    int16_t audio[NG_CD_AUDIO_BYTES / 2];
+} cd_machine_t;
+
+int ngt_run_disc(const char *cue, const uint8_t *bios, int first, int step, int last,
+                 int (*frame)(void *ctx, int f, const uint16_t *fb), void *ctx, char *why, size_t whylen)
+{
+    static const ngcd_io_t io = {disc_open_file, disc_size, disc_read_at, disc_close_file, disc_alloc, free};
+    char path[NGT_PATH];
+    snprintf(path, sizeof(path), "%s", cue);
+#ifdef _WIN32
+    for (char *p = path; *p; p++) /* ngcd_disc.c splits a path at '/' */
+        if (*p == '\\')
+            *p = '/';
+#endif
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    uint32_t key = 0;
+    int key_at = 0;
+    for (size_t i = 0; i < sizeof(disc_keys) / sizeof(disc_keys[0]); i++)
+        if (!strncmp(name, disc_keys[i].name, strlen(disc_keys[i].name)))
+            key = disc_keys[i].in, key_at = disc_keys[i].frame;
+    if (step < 1 || !ngcd_disc_open(path, &io))
+    {
+        snprintf(why, whylen, "%s", "the disc cannot be read");
+        return 0;
+    }
+    cd_machine_t *m = (cd_machine_t *)calloc(1, sizeof(cd_machine_t));
+    int ok = 0;
+    if (m)
+    {
+        ng_cd_t *c = &m->cd;
+        c->bios = (const uint16_t *)bios;
+        c->prg = m->prg;
+        c->spr = m->spr;
+        c->pcm = m->pcm;
+        c->z80 = m->z80;
+        c->fix = m->fix;
+        c->sectors = m->sectors;
+        c->bram = m->bram;
+        c->data = m->data;
+        c->audio = m->audio;
+        c->region = NG_CD_REGION_US;
+        c->disc = ngcd_disc();
+        ng_cd_bram_new(m->bram, ng_cd_bios_kind(c->bios), c->region);
+        /* as hosttest/ng_host sets the machine up, so that its frames are these */
+        memset(vram_cold, 0, sizeof(vram_cold));
+        memset(palette_ram, 0, sizeof(palette_ram));
+        ng_init();
+        ng_set_framebuffer(fb, NG_W);
+        ng_set_vram_cold(vram_cold);
+        ng_set_palette_ram(palette_ram);
+        ok = ng_start_cd(c);
+    }
+    if (!ok)
+        snprintf(why, whylen, "%s", m ? "the CD BIOS does not start" : "out of memory");
+    else
+    {
+        void *hot = malloc(ng_z80_hot_bytes(Z80_HOT));
+        ng_set_z80_hot(hot, hot ? Z80_HOT : 0);
+        ng_synth_start(ng.rom.va, ng.rom.va_size, ng.rom.vb, ng.rom.vb_size, RATE);
+        ng_synth_mask(0xf);
+        for (int f = 0; f <= last; f++)
+        {
+            ng_run_frame(key && f >= key_at && f < key_at + 6 ? key : 0);
+            ng_ym_take_log();
+            if (f >= first && (f - first) % step == 0 && frame(ctx, f, fb))
+                break;
+        }
+        ng_set_z80_hot(NULL, 0);
+        ng_init(); /* nothing of m and the disc stays in use */
+        free(hot);
+    }
+    free(m);
+    ngcd_disc_close();
+    return ok;
+}
+
 /* --- The picture ---------------------------------------------------------------------- */
 
 #define MAX_TAPS 4 /* sources a destination pixel spans: 304/128 and 224/96, under 3.4 */
@@ -510,13 +739,21 @@ void ngt_pic_file(const uint16_t *pic, uint8_t *out)
     }
 }
 
-int ngt_picker_write(const char *root, const ngt_game_t *g, const uint16_t *pic, ngt_log_fn log, void *ctx, char *err,
-                     size_t errlen)
+int ngt_picker_write(const char *root, const ngt_game_t *g, int kind, const uint16_t *pic, ngt_log_fn log, void *ctx,
+                     char *err, size_t errlen)
 {
     char names[64][16];
     int own = 0;
     const int n = ngt_picture_names(g->id, g->set, 1, names, 64, &own);
     uint8_t file[NGT_PIC_FILE];
     ngt_pic_file(pic, file);
-    return ngt_pictures_pick(root, names, n, own, file, sizeof(file), log, ctx, err, errlen);
+    return ngt_pictures_pick(root, names, n, own, kind, file, sizeof(file), log, ctx, err, errlen);
+}
+
+int ngt_picker_write_disc(const char *root, const char *disc, int kind, const uint16_t *pic, ngt_log_fn log, void *ctx,
+                          char *err, size_t errlen)
+{
+    uint8_t file[NGT_PIC_FILE];
+    ngt_pic_file(pic, file);
+    return ngt_pictures_pick_disc(root, disc, kind, file, sizeof(file), log, ctx, err, errlen);
 }

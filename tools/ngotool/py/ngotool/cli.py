@@ -4,10 +4,11 @@
     ngotool list SOURCE...
     ngotool discs DISCS... (--card ROOT [--get-bios] | --out DIR) [--list] [--force]
     ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine] [--get-bios]
+    ngotool online (--card ROOT | --out DIR) [--kind title|ingame|boxart] [--all]
 """
 import sys
 
-from . import VERSION, bios, convert, discs, job, ngo, pictures, plat
+from . import VERSION, bios, convert, discs, job, ngo, online, pictures, plat
 from .mame import _ieq
 
 
@@ -17,6 +18,7 @@ def _usage(say):
     say('       ngotool list SOURCE...')
     say('       ngotool discs DISCS... (--card ROOT [--get-bios] | --out DIR) [--list] [--force]')
     say('       ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine] [--get-bios]')
+    say('       ngotool online (--card ROOT | --out DIR) [--kind title|ingame|boxart] [--all]')
     say('SOURCE: a game (Darksoft or MAME folder, .neo file, MAME zip) or a folder of games')
     say('--card ROOT  the SD card: copies to ROOT/roms/neogeo/<set>/<set>.NGO')
     say("--out DIR    copies to DIR/<set>/<set>.NGO (copy DIR's folders to /roms/neogeo on the card)")
@@ -31,6 +33,10 @@ def _usage(say):
     say('pictures: the standard carousel pictures of the newest release onto the SD card at ROOT, the cartridges\' and the discs\'')
     say('--zip FILE       from this %s instead' % pictures.ASSET)
     say('--replace-mine   also replace pictures you picked or made yourself')
+    say('online: each game and disc on the SD card at ROOT (or in DIR, as --out makes it) gets its picture')
+    say('        from libretro-thumbnails (github.com/libretro-thumbnails): --kind title (the title screen,')
+    say('        the default), ingame or boxart; only games without a picture of that kind get one, with')
+    say('        --all every game: --all replaces the pictures of that kind the games have')
     return 2
 
 
@@ -214,6 +220,42 @@ def _discs(say, argv):
     return 1 if failed else 0
 
 
+def _online(say, argv):
+    card = outdir = None
+    kind, all_ = online.TITLE, False
+    i = 2
+    while i < len(argv):
+        a = argv[i]
+        more = i + 1 < len(argv)
+        if a == '--card' and more:
+            i += 1
+            card = argv[i]
+        elif a == '--out' and more:
+            i += 1
+            outdir = argv[i]
+        elif a == '--kind' and more:
+            i += 1
+            if argv[i] not in online.KIND_KEYS:
+                return _usage(say)
+            kind = online.KIND_KEYS.index(argv[i])
+        elif a == '--all':
+            all_ = True
+        else:
+            return _usage(say)
+        i += 1
+    if (card is None) == (outdir is None):
+        return _usage(say)
+    root = card if card is not None else outdir
+    say('ngoTool %s: %s from libretro-thumbnails (github.com/libretro-thumbnails) for the games in %s' % (
+        VERSION, online.KIND_PLURAL[kind], root))
+    status, rep, err = pictures.online_update(root, card is None, kind, all_, say)
+    if status < 0:
+        say('failed: %s' % err)
+    say('%d games: %d written, %d with their picture kept, %d not online, %d failed' % (
+        rep.games, rep.written, rep.kept, rep.none, rep.failed))
+    return 1 if status < 0 or rep.failed else 0
+
+
 def main(argv=None, say=None):
     argv = sys.argv if argv is None else argv
     if say is None:
@@ -226,6 +268,8 @@ def main(argv=None, say=None):
         return _pictures(say, argv)
     if cmd == 'discs':
         return _discs(say, argv)
+    if cmd == 'online':
+        return _online(say, argv)
     only_list = cmd == 'list'
     if not only_list and cmd != 'convert':
         return _usage(say)

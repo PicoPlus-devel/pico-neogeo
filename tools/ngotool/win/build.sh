@@ -48,27 +48,32 @@ CFLAGS=(-std=gnu11 -O2 -ffunction-sections -fdata-sections -DMINIZ_NO_ZLIB_COMPA
 WARN=(-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare)
 CORE=(neogeo/ng.c neogeo/ng_rtc.c neogeo/ng_prot.c neogeo/ng_video.c neogeo/ng_fetch.c neogeo/ng_vcache.c
       neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c neogeo/z80.c neogeo/ng_cd.c
-      ngo.c ngmame.c)
+      ngo.c ngmame.c ngcd_disc.c)
 TOOL=(../ngt_convert.c ../ngt_job.c ../ngt_pictures.c ../ngt_picker.c ../ngt_png.c ../ngt_online.c ../ngt_discs.c ../ngt_cli.c ngt_win32.c
       ngt_gui.c)
 
 "$WINDRES" -I build -O coff ngoTool.rc -o build/ngoTool.res
 OBJS=()
+PIDS=() # the files are compiled at the same time
 for f in "${CORE[@]}"; do
     o=build/obj/$(basename "$f" .c).o
-    "$CC" "${CFLAGS[@]}" "${WARN[@]}" -c "$ROOT/$f" -o "$o"
+    "$CC" "${CFLAGS[@]}" "${WARN[@]}" -c "$ROOT/$f" -o "$o" &
+    PIDS+=($!)
     OBJS+=("$o")
 done
 for f in neogeo/musashi/m68kcpu.c neogeo/musashi/m68kops.c third_party/miniz/miniz.c third_party/cJSON/cJSON.c; do
     o=build/obj/$(basename "$f" .c).o
-    "$CC" "${CFLAGS[@]}" -w -c "$ROOT/$f" -o "$o"
+    "$CC" "${CFLAGS[@]}" -w -c "$ROOT/$f" -o "$o" &
+    PIDS+=($!)
     OBJS+=("$o")
 done
 for f in "${TOOL[@]}"; do
     o=build/obj/$(basename "$f" .c).o
-    "$CC" "${CFLAGS[@]}" "${WARN[@]}" -municode -include build/version.h -c "$f" -o "$o"
+    "$CC" "${CFLAGS[@]}" "${WARN[@]}" -municode -include build/version.h -c "$f" -o "$o" &
+    PIDS+=($!)
     OBJS+=("$o")
 done
+for p in "${PIDS[@]}"; do wait "$p"; done
 "$CC" -municode -mwindows -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp -o build/ngoTool.exe \
     "${OBJS[@]}" build/ngoTool.res -lwinhttp -lcomctl32 -lole32 -lshell32 -luuid
 

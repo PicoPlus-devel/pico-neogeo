@@ -1,12 +1,12 @@
 /*
  * ngoTool's picture picker: a game run from power on with the UniBIOS (the
- * AES, no buttons pressed, no sound), the frames of its attract mode shrunk
- * to the carousel's pictures, as tools/mkpictures.py makes the standard ones:
+ * AES, no buttons pressed, no sound), or a Neo Geo CD disc with a CD BIOS,
+ * the frames of its attract mode shrunk to the carousel's pictures, as tools/mkpictures.py makes the standard ones:
  * the 304x224 window the MVS's monitor shows (columns 8-311 of the 320)
  * shrunk to 128x96 by area averaging, RGB555.
  *
- * The emulator's core runs one game at a time: one ngt_run_attract() at a
- * time in the program.
+ * The emulator's core runs one game at a time: one ngt_run_attract() or
+ * ngt_run_disc() at a time in the program.
  */
 #ifndef NGT_PICKER_H
 #define NGT_PICKER_H
@@ -38,6 +38,7 @@ extern "C" {
 #define NGT_FIRST_FRAME 540
 #define NGT_FRAME_STEP 30
 #define NGT_LAST_FRAME 7200
+#define NGT_LAST_DISC_FRAME 10650 /* a disc: three minutes, with its loads */
 #define NGT_FRAME_RATE 59.1856 /* frames a second */
 
 /* The UniBIOS from a file: uni-bios.rom (128 KB) or a zip holding a 128 KB
@@ -59,6 +60,13 @@ uint8_t *ngt_bios_on_card(const char *root, char *from, size_t fromlen);
  * a cartridge. */
 int ngt_run_attract(const uint8_t *copy, const uint8_t *bios, int first, int step, int last,
                     int (*frame)(void *ctx, int f, const uint16_t *fb), void *ctx);
+
+/* The same for the Neo Geo CD disc of the sheet cue, with the CD BIOS bios
+ * (region USA, for English titles; a new backup memory). A disc that asks
+ * something at its first start gets the button for it (disc_keys[]). 1: run;
+ * 0: the disc cannot be read (why). */
+int ngt_run_disc(const char *cue, const uint8_t *bios, int first, int step, int last,
+                 int (*frame)(void *ctx, int f, const uint16_t *fb), void *ctx, char *why, size_t whylen);
 
 /* fb (320x224) as the carousel's picture, NGT_PIC_W x NGT_PIC_H */
 void ngt_shrink(const uint16_t *fb, uint16_t *pic);
@@ -114,11 +122,26 @@ uint8_t *ngt_bios_download(const char *root, int i, int (*progress)(void *, uint
  * folder. NULL: none. */
 uint8_t *ngt_find_bios(const char *root, const char *game_path, char *from, size_t fromlen);
 
-/* g's picture pic onto the card at root (ngt_pictures_pick(): under its
- * names, and its clones' that show its picture before), recorded as picked.
- * Its lines to log. The files written; -1: failed (err). */
-int ngt_picker_write(const char *root, const ngt_game_t *g, const uint16_t *pic, ngt_log_fn log, void *ctx, char *err,
-                     size_t errlen);
+/* A Neo Geo CD BIOS from a file: 512 KB, or a zip holding one under a name
+ * the board takes. malloc()ed; NULL: not, or of no kind the core knows. */
+uint8_t *ngt_cd_bios_file(const char *path);
+
+/* The CD BIOS for a disc: on the card at root, as the board looks for it
+ * (/bios, then /roms/neogeocd; root may be NULL), else in the folder where
+ * the disc is (where: ngt_disc_t's) or the one above it. NULL: none. */
+uint8_t *ngt_find_cd_bios(const char *root, const char *where, char *from, size_t fromlen);
+/* in folder dir */
+uint8_t *ngt_cd_bios_in(const char *dir, char *from, size_t fromlen);
+
+/* g's picture pic of that kind (NGT_ONLINE_TITLE, _INGAME, _BOXART) onto the
+ * card at root (ngt_pictures_pick(): under its names, and its clones' that
+ * show its picture before), recorded as picked. Its lines to log. The files
+ * written; -1: failed (err). */
+int ngt_picker_write(const char *root, const ngt_game_t *g, int kind, const uint16_t *pic, ngt_log_fn log, void *ctx,
+                     char *err, size_t errlen);
+/* the same for the Neo Geo CD disc named disc */
+int ngt_picker_write_disc(const char *root, const char *disc, int kind, const uint16_t *pic, ngt_log_fn log, void *ctx,
+                          char *err, size_t errlen);
 
 #ifdef __cplusplus
 }
