@@ -184,7 +184,9 @@ On the MVS hardware:
 
 ## Game list
 
-The games are listed in a carousel with the title screen of each game. The pictures, for 306 sets and 16 Neo Geo CD discs, are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`, where the other emulators keep their artwork as well. ngoTool can install and update the cartridge pictures as well; see [PC converter (ngoTool)](#pc-converter-ngotool).
+The games are listed in a carousel with the title screen of each game. The pictures, for 306 sets and 104 Neo Geo CD discs, are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`, where the other emulators keep their artwork as well. ngoTool can install and update these pictures as well; see [PC converter (ngoTool)](#pc-converter-ngotool).
+
+The zip also holds the game info, `info.tsv`, in each of the two folders: for each cartridge set and disc its year, maker, rating, genres and a description, from [IGDB](https://www.igdb.com/). picoNeoGeo does not use it yet; it is meant for the carousel to show and to filter on. It was made with `tools/mkinfo.py`, which needs an IGDB account (see the script).
 
 In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT three games at a time; held for 1.5 seconds, they scroll on quickly until they are released. A or Start starts the selected game. With both cartridge games and Neo Geo CD discs on the card, Select switches the list between all games, the cartridge games only and the discs only. The line at the top shows the list shown, its number of games and what Select shows next. The choice is kept in `/SAVES/NEOGEO/NEOGEO.CFG`.
 
@@ -229,4 +231,4 @@ tools/ngotool/hosttest/build.sh       # -> ngt_host: the converter of ngoTool.ex
 
 ## Licence
 
-pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence), Geolith (BSD-3-Clause; the Neo Geo CD's chips in `neogeo/ng_cd.c`) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). ngoTool also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference.
+pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence), Geolith (BSD-3-Clause; the Neo Geo CD's chips in `neogeo/ng_cd.c`) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). ngoTool also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference. The game info in `NeoGeoMetadata.zip` (`info.tsv`) comes from IGDB.com.
