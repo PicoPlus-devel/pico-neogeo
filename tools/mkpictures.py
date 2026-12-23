@@ -33,10 +33,11 @@ discs as the board's /roms/neogeocd does (a .cue sheet there, or one in each
 of its folders), <cdbios> is the CD BIOS the frames were chosen with
 (uni-bioscd-33.zip). A disc's picture is <outdir>/images/128/<c>/<sheet>.555,
 <sheet> its .cue sheet's name without ".cue" (Redump's), which the board
-looks for it by; <c> that name's first character in lower case. Copy
-<outdir> to /metadata/neogeocd on the SD card: the discs have a folder of
-their own, as their names hold spaces and brackets, which ngoTool v0.1.2
-does not take in /metadata/neogeo.
+looks for it by; <c> that name's first character in lower case. A disc
+Redump has renamed since (tools/cd_names.txt) gets its picture under both
+names. Copy <outdir> to /metadata/neogeocd on the SD card: the discs have a
+folder of their own, as their names hold spaces and brackets, which ngoTool
+v0.1.2 does not take in /metadata/neogeo.
 """
 import argparse
 import concurrent.futures
@@ -120,6 +121,16 @@ def write_pictures(out, pictures):
                     b''.join(struct.pack('<H', (r << 10) | (g << 5) | b) for r, g, b in pix))
 
 
+def cd_names():
+    """[(a disc's older Redump name, its name now)], tools/cd_names.txt"""
+    out = []
+    for line in open(os.path.join(ROOT, 'tools', 'cd_names.txt'), encoding='utf-8'):
+        line = line.rstrip('\n')
+        if line and not line.startswith('#'):
+            out.append(tuple(line.split('\t')))
+    return out
+
+
 def main_cd(a):
     discs = cd_discs(a.romroot)
     picks = [(discs[n], n, f, m) for n, f, m in read_cd_picks(a.picks or os.path.join(ROOT, 'tools', 'pictures_cd.txt'))
@@ -131,10 +142,19 @@ def main_cd(a):
                 print('%s: no picture: %s' % (name, err), file=sys.stderr)
             else:
                 done[name] = pix
+    made = len(done)
+    for old, now in cd_names():  # the picture under the disc's other Redump name too
+        if old.casefold() == now.casefold():
+            continue  # one file on the card's FAT, which the board looks up ignoring case
+        if old in done and now not in done:
+            done[now] = done[old]
+        elif now in done and old not in done:
+            done[old] = done[now]
     write_pictures(a.out, done)
-    print('%s: %d pictures of %d discs' % (os.path.join(a.out, 'images', str(W)), len(done), len(discs)))
+    print('%s: %d pictures of %d discs, %d files with the other Redump names' % (
+        os.path.join(a.out, 'images', str(W)), made, len(discs), len(done)))
     if a.sheet:
-        write_sheet(a.sheet, sorted(done.items()))
+        write_sheet(a.sheet, sorted((n, p) for n, p in done.items() if n in discs))
         print('sheet:', a.sheet)
 
 
