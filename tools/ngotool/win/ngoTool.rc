@@ -68,7 +68,8 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 265, 109, 48, 14
 END
 
-/* The picture picker: the frames of a game's attract mode, one to pick.
+/* The picture picker: the frames of a game's attract mode, and its online
+   pictures (Get online pictures), one to pick.
    Laid out by ngt_gui.c (pick_layout()) for the size of its pictures. */
 IDD_PICK DIALOGEX 0, 0, 470, 300
 STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX |
@@ -76,14 +77,15 @@ STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFR
 CAPTION "Pick a carousel picture"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "", IDC_PK_INFO, 7, 7, 456, 18, SS_NOPREFIX
+    LTEXT           "", IDC_PK_INFO, 7, 7, 456, 26, SS_NOPREFIX
     LTEXT           "On the card now:", IDC_PK_NOW_LABEL, 7, 30, 80, 8
     CONTROL         "", IDC_PK_NOW, "Static", SS_OWNERDRAW, 7, 40, 80, 60
     LTEXT           "Selected:", IDC_PK_SEL_LABEL, 7, 106, 80, 8, SS_NOPREFIX
     CONTROL         "", IDC_PK_SEL, "Static", SS_OWNERDRAW, 7, 116, 80, 60
     CONTROL         "", IDC_PK_FRAMES, WC_LISTVIEW, LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE |
                     WS_BORDER | WS_TABSTOP, 95, 30, 368, 240
-    LTEXT           "", IDC_PK_STATUS, 7, 281, 300, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    PUSHBUTTON      "&Get online pictures", IDC_PK_ONLINE, 7, 279, 85, 14
+    LTEXT           "", IDC_PK_STATUS, 98, 281, 212, 8, SS_ENDELLIPSIS | SS_NOPREFIX
     DEFPUSHBUTTON   "&Use this picture", IDOK, 316, 279, 90, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 410, 279, 53, 14
 END

@@ -38,5 +38,6 @@
 #define IDC_PK_STATUS       1205
 #define IDC_PK_SEL_LABEL    1206
 #define IDC_PK_SEL          1207
+#define IDC_PK_ONLINE       1208
 
 #define IDC_HELP_TEXT       1301

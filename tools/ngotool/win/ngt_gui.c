@@ -7,7 +7,8 @@
  * Install carousel pictures button installs the standard carousel pictures
  * on the card (or in the folder), its Pick carousel picture button runs the
  * selected game's attract mode and writes the frame the user picks as its
- * picture. A worker thread does the
+ * picture, or one of the game's online pictures (ngt_online.h). A worker
+ * thread does the
  * scanning, converting, installing and running; it tells the window what it
  * does through posted messages, which carry what they report.
  */
@@ -30,6 +31,7 @@
 
 #include "ngt_cli.h"
 #include "ngt_job.h"
+#include "ngt_online.h"
 #include "ngt_pictures.h"
 #include "ngt_picker.h"
 #include "ngt_plat.h"
@@ -53,6 +55,8 @@ enum
     WM_APP_FRAME,            /* to the picker: lp: pick_frame_t *, freed there */
     WM_APP_PICK_TEXT,        /* to the picker: lp: its status line (wchar_t *, freed there) */
     WM_APP_PICK_END,         /* to the picker: lp: why the game did not run (wchar_t *, freed there), NULL: it ran */
+    WM_APP_ONLINE,           /* to the picker: lp: an online picture (pick_frame_t *, freed there) */
+    WM_APP_ONLINE_END,       /* to the picker: lp: what came of the online pictures (wchar_t *, freed there) */
     WM_APP_CHECK_BIOS,       /* the window is up: the card's BIOS files (check_card_bios()) */
 };
 enum { JOB_NONE, JOB_SCAN, JOB_CONVERT, JOB_PICTURES };
@@ -117,9 +121,10 @@ typedef struct
     int permille;
 } pictures_t;
 
-/* A frame of the attract mode, from the picker's worker */
+/* A frame of the attract mode, from the picker's worker, or an online picture */
 typedef struct
 {
+    int kind;  /* -1: a frame of the attract mode; else the online picture's (NGT_ONLINE_*) */
     int frame;
     uint16_t pic[NGT_PIC_W * NGT_PIC_H];          /* as the carousel shows it */
     uint16_t shown[NGT_SHOWN_W * NGT_SHOWN_H];    /* as the screen shows it, for the large views */
@@ -134,9 +139,14 @@ typedef struct
     uint8_t *bios;
     wchar_t *bios_from;
     HANDLE thread;
+    HANDLE online;             /* the online pictures' worker */
     volatile LONG stop;
     int percent;               /* of the reading, -1: not yet */
     int ran;                   /* the worker is done */
+    int online_n;              /* the online pictures, first in the grid */
+    int online_done;           /* they are fetched */
+    wchar_t run_text[256];     /* the status line: the attract mode's, */
+    wchar_t online_text[256];  /* and the online pictures' */
     pick_frame_t **frames;     /* those shown, in the grid's order */
     int n, cap;
     uint16_t now[NGT_PIC_W * NGT_PIC_H];
@@ -1337,6 +1347,7 @@ static int pick_frame(void *ctx, int f, const uint16_t *fb)
     pick_frame_t *pf = (pick_frame_t *)malloc(sizeof(pick_frame_t));
     if (pf)
     {
+        pf->kind = -1;
         pf->frame = f;
         ngt_shrink(fb, pf->pic);
         for (int y = 0; y < NGT_SHOWN_H; y++)
@@ -1367,6 +1378,91 @@ static unsigned __stdcall pick_worker(void *arg)
     if (!PostMessageW(p->dlg, WM_APP_PICK_END, 0, (LPARAM)end))
         free(end);
     return 0;
+}
+
+static void pick_status(pick_t *p);
+
+static int online_progress(void *ctx, uint64_t done, uint64_t total)
+{
+    (void)done;
+    (void)total;
+    return ((pick_t *)ctx)->stop != 0;
+}
+
+/* The online pictures' worker: the game's title screen, in-game picture and
+ * box art from libretro-thumbnails, each posted as it comes */
+static unsigned __stdcall online_worker(void *arg)
+{
+    pick_t *p = (pick_t *)arg;
+    static const wchar_t *const what[NGT_ONLINE_KINDS] = {L"title screen", L"in-game picture", L"box art"};
+    const wchar_t *missing[NGT_ONLINE_KINDS];
+    int got = 0, nmissing = 0;
+    char err[512] = "";
+    for (int k = 0; k < NGT_ONLINE_KINDS && !p->stop; k++)
+    {
+        pick_frame_t *pf = (pick_frame_t *)malloc(sizeof(pick_frame_t));
+        if (!pf)
+        {
+            snprintf(err, sizeof(err), "%s", "out of memory");
+            break;
+        }
+        char why[512];
+        const int r = ngt_online_get(p->g.set, k, pf->pic, pf->shown, online_progress, p, why, sizeof(why));
+        if (r == 0)
+        {
+            pf->kind = k;
+            pf->frame = 0;
+            if (PostMessageW(p->dlg, WM_APP_ONLINE, 0, (LPARAM)pf))
+                got++;
+            else
+                free(pf);
+            continue;
+        }
+        free(pf);
+        if (r == 1)
+            missing[nmissing++] = what[k];
+        else if (!err[0])
+            snprintf(err, sizeof(err), "%s", why);
+    }
+    wchar_t *text;
+    if (p->stop)
+        text = NULL;
+    else if (err[0])
+    {
+        wchar_t *w = ngt_widen(err);
+        text = got ? wformat(L"Online pictures: %d of 3 (%ls).", got, w)
+                   : wformat(L"The online pictures cannot be fetched: %ls.", w);
+        free(w);
+    }
+    else if (!got)
+        text = wformat(L"libretro-thumbnails has no pictures of this game.");
+    else if (nmissing == 1)
+        text = wformat(L"Online pictures added; libretro-thumbnails has no %ls of this game.", missing[0]);
+    else if (nmissing == 2)
+        text = wformat(L"Online picture added; libretro-thumbnails has no %ls or %ls of this game.", missing[0],
+                       missing[1]);
+    else
+        text = wformat(L"Online pictures added.");
+    if (!PostMessageW(p->dlg, WM_APP_ONLINE_END, (WPARAM)got, (LPARAM)text))
+        free(text);
+    return 0;
+}
+
+/* Get online pictures: the worker started (once they are in the grid, the button stays off) */
+static void pick_online(pick_t *p)
+{
+    if (p->online || p->online_done)
+        return;
+    EnableWindow(GetDlgItem(p->dlg, IDC_PK_ONLINE), FALSE);
+    swprintf(p->online_text, 256, L"%ls", L"Fetching the online pictures...");
+    pick_status(p);
+    p->online = (HANDLE)_beginthreadex(NULL, 0, online_worker, p, 0, NULL);
+    if (!p->online)
+    {
+        swprintf(p->online_text, 256, L"%ls", L"The online pictures cannot be fetched (no thread).");
+        pick_status(p);
+        EnableWindow(GetDlgItem(p->dlg, IDC_PK_ONLINE), TRUE);
+    }
 }
 
 /* RGB555 pixels (pw x ph) as a bitmap, each pixel scale x scale */
@@ -1424,14 +1520,19 @@ static void pick_free(pick_t *p)
 /* the worker stopped, and what it posted that is not taken yet freed */
 static void pick_stop(pick_t *p)
 {
-    if (!p->thread)
+    if (!p->thread && !p->online)
         return;
     InterlockedExchange(&p->stop, 1);
-    WaitForSingleObject(p->thread, INFINITE);
-    CloseHandle(p->thread);
-    p->thread = NULL;
+    HANDLE *t[2] = {&p->thread, &p->online};
+    for (int i = 0; i < 2; i++)
+        if (*t[i])
+        {
+            WaitForSingleObject(*t[i], INFINITE);
+            CloseHandle(*t[i]);
+            *t[i] = NULL;
+        }
     MSG m;
-    while (PeekMessageW(&m, p->dlg, WM_APP_FRAME, WM_APP_PICK_END, PM_REMOVE))
+    while (PeekMessageW(&m, p->dlg, WM_APP_FRAME, WM_APP_ONLINE_END, PM_REMOVE))
         free((void *)m.lParam);
 }
 
@@ -1448,10 +1549,32 @@ static int pick_dpi(void)
 #define POP_WAIT 500 /* ms the mouse rests on a frame before its popup shows */
 static const wchar_t pop_class[] = L"ngoToolFramePopup";
 
+static const wchar_t *const online_label[NGT_ONLINE_KINDS] = {L"Title screen", L"In-game", L"Box art"};
+enum { GROUP_ONLINE = 1, GROUP_FRAMES = 2 }; /* the grid's sections */
+
 static void frame_label(const pick_t *p, int i, wchar_t *out, size_t n)
 {
-    const int on_card = p->has_now && !memcmp(p->frames[i]->pic, p->now, sizeof(p->now));
-    swprintf(out, n, L"%.1f s%ls", p->frames[i]->frame / NGT_FRAME_RATE, on_card ? L", on the card" : L"");
+    const pick_frame_t *f = p->frames[i];
+    const int on_card = p->has_now && !memcmp(f->pic, p->now, sizeof(p->now));
+    if (f->kind >= 0)
+        swprintf(out, n, L"%ls%ls", online_label[f->kind], on_card ? L", on the card" : L"");
+    else
+        swprintf(out, n, L"%.1f s%ls", f->frame / NGT_FRAME_RATE, on_card ? L", on the card" : L"");
+}
+
+/* the status line: what the online pictures came to, then the attract mode's */
+static void pick_status(pick_t *p)
+{
+    wchar_t text[520];
+    swprintf(text, 520, L"%ls%ls%ls", p->online_text, p->online_text[0] && p->run_text[0] ? L"  " : L"",
+             p->run_text);
+    SetDlgItemTextW(p->dlg, IDC_PK_STATUS, text);
+}
+
+static void pick_run_text(pick_t *p, const wchar_t *text)
+{
+    swprintf(p->run_text, 256, L"%ls", text);
+    pick_status(p);
 }
 
 /* the frame selected in the grid shown large (sel -1: none) */
@@ -1681,20 +1804,21 @@ static void pick_layout(pick_t *p)
     const int m = u.left, line = u.top, bw = u.right, bh = u.bottom, gap = v.left, cw = v.right;
     const int pw = NGT_PIC_W * p->scale + 2, ph = NGT_PIC_H * p->scale + 2;
     const int lw = NGT_SHOWN_W * p->scale + 2, lh = NGT_SHOWN_H * p->scale + 2;
-    const int W = c.right, H = c.bottom, top = m + 2 * line + gap * 2;
+    const int W = c.right, H = c.bottom, top = m + 3 * line + gap * 2;
     const int gx = m + lw + 2 * m, by = H - m - bh, sy = top + line + gap + ph + 3 * gap;
     p->need_h = sy + line + gap + lh + 2 * gap + bh + m;
-    HDWP d = BeginDeferWindowPos(9);
+    HDWP d = BeginDeferWindowPos(10);
 #define PLACE(id, x, y, w, h)                                                                                         \
     if (d)                                                                                                             \
     d = DeferWindowPos(d, GetDlgItem(dlg, id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
-    PLACE(IDC_PK_INFO, m, m, W - 2 * m, 2 * line + gap);
+    PLACE(IDC_PK_INFO, m, m, W - 2 * m, 3 * line + gap);
     PLACE(IDC_PK_NOW_LABEL, m, top, lw, line);
     PLACE(IDC_PK_NOW, m, top + line + gap, pw, ph);
     PLACE(IDC_PK_SEL_LABEL, m, sy, lw, line);
     PLACE(IDC_PK_SEL, m, sy + line + gap, lw, lh);
     PLACE(IDC_PK_FRAMES, gx, top, W - gx - m, by - gap * 2 - top);
-    PLACE(IDC_PK_STATUS, m, by + (bh - line) / 2, W - 2 * m - bw - cw - 3 * gap, line);
+    PLACE(IDC_PK_ONLINE, m, by, bw, bh);
+    PLACE(IDC_PK_STATUS, m + bw + 2 * gap, by + (bh - line) / 2, W - 2 * m - 2 * bw - cw - 5 * gap, line);
     PLACE(IDOK, W - m - cw - gap - bw, by, bw, bh);
     PLACE(IDCANCEL, W - m - cw, by, cw, bh);
 #undef PLACE
@@ -1712,10 +1836,15 @@ static void pick_init(pick_t *p, HWND dlg)
     const int dpi = pick_dpi();
     p->scale = (dpi + 48) / 96 < 1 ? 1 : (dpi + 48) / 96;
     wchar_t *title = ngt_widen(p->g.title[0] ? p->g.title : p->g.set), *set = ngt_widen(p->g.set);
+    const int online = ngt_online_kinds(p->g.set) != 0;
     wchar_t *text = wformat(L"%ls (%ls): its attract mode from power on, a frame every half second for two minutes, "
-                            L"each as the carousel shows it. Click a frame to see it larger on the left, or rest "
-                            L"the mouse pointer on it. Pick the one for its picture. UniBIOS: %ls",
-                            title, set, p->bios_from);
+                            L"each as the carousel shows it. %ls Click a picture to see it larger on the left, or "
+                            L"rest the mouse pointer on it. Pick the one for its picture. UniBIOS: %ls",
+                            title, set,
+                            online ? L"Get online pictures adds its title screen, a picture of it being played and "
+                                     L"its box art from libretro-thumbnails, in a section above the frames."
+                                   : L"libretro-thumbnails has no online pictures of this game.",
+                            p->bios_from);
     SetDlgItemTextW(dlg, IDC_PK_INFO, text);
     free(text);
     text = wformat(L"Pick a carousel picture: %ls", title);
@@ -1737,6 +1866,21 @@ static void pick_init(pick_t *p, HWND dlg)
     /* the grid of frames */
     HWND lv = GetDlgItem(dlg, IDC_PK_FRAMES);
     ListView_SetExtendedListViewStyle(lv, LVS_EX_DOUBLEBUFFER);
+    /* two sections, each under its heading: the online pictures (shown once there are any), the frames */
+    ListView_EnableGroupView(lv, TRUE);
+    static wchar_t online_head[] = L"Online pictures, from libretro-thumbnails",
+                   frames_head[] = L"Its attract mode, a frame every half second";
+    wchar_t *heads[2] = {online_head, frames_head};
+    for (int i = 0; i < 2; i++)
+    {
+        LVGROUP g;
+        memset(&g, 0, sizeof(g));
+        g.cbSize = sizeof(g);
+        g.mask = LVGF_HEADER | LVGF_GROUPID;
+        g.pszHeader = heads[i];
+        g.iGroupId = i == 0 ? GROUP_ONLINE : GROUP_FRAMES;
+        ListView_InsertGroup(lv, i, &g);
+    }
     p->images = ImageList_Create(NGT_PIC_W * p->scale, NGT_PIC_H * p->scale, ILC_COLOR32, 0, 64);
     ListView_SetImageList(lv, p->images, LVSIL_NORMAL); /* the list view destroys it */
     const int sx = MulDiv(16, dpi, 96), sy = MulDiv(34, dpi, 96);
@@ -1744,6 +1888,7 @@ static void pick_init(pick_t *p, HWND dlg)
     SetWindowSubclass(lv, frames_proc, 1, (DWORD_PTR)p);
     pop_create(p);
     EnableWindow(GetDlgItem(dlg, IDOK), FALSE);
+    EnableWindow(GetDlgItem(dlg, IDC_PK_ONLINE), online);
     /* room for five columns of frames, within the screen */
     RECT wr, cr, work;
     GetWindowRect(dlg, &wr);
@@ -1772,7 +1917,7 @@ static void pick_init(pick_t *p, HWND dlg)
     SetFocus(lv);
     p->thread = (HANDLE)_beginthreadex(NULL, 0, pick_worker, p, 0, NULL);
     if (!p->thread)
-        SetDlgItemTextW(dlg, IDC_PK_STATUS, L"The game cannot be run (no thread).");
+        pick_run_text(p, L"The game cannot be run (no thread).");
 }
 
 static void pick_add(pick_t *p, pick_frame_t *pf)
@@ -1793,22 +1938,43 @@ static void pick_add(pick_t *p, pick_frame_t *pf)
     const int image = b ? ImageList_Add(p->images, b, NULL) : -1;
     if (b)
         DeleteObject(b);
-    p->frames[p->n] = pf;
+    /* an online picture goes before the frames, after the online pictures before it */
+    const int at = pf->kind >= 0 ? p->online_n++ : p->n;
+    memmove(p->frames + at + 1, p->frames + at, (size_t)(p->n - at) * sizeof(*p->frames));
+    p->frames[at] = pf;
+    p->n++;
+    if (pf->kind >= 0)
+    {
+        pop_hide(p);
+        if (p->sel >= at)
+            p->sel++;
+    }
     wchar_t label[64];
-    frame_label(p, p->n, label, 64);
+    frame_label(p, at, label, 64);
     LVITEMW it;
     memset(&it, 0, sizeof(it));
-    it.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
-    it.iItem = p->n;
+    it.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM | LVIF_GROUPID;
+    it.iItem = at;
     it.pszText = label;
     it.iImage = image;
-    it.lParam = p->n;
-    p->n++;
-    SendMessageW(GetDlgItem(p->dlg, IDC_PK_FRAMES), LVM_INSERTITEMW, 0, (LPARAM)&it);
+    it.lParam = at;
+    it.iGroupId = pf->kind >= 0 ? GROUP_ONLINE : GROUP_FRAMES;
+    HWND lv = GetDlgItem(p->dlg, IDC_PK_FRAMES);
+    SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it);
+    if (pf->kind >= 0)
+    {
+        if (at == 0) /* the first online picture (the title screen, when there is one): selected, the grid at its top */
+        {
+            ListView_SetItemState(lv, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(lv, 0, FALSE);
+            SendMessageW(lv, WM_VSCROLL, MAKEWPARAM(SB_TOP, 0), 0);
+        }
+        return;
+    }
     wchar_t status[96];
     swprintf(status, 96, L"Running its attract mode: %d s of %d s", (int)(pf->frame / NGT_FRAME_RATE),
              (int)(NGT_LAST_FRAME / NGT_FRAME_RATE));
-    SetDlgItemTextW(p->dlg, IDC_PK_STATUS, status);
+    pick_run_text(p, status);
 }
 
 static void pick_close(pick_t *p, int use)
@@ -1838,18 +2004,36 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
 
     case WM_APP_PICK_TEXT:
-        SetDlgItemTextW(dlg, IDC_PK_STATUS, (wchar_t *)lp);
+        pick_run_text(p, (wchar_t *)lp);
         free((void *)lp);
         return TRUE;
 
     case WM_APP_PICK_END:
         p->ran = 1;
         if (lp)
-            SetDlgItemTextW(dlg, IDC_PK_STATUS, (wchar_t *)lp);
+            pick_run_text(p, (wchar_t *)lp);
         else
-            SetDlgItemTextW(dlg, IDC_PK_STATUS, p->n ? L"Pick a frame: it is written to the card as the game's picture."
-                                                     : L"The game showed no frames.");
+            pick_run_text(p, p->n > p->online_n ? L"Pick a picture: it is written to the card as the game's picture."
+                                                : L"The game showed no frames.");
         free((void *)lp);
+        return TRUE;
+
+    case WM_APP_ONLINE:
+        pick_add(p, (pick_frame_t *)lp);
+        return TRUE;
+
+    case WM_APP_ONLINE_END:
+        if (p->online)
+        {
+            WaitForSingleObject(p->online, INFINITE);
+            CloseHandle(p->online);
+            p->online = NULL;
+        }
+        p->online_done = wp != 0;
+        swprintf(p->online_text, 256, L"%ls", lp ? (const wchar_t *)lp : L"");
+        free((void *)lp);
+        EnableWindow(GetDlgItem(dlg, IDC_PK_ONLINE), !p->online_done);
+        pick_status(p);
         return TRUE;
 
     case WM_DRAWITEM:
@@ -1908,6 +2092,9 @@ static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             return TRUE;
         case IDCANCEL:
             pick_close(p, 0);
+            return TRUE;
+        case IDC_PK_ONLINE:
+            pick_online(p);
             return TRUE;
         }
         break;
@@ -2054,10 +2241,14 @@ static void pick_picture(void)
     if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_PICK), app.dlg, pick_proc, (LPARAM)p) == 1 &&
         p->picked >= 0)
     {
+        static const char *const online_what[NGT_ONLINE_KINDS] = {"title screen", "in-game picture", "box art"};
         const pick_frame_t *f = p->frames[p->picked];
         char line[256], err[512];
-        snprintf(line, sizeof(line), "%s: the picture of frame %d (%.1f s)", p->g.set, f->frame,
-                 f->frame / NGT_FRAME_RATE);
+        if (f->kind >= 0)
+            snprintf(line, sizeof(line), "%s: its %s from libretro-thumbnails", p->g.set, online_what[f->kind]);
+        else
+            snprintf(line, sizeof(line), "%s: the picture of frame %d (%.1f s)", p->g.set, f->frame,
+                     f->frame / NGT_FRAME_RATE);
         log_line(L"");
         post_log(NULL, line);
         const int n = ngt_picker_write(p->card, &p->g, f->pic, post_log, NULL, err, sizeof(err));
@@ -2127,8 +2318,8 @@ static const struct
     {IDC_FOLDER_BROWSE,
      L"Choose a folder for the copies. Copy its folders to \\roms\\neogeo on the card afterwards."},
     {IDC_SHOW_HELP, L"How ngoTool works (F1)."},
-    {IDC_PICK, L"Play the selected game's demo and choose a frame as its picture in the carousel. Select a game, "
-               L"with Copies to the SD card chosen."},
+    {IDC_PICK, L"Play the selected game's demo and choose a frame, or one of its online pictures, as its picture in "
+               L"the carousel. Select a game, with Copies to the SD card chosen."},
     {IDC_PICTURES, L"Download the carousel pictures released with picoNeoGeo and install them on the SD card, or in "
                    L"the folder for the copies. Pictures you picked or made yourself are kept."},
     {IDOK, L"Make the copies (.NGO) of the ticked games."},
@@ -2312,6 +2503,11 @@ static const wchar_t help_text[] =
     L"and press Use this picture. The frame clicked is shown larger on the left, and resting the mouse pointer on a "
     L"frame shows it larger still. The game's other versions get the picture too, unless they have one of their "
     L"own.\r\n"
+    L"\r\n"
+    L"Get online pictures, in the same window, adds the game's title screen, a picture of it being played and its "
+    L"box art from libretro-thumbnails (github.com/libretro-thumbnails), in a section of their own above the "
+    L"frames; it needs no account. The title screen is selected when it arrives. Pick one of them the same way. A "
+    L"title screen or in-game picture is shown as the monitor shows it, box art whole on black.\r\n"
     L"\r\n"
     L"This needs the Neo Geo UniBIOS (uni-bios.rom), as the board does. ngoTool takes it from the card's \\bios or "
     L"\\roms\\neogeo folder, or from beside your games. When there is none, it offers to download it onto the card "
