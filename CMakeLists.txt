@@ -126,11 +126,11 @@ set(NG_M68K_SRC
 add_executable(${projectname}
     main.cpp
     ngcd_disc.c
+    nglist.cpp
     ngo.c
     ngmame.c
     sdstream.c
     splash.cpp
-    pico_shared/carousel.cpp
     ${NG_CORE_SRC}
     ${NG_M68K_SRC}
     DefaultSS444.c

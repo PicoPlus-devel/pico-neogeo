@@ -14,8 +14,8 @@
  *     NeoSD .neo file there, with the UniBIOS (uni-bios.rom, or its zip as
  *     released) in /roms/neogeo; the first start makes the game's optimized
  *     copy (ngo.h) from them;
- *   - the list of games is pico_shared's carousel, with the pictures in
- *     /metadata/neogeo (tools/mkpictures.py);
+ *   - the list of games is a carousel (nglist.h), with the pictures and texts
+ *     in /metadata/neogeo and /metadata/neogeocd (NeoGeoMetadata.zip);
  *   - the machine's data goes into PSRAM, the hottest first (the program,
  *     the Z80's, the fix layer, the sprites' graphics, the samples); what
  *     does not fit is copied into flash once (a restart follows) and read
@@ -70,7 +70,6 @@
 #include <malloc.h>
 #include <unistd.h>
 
-#include "carousel.h"
 #include "ng.h"
 #include "ng_cpager.h"
 
@@ -82,8 +81,8 @@ bi_decl(bi_program_feature("requires:psram"));
 #include "ng_games.h"
 #include "ng_synth.h"
 #include "ng_vcache.h"
-#include "ng_placeholder.h"
 #include "ngcd_disc.h"
+#include "nglist.h"
 #include "diskio.h" // disk_read(): the disc's files by their map (cdMap)
 #include "ngmame.h"
 #include "ngo.h"
@@ -129,10 +128,6 @@ bi_decl(bi_program_feature("requires:psram"));
 #define ARCADEROOT "/roms/arcade"
 #define SAVEDIR GAMESAVEDIR "/NEOGEO" // the game chosen last
 #define LASTSET_FILE SAVEDIR "/LASTSET.TXT"
-
-// The list of games never starts one by itself (0): a game not in flash yet
-// is copied there first, which takes up to a minute and a half.
-#define CHOOSER_TIMEOUT_FRAMES 0
 
 // 1: print the time spent per part of a frame over the serial console every
 // 5 seconds. For measuring a board.
@@ -354,9 +349,8 @@ struct Game
     uint32_t stamp[R_COUNT]; // the files' FAT date and time
     bool ngoOnly;            // no Darksoft files, only the optimized copy
     bool fromIndex;          // listed from the scan's index: looked at again when started
-    int16_t pic;             // its carousel picture: 0 not looked for, 1 there, -1 none
     char title[61];          // what the list shows (gameTitle())
-    char sub[19];            // year and maker, or for another version the folder
+    char by[21];             // year and maker of a game ng_games[] does not know
     char neo[80];            // a .neo file or a zip in ROMROOT instead of a folder; "": a folder
     GameSrc src;
     uint32_t vbSplit; // a Darksoft folder without vromb0: V-B from here in vroma0 (ngo_vb_split()), 0: none
@@ -373,24 +367,13 @@ static const char *gameTitle(int g)
     return games[g].title;
 }
 
-// The title and the line under it, set once at the scan. MAME's title up to
-// its other names (" / "), which the carousel's three lines of 20 would cut;
-// an unknown folder shows its name. Under it the year and the maker, for a
-// clone the year and its folder: the versions of a game share its title.
+// The title, set once at the scan: MAME's up to its other names (" / "),
+// which the list's three lines of 20 would cut; an unknown folder shows its
+// name.
 static void gameNames(Game &g)
 {
-    if (g.id < 0)
-    {
-        snprintf(g.title, sizeof(g.title), "%s", g.folder);
-        g.sub[0] = 0;
-        return;
-    }
-    const ng_game_t &e = ng_games[g.id];
-    const char *alt = strstr(e.title, " / ");
-    snprintf(g.title, sizeof(g.title), "%.*s", alt ? (int)(alt - e.title) : (int)strlen(e.title), e.title);
-    const char *by = e.parent >= 0 ? g.folder : e.maker;
-    const char *cut = strstr(by, " / ");
-    snprintf(g.sub, sizeof(g.sub), "%u %.*s", (unsigned)e.year, cut ? (int)(cut - by) : (int)strlen(by), by);
+    const char *title = g.id < 0 ? g.folder : ng_games[g.id].title, *alt = g.id < 0 ? nullptr : strstr(title, " / ");
+    snprintf(g.title, sizeof(g.title), "%.*s", alt ? (int)(alt - title) : (int)strlen(title), title);
 }
 
 // The game's folder, also its name in LASTSET.TXT and the optimized copy
@@ -563,7 +546,7 @@ static void romsetNames(Game *g, const ngo_romset_t *rs)
     if (g->id < 0 && rs && rs->title[0])
     {
         snprintf(g->title, sizeof(g->title), "%s", rs->title);
-        snprintf(g->sub, sizeof(g->sub), "%s %s", rs->year, rs->maker);
+        snprintf(g->by, sizeof(g->by), "%s %s", rs->year, rs->maker);
     }
 }
 
@@ -815,7 +798,7 @@ static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
         const char *alt = strstr(ngm_title(m), " / ");
         snprintf(g->title, sizeof(g->title), "%.*s", alt ? (int)(alt - ngm_title(m)) : (int)strlen(ngm_title(m)),
                  ngm_title(m));
-        snprintf(g->sub, sizeof(g->sub), "%s %s", ngm_year(m), ngm_maker(m));
+        snprintf(g->by, sizeof(g->by), "%s %s", ngm_year(m), ngm_maker(m));
     }
     // the copy's header holds 15 letters of the set's name
     bool ok = true;
@@ -863,7 +846,6 @@ static void probeZip(const FILINFO *fno)
     Game &g = games[ngames];
     memset(&g, 0, sizeof(g));
     g.src = SRC_ZIP;
-    g.pic = -1;
     strcpy(g.neo, fno->fname);
     if (len - 4 < sizeof(g.folder))
         snprintf(g.folder, sizeof(g.folder), "%.*s", (int)(len - 4), fno->fname);
@@ -899,7 +881,6 @@ static void probeZip(const FILINFO *fno)
         Game &k = games[ngames];
         memset(&k, 0, sizeof(k));
         k.src = SRC_ZIP;
-        k.pic = -1;
         k.id = (int16_t)c;
         strcpy(k.neo, fno->fname);
         snprintf(k.folder, sizeof(k.folder), "%s", e.name);
@@ -946,7 +927,6 @@ static bool probeNeo(const FILINFO *fno, Game *g)
         strcpy(g->neo, fno->fname);
         g->src = SRC_NEO;
         g->id = (int16_t)findSet(g->folder);
-        g->pic = -1;
         for (int r = 0; r < R_COUNT; r++)
         {
             g->size[r] = info->size[r];
@@ -957,7 +937,7 @@ static bool probeNeo(const FILINFO *fno, Game *g)
         if (g->id < 0 && info->name[0])
         {
             snprintf(g->title, sizeof(g->title), "%s", info->name);
-            snprintf(g->sub, sizeof(g->sub), "%lu %s", (unsigned long)info->year, info->maker);
+            snprintf(g->by, sizeof(g->by), "%lu %s", (unsigned long)info->year, info->maker);
         }
         ok = sizesOk(g->size);
     }
@@ -1065,7 +1045,8 @@ static bool indexRead(uint32_t ident)
     {
         const Game &g = idxOld.recs[r];
         ok = g.id >= -1 && g.id < NG_GAME_COUNT && g.src <= SRC_ZIP && memchr(g.folder, 0, sizeof(g.folder)) &&
-             memchr(g.title, 0, sizeof(g.title)) && memchr(g.sub, 0, sizeof(g.sub)) && memchr(g.neo, 0, sizeof(g.neo));
+             memchr(g.title, 0, sizeof(g.title)) && memchr(g.by, 0, sizeof(g.by)) &&
+             memchr(g.neo, 0, sizeof(g.neo));
     }
     if (!ok)
     {
@@ -1211,7 +1192,6 @@ static void probeEntry(FILINFO *fno)
         memset(&g, 0, sizeof(g));
         g.id = (int16_t)findSet(fno->fname);
         strcpy(g.folder, fno->fname);
-        g.pic = -1;
         g.src = src;
         gameNames(g);
     };
@@ -1420,20 +1400,6 @@ static void scanGames()
         Frens::f_free(moved);
         Frens::f_free(order);
     }
-    // two games of one title whose lines read alike (one game in two sets:
-    // xenocris and xenocrisis): the year and the set's name under each
-    for (int i = 1; i < ngames; i++)
-        if (strcasecmp(gameTitle(i - 1), gameTitle(i)) == 0 && strcmp(games[i - 1].sub, games[i].sub) == 0)
-            for (int k = i - 1; k <= i; k++)
-            {
-                Game &g = games[k];
-                const bool year = isdigit((unsigned char)g.sub[0]) && isdigit((unsigned char)g.sub[3]) &&
-                                  (g.sub[4] == ' ' || g.sub[4] == 0);
-                char y[5] = "";
-                if (year)
-                    memcpy(y, g.sub, 4);
-                snprintf(g.sub, sizeof(g.sub), "%s%s%s", y, year ? " " : "", g.folder);
-            }
     const uint64_t t5 = Frens::time_us();
     // a hash of the list as it is shown and started (the same from the index
     // as from looking into each entry)
@@ -1451,7 +1417,7 @@ static void scanGames()
         mix(g.stamp, sizeof(g.stamp));
         mix(&g.ngoOnly, 1);
         mix(g.title, strlen(g.title));
-        mix(g.sub, strlen(g.sub));
+        mix(g.by, strlen(g.by));
         mix(g.neo, strlen(g.neo));
         mix(&g.src, 1);
         mix(&g.vbSplit, sizeof(g.vbSplit));
@@ -2326,18 +2292,11 @@ enum
 static const char *const cdBiosChoiceNames[] = {"Auto", "UniBIOS", "CDZ", "Top loader", "Front loader"};
 static const char *const cdBiosWords[] = {"auto", "unibios", "cdz", "top", "front"};
 static int cdBiosChoice = CD_BIOS_AUTO;
-// The list's view (SELECT in the carousel, "view=" in NEOGEO.CFG): all the
-// games, the cartridges or the Neo Geo CD's discs; with only one kind on the
-// card always all
-enum
-{
-    VIEW_ALL,
-    VIEW_CARTRIDGES,
-    VIEW_DISCS,
-    VIEWS
-};
-static const char *const viewWords[] = {"all", "cartridges", "discs"};
-static int listView = VIEW_ALL;
+// The list's choices (SELECT opens its panel: nglist.h), "view=", "picture="
+// and "genre=" in NEOGEO.CFG
+static const char *const viewWords[NGL_SHOWS] = {"all", "cartridges", "discs"};
+static const char *const pictureWords[NGL_PICS] = {"title", "ingame", "boxart"};
+static NgListChoice listChoice = {};
 #define MVS_SFIX_SIZE 0x20000u
 #define MVS_SM1_SIZE 0x20000u // of which the Z80 sees the first 32 KB
 #define MVS_SM1_KEEP 0x8000u
@@ -2375,7 +2334,8 @@ static void buildClock()
 
 // NEOGEO.CFG: "region=europe|usa|japan", "mode=console|arcade",
 // "clock=YYYYMMDDhhmmss", "cdbios=auto|unibios|cdz|top|front",
-// "view=all|cartridges|discs"
+// "view=all|cartridges|discs", "picture=title|ingame|boxart", "genre=<name>"
+// (nothing: all)
 static void readConfig()
 {
     buildClock();
@@ -2407,10 +2367,18 @@ static void readConfig()
         }
         else if (!strncmp(line, "view=", 5))
         {
-            for (int v = 0; v < VIEWS; v++)
+            for (int v = 0; v < NGL_SHOWS; v++)
                 if (strcasecmp(line + 5, viewWords[v]) == 0)
-                    listView = v;
+                    listChoice.show = (uint8_t)v;
         }
+        else if (!strncmp(line, "picture=", 8))
+        {
+            for (int v = 0; v < NGL_PICS; v++)
+                if (strcasecmp(line + 8, pictureWords[v]) == 0)
+                    listChoice.picture = (uint8_t)v;
+        }
+        else if (!strncmp(line, "genre=", 6))
+            snprintf(listChoice.genre, sizeof(listChoice.genre), "%s", line + 6);
         else if (!strncmp(line, "clock=", 6))
         {
             int y, m, d, h, mi, s;
@@ -2422,8 +2390,9 @@ static void readConfig()
             }
         }
     }
-    printf("UniBIOS: %s mode, region %s; discs' BIOS %s; list %s%s\n", arcadeMode ? "arcade" : "console",
-           regionWords[uniRegion], cdBiosWords[cdBiosChoice], viewWords[listView], br ? "" : " (no " CFG_FILE ")");
+    printf("UniBIOS: %s mode, region %s; discs' BIOS %s; list %s %s %s%s\n", arcadeMode ? "arcade" : "console",
+           regionWords[uniRegion], cdBiosWords[cdBiosChoice], viewWords[listChoice.show],
+           pictureWords[listChoice.picture], listChoice.genre, br ? "" : " (no " CFG_FILE ")");
 }
 
 static void writeConfig()
@@ -2433,10 +2402,12 @@ static void writeConfig()
     f_mkdir(GAMESAVEDIR);
     f_mkdir(SAVEDIR);
     char buf[160];
-    const int n = snprintf(buf, sizeof(buf), "region=%s\nmode=%s\nclock=%04d%02d%02d%02d%02d%02d\ncdbios=%s\nview=%s\n",
+    const int n = snprintf(buf, sizeof(buf),
+                           "region=%s\nmode=%s\nclock=%04d%02d%02d%02d%02d%02d\ncdbios=%s\nview=%s\npicture=%s\n"
+                           "genre=%s\n",
                            regionWords[uniRegion], arcadeMode ? "arcade" : "console", mvsClock[0], mvsClock[1],
                            mvsClock[2], mvsClock[4], mvsClock[5], mvsClock[6], cdBiosWords[cdBiosChoice],
-                           viewWords[listView]);
+                           viewWords[listChoice.show], pictureWords[listChoice.picture], listChoice.genre);
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
     UINT bw = 0;
     // over what is there (its cluster kept: a backup RAM save writes it too)
@@ -3775,13 +3746,11 @@ static void addDisc(const char *path, const char *title, int titleLen)
     Game &g = games[ngames];
     memset(&g, 0, sizeof(g));
     g.id = -1;
-    g.pic = -1;
     g.cd = true;
     g.disc = (uint8_t)ndiscs;
     // its name in LASTSET.TXT and for a start after a restart
     snprintf(g.folder, sizeof(g.folder), "cd%08lx", (unsigned long)fnvCase(path));
     snprintf(g.title, sizeof(g.title), "%.*s", titleLen, title);
-    snprintf(g.sub, sizeof(g.sub), "Neo Geo CD");
     discPath[ndiscs++] = p;
     ngames++;
 }
@@ -5020,263 +4989,84 @@ static void startGame(int g)
 }
 
 // ---------------------------------------------------------------------------
-// The list of games
+// The list of games: nglist.cpp. The names its pictures and its line in the
+// card's info.tsv may have, and what the firmware's own table knows of it.
 // ---------------------------------------------------------------------------
-// pico_shared's game carousel: a picture of each game (its title screen,
-// 128x96) with the title beside it. The pictures are the card's artwork,
-// where pico_shared's emulators keep theirs (menu.cpp, ARTWORKFILE): a file
-// a game, /metadata/neogeo/images/128/<c>/<set>.555, which
-// tools/mkpictures.py makes from your own ROMs; a Neo Geo CD disc's
-// /metadata/neogeocd/images/128/<c>/<cue sheet's name>.555 (a folder of its
-// own: ngoTool v0.1.2 takes only names of letters, digits and _ - . in
-// /metadata/neogeo). A few at a time are kept in PSRAM, read a piece a frame
-// as the carousel asks for them. A game without a file shows the placeholder
-// (neogeo/ng_placeholder.h); without either folder there are no pictures at
-// all.
-// ---------------------------------------------------------------------------
-#define PICTURES_DIR "/metadata/neogeo/images/128"
-#define CD_PICTURES_DIR "/metadata/neogeocd/images/128"
-#define PIC_WORDS (2 + CAROUSEL_PIC_W * CAROUSEL_PIC_H) // {w, h, pixels}, as the files hold them
-#define PIC_SLOTS 8 // the carousel shows four at most
-#define PIC_WANTS 4
-#define PIC_PIECE 8192 // read a frame: about 4 ms on the card's SPI
-
-static struct
+static bool listCd(int g)
 {
-    bool on;                  // the pictures' folder is on the card
-    uint16_t *mem;            // PIC_SLOTS pictures, PSRAM, while the list is shown
-    FIL *fil;                 // the picture being read
-    int16_t game[PIC_SLOTS];  // the game each slot holds, -1: none
-    uint32_t used[PIC_SLOTS]; // when it was last asked for
-    uint32_t clock;
-    int16_t want[PIC_WANTS]; // games whose pictures the carousel asked for
-    uint8_t nwant;
-    int8_t slot;   // the slot being read, -1: none
-    int16_t into;  // its game
-    uint32_t done; // bytes of it read
-} pics = {false, nullptr, nullptr, {}, {}, 0, {}, 0, -1, -1, 0};
-
-static void picturesClose()
-{
-    if (pics.slot >= 0)
-        f_close(pics.fil);
-    Frens::f_free(pics.fil);
-    pics.fil = nullptr;
-    psramFree(pics.mem); // the game's data takes PSRAM
-    pics.mem = nullptr;
-    pics.on = false;
-    pics.slot = -1;
-    pics.nwant = 0;
+    return games[g].cd;
 }
 
-static void picturesOpen()
+// 0 its folder (Darksoft shortens a few names; a disc: its cue sheet), 1 its
+// MAME set, 2 its parent set
+static const char *listName(int g, int k, char *buf, size_t n)
 {
-    picturesClose();
-    for (int g = 0; g < ngames; g++)
-        games[g].pic = 0; // not looked for yet
-    for (int s = 0; s < PIC_SLOTS; s++)
-        pics.game[s] = -1;
-    FILINFO *fno = (FILINFO *)Frens::f_malloc(sizeof(FILINFO));
-    const bool found = fno && ((f_stat(PICTURES_DIR, fno) == FR_OK && (fno->fattrib & AM_DIR)) ||
-                               (ndiscs && f_stat(CD_PICTURES_DIR, fno) == FR_OK && (fno->fattrib & AM_DIR)));
-    Frens::f_free(fno);
-    pics.on = found;
-    if (pics.on)
-    {
-        pics.fil = (FIL *)Frens::f_malloc(sizeof(FIL));
-        pics.mem = (uint16_t *)psramAlloc(PIC_SLOTS * PIC_WORDS * sizeof(uint16_t));
-        if (!pics.fil || !pics.mem)
-            picturesClose();
-    }
-    printf("Pictures: %s\n", pics.on ? PICTURES_DIR ", " CD_PICTURES_DIR
-                              : found ? "none, no room for them"
-                                      : "none, no " PICTURES_DIR " or " CD_PICTURES_DIR);
-}
-
-// The carousel asks while it draws: the picture if it is here, else nothing
-// for now (the read is queued) or, for a game without one, the placeholder.
-static const uint16_t *carouselPicture(int g)
-{
-    if (!pics.on)
+    const Game &x = games[g];
+    if (k == 0 && x.cd)
+        discSheet(g, buf, n);
+    if (k == 0)
+        return x.cd ? buf : x.folder;
+    if (x.id < 0)
         return nullptr;
-    if (games[g].pic < 0)
-        return ng_placeholder;
-    for (int s = 0; s < PIC_SLOTS; s++)
-        if (pics.game[s] == g)
-        {
-            pics.used[s] = ++pics.clock;
-            return pics.mem + s * PIC_WORDS;
-        }
-    bool queued = pics.slot >= 0 && pics.into == g;
-    for (int i = 0; i < pics.nwant && !queued; i++)
-        queued = pics.want[i] == g;
-    if (!queued && pics.nwant < PIC_WANTS)
-        pics.want[pics.nwant++] = (int16_t)g;
-    return nullptr;
+    const int parent = ng_games[x.id].parent;
+    return k == 1 ? ng_games[x.id].name : parent >= 0 ? ng_games[parent].name : nullptr;
 }
 
-// g's picture file opened, its header read: by its folder's name, else by
-// its MAME set's (Darksoft shortens a few names)
-static bool pictureFile(const char *dir, const char *name, char *path, size_t n)
+static int listBy(int g, const char **maker)
 {
-    snprintf(path, n, "%s/%c/%s.555", dir, tolower((unsigned char)name[0]), name);
-    if (f_open(pics.fil, path, FA_READ) != FR_OK)
-        return false;
-    uint16_t wh[2] = {};
-    UINT br = 0;
-    if (f_read(pics.fil, wh, sizeof(wh), &br) == FR_OK && br == sizeof(wh) && wh[0] == CAROUSEL_PIC_W &&
-        wh[1] == CAROUSEL_PIC_H && f_size(pics.fil) == PIC_WORDS * sizeof(uint16_t))
-        return true;
-    printf("Pictures: %s is not a %dx%d picture\n", path, CAROUSEL_PIC_W, CAROUSEL_PIC_H);
-    f_close(pics.fil);
-    return false;
+    const Game &x = games[g];
+    const char *space = strchr(x.by, ' ');
+    *maker = x.id >= 0 ? ng_games[x.id].maker : space && space[1] ? space + 1 : nullptr;
+    return x.id >= 0 ? ng_games[x.id].year : atoi(x.by);
 }
 
-// a disc's: by its sheet's name (discSheet()), as tools/mkpictures.py --cd
-// names them
-static bool discPictureOpen(int g)
+// A clone, or a title that is there twice (one game in two sets): its folder
+static const char *listVersion(int g)
 {
-    const size_t n = sizeof(CD_PICTURES_DIR) + FF_MAX_LFN + 8;
-    char *path = (char *)Frens::f_malloc(2 * n);
-    if (!path)
-        return false;
-    discSheet(g, path + n, n);
-    const bool ok = pictureFile(CD_PICTURES_DIR, path + n, path, n);
-    Frens::f_free(path);
-    return ok;
+    const Game &x = games[g];
+    const auto same = [&](int o) {
+        return o >= 0 && o < ngames && !games[o].cd && strcasecmp(games[o].title, x.title) == 0;
+    };
+    const bool clone = x.id >= 0 && ng_games[x.id].parent >= 0;
+    return !x.cd && (clone || same(g - 1) || same(g + 1)) ? x.folder : nullptr;
 }
 
-static bool pictureOpen(int g)
-{
-    if (games[g].cd)
-        return discPictureOpen(g);
-    const char *names[2] = {games[g].folder, games[g].id >= 0 ? ng_games[games[g].id].name : nullptr};
-    for (const char *name : names)
-    {
-        if (!name || (name != names[0] && strcasecmp(name, names[0]) == 0))
-            continue;
-        char path[80];
-        if (pictureFile(PICTURES_DIR, name, path, sizeof(path)))
-            return true;
-    }
-    return false;
-}
+static const NgListPort listPort = {gameTitle, listCd, listName, listBy, listVersion, fbLine, psramAlloc, psramFree};
 
-// A piece of a picture a frame; when it is whole the carousel draws again.
-static void picturesRead()
-{
-    if (!pics.on)
-        return;
-    if (pics.slot < 0)
-    {
-        if (!pics.nwant)
-            return;
-        const int g = pics.want[0];
-        memmove(pics.want, pics.want + 1, --pics.nwant * sizeof(pics.want[0]));
-        if (!pictureOpen(g))
-        {
-            games[g].pic = -1; // the placeholder
-            carouselRedraw();
-            return;
-        }
-        int s = 0; // the slot asked for longest ago
-        for (int i = 1; i < PIC_SLOTS; i++)
-            if (pics.used[i] < pics.used[s])
-                s = i;
-        pics.slot = (int8_t)s;
-        pics.game[s] = -1;
-        pics.into = (int16_t)g;
-        pics.done = 0;
-        return; // the pixels from the next frame on
-    }
-    uint16_t *dst = pics.mem + pics.slot * PIC_WORDS;
-    const uint32_t bytes = CAROUSEL_PIC_W * CAROUSEL_PIC_H * sizeof(uint16_t);
-    const uint32_t n = bytes - pics.done < PIC_PIECE ? bytes - pics.done : PIC_PIECE;
-    UINT br = 0;
-    const bool ok = f_read(pics.fil, (uint8_t *)(dst + 2) + pics.done, n, &br) == FR_OK && br == n;
-    if (ok && (pics.done += n) < bytes)
-        return;
-    f_close(pics.fil);
-    if (ok)
-    {
-        dst[0] = CAROUSEL_PIC_W;
-        dst[1] = CAROUSEL_PIC_H;
-        pics.game[pics.slot] = pics.into;
-        pics.used[pics.slot] = ++pics.clock;
-        games[pics.into].pic = 1;
-    }
-    else
-    {
-        printf("Pictures: cannot read %s's\n", gameSet(pics.into));
-        games[pics.into].pic = -1;
-    }
-    pics.slot = -1;
-    carouselRedraw();
-}
-
-// The views apply with both kinds on the card
-static bool viewsOn()
-{
-    return ndiscs > 0 && ndiscs < ngames;
-}
-
-// The scan lists only complete folders; of them the view's
-static bool carouselListed(int g)
-{
-    return !viewsOn() || listView == VIEW_ALL || (listView == VIEW_DISCS) == games[g].cd;
-}
-
-// The header: the program's name, or the view, its games and the next one
-static char carouselHeader[41] = "picoNeoGeo";
-static void viewHeader()
-{
-    static const char *const names[] = {"All games", "Cartridges", "Neo Geo CD"};
-    static const char *const next[] = {"cartridges", "Neo Geo CD", "all games"};
-    if (!viewsOn())
-    {
-        strcpy(carouselHeader, "picoNeoGeo");
-        return;
-    }
-    const int n = listView == VIEW_ALL ? ngames : listView == VIEW_DISCS ? ndiscs : ngames - ndiscs;
-    snprintf(carouselHeader, sizeof(carouselHeader), "%s (%d) - SELECT: %s", names[listView], n, next[listView]);
-}
-
-static const char *carouselSubtitle(int g)
-{
-    return games[g].sub;
-}
-
-static CarouselPort carousel = {carouselHeader, 0, CHOOSER_TIMEOUT_FRAMES, carouselListed,
-                                carouselPicture, gameTitle, carouselSubtitle, fbLine};
-
-// The pad as the carousel's buttons. START with SELECT is the settings menu.
-static uint32_t carouselButtons(uint32_t a)
+// The pad as the list's buttons. START with SELECT is the settings menu;
+// SELECT pressed and let go alone is mapPads()'s NG_IN_SELECT for a few frames.
+static uint32_t listButtons(uint32_t a, uint32_t in)
 {
     typedef io::GamePadState::Button B;
     uint32_t b = 0;
     if (a & B::UP)
-        b |= CAROUSEL_UP;
+        b |= NGL_UP;
     if (a & B::DOWN)
-        b |= CAROUSEL_DOWN;
+        b |= NGL_DOWN;
     if (a & B::LEFT)
-        b |= CAROUSEL_LEFT;
+        b |= NGL_LEFT;
     if (a & B::RIGHT)
-        b |= CAROUSEL_RIGHT;
+        b |= NGL_RIGHT;
     if ((a & (B::A | B::START)) && !(a & B::SELECT))
-        b |= CAROUSEL_PLAY;
-    if (a & ~(uint32_t)(B::UP | B::DOWN | B::LEFT | B::RIGHT | B::A | B::START))
-        b |= CAROUSEL_OTHER;
+        b |= NGL_PLAY;
+    if ((a & B::B) && !(a & B::SELECT))
+        b |= NGL_INFO;
+    if (in & (NG_IN_SELECT1 | NG_IN_SELECT2))
+        b |= NGL_SELECT;
     return b;
 }
 
 static void enterChooser()
 {
     running = -1;
-    carousel.count = ngames;
-    viewHeader();
-    picturesOpen();
     screenClear(SCR_BG);
-    carouselBegin(carousel, readLastGame());
+    const int g = readLastGame();
+    if (!ngListOpen(listPort, ngames, g, &listChoice))
+    {
+        drawFailedScreen(g, "No memory for the list of games.");
+        state = State::Failed;
+        return;
+    }
     state = State::Chooser;
 }
 
@@ -7468,29 +7258,17 @@ static void wiipadPoll()
 // Once per frame
 // ---------------------------------------------------------------------------
 
-// SELECT pressed and let go alone (in: mapPads()'s NG_IN_SELECT for a few
-// frames): the next view, the game played last selected when it is in it
-// (else the view's first), the view kept in NEOGEO.CFG
 static void chooserFrame(uint32_t a, uint32_t in)
 {
-    static bool selectPrev = false;
-    const bool select = (in & (NG_IN_SELECT1 | NG_IN_SELECT2)) != 0;
-    if (select && !selectPrev && viewsOn())
-    {
-        listView = (listView + 1) % VIEWS;
-        viewHeader();
-        carouselBegin(carousel, readLastGame());
+    bool changed;
+    const int g = ngListFrame(listButtons(a, in), &changed);
+    if (changed)
         writeConfig();
-    }
-    selectPrev = select;
-    const int g = carouselFrame(carousel, carouselButtons(a));
     if (g >= 0)
     {
-        picturesClose();
+        ngListClose(); // the game's data takes PSRAM
         startGame(g);
-        return;
     }
-    picturesRead();
 }
 
 #if NG_FPS_LOG && !NG_FRAME_STATS && NG_FORCE_RESYNC && HSTX && !FRENS_LCD
@@ -7609,7 +7387,7 @@ static void processPerFrame()
         while (displayFrameCounter() == c)
             pushHdmiDue();
         if (state == State::Chooser)
-            carouselRender(carousel); // right after the pace, ahead of the scan-out
+            ngListRender(); // right after the pace, ahead of the scan-out
     }
 
     // The frame rate: the game's frames counted over a second.
@@ -7706,7 +7484,7 @@ static void processPerFrame()
                 freePsramRegions();
                 holdCore1(false);
             }
-            picturesClose();
+            ngListClose();
             biosOk = loadBios();
             if (g >= 0 && biosOk)
                 startGame(g);
@@ -7737,7 +7515,7 @@ static void processPerFrame()
             if (rval == 3 && ngames > 1) // Quit game: back to the list
             {
                 // the game's data out of PSRAM, as a game's start does: the
-                // carousel's pictures need room there (Metal Slug X leaves
+                // list needs room there (Metal Slug X leaves
                 // under 200 KB); core1 held meanwhile, as there
                 holdCore1(true);
                 freePsramRegions();
@@ -7753,7 +7531,7 @@ static void processPerFrame()
             }
         }
         else if (state == State::Chooser)
-            carouselRedraw(); // the menu drew over the whole screen
+            ngListRedraw(); // the menu drew over the whole screen
         else if (state == State::Failed)
             enterGames();
         padsWaitRelease = true;

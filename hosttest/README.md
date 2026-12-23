@@ -4,6 +4,7 @@ The emulator core in `neogeo/` has no dependencies on the Pico SDK. The programs
 
 - `ng_host`: runs a game for a number of frames. It writes pictures, sound, checksums and statistics, or plays the game in a window in real time.
 - `pagesim`: the paging simulator. It estimates how a game whose graphics do not fit the board would play with them read from the SD card, using tile traces written by `ng_host`.
+- `listsim`: the list of games (`nglist.cpp`: the carousel, its options and the info screen), drawn to picture files.
 - `ppm2png.py`, `wavcompare.py`, `pcprof.py`: helper scripts, described at the end.
 
 No ROM or BIOS data is included. The examples below assume the games and the BIOS are in one folder:
@@ -18,6 +19,8 @@ ROMS=/path/to/roms/neogeo        # holds uni-bios-40.zip and one folder per game
 hosttest/build.sh                                   # -> hosttest/ng_host
 OPT="-O2" OUT=hosttest/ng_host_o2 hosttest/build.sh  # -> hosttest/ng_host_o2
 gcc -O2 -o hosttest/pagesim hosttest/pagesim.c      # -> hosttest/pagesim
+g++ -O1 -g -fsanitize=address,undefined -Wno-narrowing -std=c++17 -DNGLIST_HOST -I . -I hosttest -I neogeo -I pico_shared \
+    nglist.cpp hosttest/listsim.cpp pico_shared/FrensFonts.cpp -o hosttest/listsim   # -> hosttest/listsim
 ```
 
 - **`ng_host`:** built with AddressSanitizer and UndefinedBehaviorSanitizer. It reports memory errors and undefined behaviour, and runs about four times slower.
@@ -331,3 +334,12 @@ With `NG_DRYCHECK=1` in the environment, a paged run also checks each frame's pa
 | `ppm2png.py [--x2 \| --board] FILE.ppm...` | Converts pictures to PNG; `--x2` doubles them, `--board` scales them as the board's display output does. |
 | `wavcompare.py A.wav B.wav [window_ms]` | Compares two WAV files of the same run (stereo is mixed to mono; differing rates are resampled). |
 | `pcprof.py LOG ELF` | Maps the program-counter samples that a board build with `NG_PC_PROFILE` prints on its serial port to function names, most frequent first. |
+
+## The list of games
+
+`listsim` runs the board's list of games on a folder that holds `metadata/`, the unpacked `NeoGeoMetadata.zip` renamed to lower case, and writes the screen to PPM files. The last argument is the keys to press; they are listed at the top of `hosttest/listsim.cpp`.
+
+```sh
+# three games: the list, the options, and the info screen of the second game
+./hosttest/listsim card out 'mslug|kof98|garou' '-=list;s-=options;b-d-b-=info;'
+```
