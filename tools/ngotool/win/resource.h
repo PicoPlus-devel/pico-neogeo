@@ -22,6 +22,8 @@
 #define IDC_PICTURES        1016
 #define IDC_PICK            1017
 #define IDC_FORMATS         1018
+#define IDC_TABS            1020
+#define IDC_SRC_LABEL       1021
 #define IDC_SHOW_HELP       1019
 
 #define IDC_PIC_CARD        1101

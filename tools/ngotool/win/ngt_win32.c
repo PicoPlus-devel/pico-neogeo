@@ -242,6 +242,14 @@ int ngt_remove(const char *path)
     return ok ? 0 : -1;
 }
 
+int ngt_rmdir(const char *path)
+{
+    wchar_t *w = wpath(path);
+    const BOOL ok = w && RemoveDirectoryW(w);
+    free(w);
+    return ok ? 0 : -1;
+}
+
 int ngt_rename(const char *from, const char *to)
 {
     wchar_t *f = wpath(from), *t = wpath(to);

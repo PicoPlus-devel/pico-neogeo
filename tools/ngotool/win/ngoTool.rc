@@ -15,38 +15,41 @@ CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "ngoTool.manifest"
 /* Drawn by make_icon.py. */
 IDI_APP ICON "ngoTool.ico"
 
-IDD_MAIN DIALOGEX 0, 0, 440, 338
+IDD_MAIN DIALOGEX 0, 0, 440, 356
 STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
       WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN
 CAPTION "ngoTool"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "&Games in:", -1, 7, 9, 60, 8
-    EDITTEXT        IDC_SRC, 70, 7, 300, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "&Browse...", IDC_SRC_BROWSE, 376, 6, 57, 14
-    /* The two choices next to each other: one group, whose arrow keys move between them */
-    AUTORADIOBUTTON "Copies to the &SD card:", IDC_TO_CARD, 7, 27, 90, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "Copies to a &folder:", IDC_TO_FOLDER, 7, 45, 90, 10
-    COMBOBOX        IDC_CARD, 100, 25, 270, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP | WS_GROUP
-    PUSHBUTTON      "B&rowse...", IDC_CARD_BROWSE, 376, 24, 57, 14
-    EDITTEXT        IDC_FOLDER, 100, 43, 270, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "Br&owse...", IDC_FOLDER_BROWSE, 376, 42, 57, 14
-    /* The games it takes: its text set by ngt_gui.c (formats_text) */
-    LTEXT           "", IDC_FORMATS, 7, 62, 426, 42, SS_NOPREFIX
-    CONTROL         "Select &all", IDC_SELECT_ALL, "Button", BS_3STATE | WS_TABSTOP, 7, 108, 70, 10
-    LTEXT           "", IDC_NOTICE, 80, 109, 353, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    /* Where the copies go, for both tabs. The two choices next to each other: one group, whose arrow keys
+       move between them */
+    AUTORADIOBUTTON "Copies to the &SD card:", IDC_TO_CARD, 7, 9, 90, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Copies to a &folder:", IDC_TO_FOLDER, 7, 27, 90, 10
+    COMBOBOX        IDC_CARD, 100, 7, 270, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP | WS_GROUP
+    PUSHBUTTON      "B&rowse...", IDC_CARD_BROWSE, 376, 6, 57, 14
+    EDITTEXT        IDC_FOLDER, 100, 25, 270, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Br&owse...", IDC_FOLDER_BROWSE, 376, 24, 57, 14
+    /* The tabs, only their strip: the controls below it show the chosen tab's games (ngt_gui.c show_tab()) */
+    CONTROL         "", IDC_TABS, WC_TABCONTROL, WS_TABSTOP | WS_GROUP, 7, 45, 426, 15
+    LTEXT           "&Games in:", IDC_SRC_LABEL, 7, 69, 60, 8
+    EDITTEXT        IDC_SRC, 70, 67, 300, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "&Browse...", IDC_SRC_BROWSE, 376, 66, 57, 14
+    /* The games it takes: its text set by ngt_gui.c (formats_text, discs_text) */
+    LTEXT           "", IDC_FORMATS, 7, 85, 426, 42, SS_NOPREFIX
+    CONTROL         "Select &all", IDC_SELECT_ALL, "Button", BS_3STATE | WS_TABSTOP, 7, 128, 70, 10
+    LTEXT           "", IDC_NOTICE, 80, 129, 353, 8, SS_ENDELLIPSIS | SS_NOPREFIX
     CONTROL         "", IDC_GAMES, WC_LISTVIEW, LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL |
-                    LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 7, 120, 426, 106
-    LTEXT           "&Log:", IDC_LOG_LABEL, 7, 231, 60, 8
-    EDITTEXT        IDC_LOG, 7, 241, 426, 61, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
+                    LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 7, 140, 426, 104
+    LTEXT           "&Log:", IDC_LOG_LABEL, 7, 249, 60, 8
+    EDITTEXT        IDC_LOG, 7, 259, 426, 61, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
                     WS_VSCROLL | WS_TABSTOP
-    LTEXT           "", IDC_STATUS, 7, 307, 426, 8, SS_ENDELLIPSIS | SS_NOPREFIX
-    CONTROL         "", IDC_PROGRESS, PROGRESS_CLASS, PBS_SMOOTH, 7, 321, 60, 12
-    PUSHBUTTON      "&Help", IDC_SHOW_HELP, 71, 319, 44, 14
-    PUSHBUTTON      "Pic&k carousel picture...", IDC_PICK, 119, 319, 85, 14
-    PUSHBUTTON      "Install carousel &pictures...", IDC_PICTURES, 207, 319, 106, 14
-    DEFPUSHBUTTON   "&Convert", IDOK, 316, 319, 57, 14
-    PUSHBUTTON      "Close", IDCANCEL, 376, 319, 57, 14
+    LTEXT           "", IDC_STATUS, 7, 325, 426, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    CONTROL         "", IDC_PROGRESS, PROGRESS_CLASS, PBS_SMOOTH, 7, 339, 60, 12
+    PUSHBUTTON      "&Help", IDC_SHOW_HELP, 71, 337, 44, 14
+    PUSHBUTTON      "Pic&k carousel picture...", IDC_PICK, 119, 337, 85, 14
+    PUSHBUTTON      "Install carousel &pictures...", IDC_PICTURES, 207, 337, 106, 14
+    DEFPUSHBUTTON   "&Convert", IDOK, 316, 337, 57, 14
+    PUSHBUTTON      "Close", IDCANCEL, 376, 337, 57, 14
 END
 
 /* The standard pictures: what the card has, the newest release, and where to

@@ -2,8 +2,10 @@
  * ngoTool.exe: its window, and its command line (ngt_cli.h) when it is
  * started with arguments.
  *
- * The window lists the games of a folder, with what each one's copy on the
- * SD card (or in a folder) is, and makes the copies of the games ticked; its
+ * The window has two tabs. Cartridges lists the games of a folder, with what
+ * each one's copy on the SD card (or in a folder) is, and makes the copies of
+ * the games ticked; Neo Geo CD discs lists the discs of a folder and copies
+ * those ticked as they are (ngt_discs.h). Its
  * Install carousel pictures button installs the standard carousel pictures
  * on the card (or in the folder), its Pick carousel picture button runs the
  * selected game's attract mode and writes the frame the user picks as its
@@ -30,6 +32,7 @@
 #include <wchar.h>
 
 #include "ngt_cli.h"
+#include "ngt_discs.h"
 #include "ngt_job.h"
 #include "ngt_online.h"
 #include "ngt_pictures.h"
@@ -59,7 +62,8 @@ enum
     WM_APP_ONLINE_END,       /* to the picker: lp: what came of the online pictures (wchar_t *, freed there) */
     WM_APP_CHECK_BIOS,       /* the window is up: the card's BIOS files (check_card_bios()) */
 };
-enum { JOB_NONE, JOB_SCAN, JOB_CONVERT, JOB_PICTURES };
+enum { JOB_NONE, JOB_SCAN, JOB_CONVERT, JOB_PICTURES, JOB_COPY };
+enum { TAB_CARTS, TAB_DISCS, TABS }; /* the window's tabs */
 enum { RES_MADE, RES_FAILED, RES_STOPPED, RES_SKIPPED };
 static const wchar_t *const result_text[] = {L"made", L"failed", L"stopped", L"left out"};
 #define TIMER_SCAN 1
@@ -70,7 +74,7 @@ static const struct
 {
     int id, how;
 } anchors[] = {
-    {IDC_SRC, GROW_X},           {IDC_SRC_BROWSE, MOVE_X},        {IDC_CARD, GROW_X},
+    {IDC_SRC, GROW_X},           {IDC_SRC_BROWSE, MOVE_X},        {IDC_CARD, GROW_X},  {IDC_TABS, GROW_X},
     {IDC_CARD_BROWSE, MOVE_X},   {IDC_FOLDER, GROW_X},            {IDC_FOLDER_BROWSE, MOVE_X},
     {IDC_FORMATS, GROW_X},       {IDC_NOTICE, GROW_X},            {IDC_GAMES, GROW_X | GROW_Y},
     {IDC_LOG_LABEL, MOVE_Y},
@@ -83,15 +87,18 @@ static const struct
 
 /* What cannot be changed while the worker converts */
 static const int inputs[] = {IDC_SRC,       IDC_SRC_BROWSE, IDC_TO_CARD,       IDC_CARD,       IDC_CARD_BROWSE,
-                             IDC_TO_FOLDER, IDC_FOLDER,     IDC_FOLDER_BROWSE, IDC_SELECT_ALL, IDC_GAMES};
+                             IDC_TO_FOLDER, IDC_FOLDER,     IDC_FOLDER_BROWSE, IDC_SELECT_ALL, IDC_GAMES,
+                             IDC_TABS};
 
-/* A scan: its inputs, then what it found */
+/* A scan of a tab's folder: its inputs, then what it found */
 typedef struct
 {
-    char *src;            /* the folder of games, NULL: none */
+    int tab;              /* TAB_CARTS: the games; TAB_DISCS: the discs */
+    char *src;            /* the folder of games or discs, NULL: none */
     char *card, *folder;  /* where the copies go (one of them), both NULL: not chosen */
     int log_games;        /* the source is new: its entries that are no games go to the log */
     ngt_list_t list;      /* the games */
+    ngt_disc_list_t discs; /* the discs */
     int *state;           /* each one's enum ngt_state, -1: no destination */
 } scan_t;
 
@@ -106,6 +113,16 @@ typedef struct
     int at;                 /* the game being made */
     int permille;
 } convert_t;
+
+/* A copy of discs: the rows of those ticked (app.discs), and where they go */
+typedef struct
+{
+    char *card, *folder;
+    int *index;
+    int n;
+    uint64_t total, before; /* the bytes of all discs, of those copied before this one */
+    int permille;
+} copy_t;
 
 /* The standard pictures: the card's set, the newest release, the user's choice */
 typedef struct
@@ -193,10 +210,19 @@ static struct
     int closing;        /* close when the worker is done */
     volatile LONG cancel;
     int setting;        /* the program fills the list, not the user */
-    ngt_list_t list;    /* the games shown, in their rows' order */
+    ngt_list_t list;    /* the games, in their rows' order */
     int *state;         /* each one's enum ngt_state, -1: no destination */
     int *result;        /* after a conversion: result_text[], -1: none */
-    int has_dest;
+    int has_dest[TABS]; /* the tab's list was scanned with a card or folder chosen */
+    int tab;                      /* the tab shown (TAB_CARTS, TAB_DISCS) */
+    wchar_t src_text[TABS][NGT_PATH]; /* each tab's folder, while the other is shown */
+    int dirty[TABS];              /* the tab's list is to be scanned again when it is shown */
+    int *tick[TABS];              /* each tab's ticks, by row (the shown tab's: as the list had them last) */
+    ngt_disc_list_t discs;        /* the discs, in their rows' order */
+    int *dstate, *dresult;        /* as state and result, of the discs */
+    int discs_shown;              /* the discs' tab was shown once */
+    wchar_t cd_asked[NGT_PATH];   /* the card last asked about the CD BIOS */
+    wchar_t scanned_dest[TABS][NGT_PATH + 2]; /* dest_key() of each tab's last scan */
 } app;
 
 static HWND item(int id)
@@ -236,6 +262,7 @@ static void scan_free(scan_t *s)
     free(s->card);
     free(s->folder);
     ngt_list_free(&s->list);
+    ngt_disc_list_free(&s->discs);
     free(s->state);
     free(s);
 }
@@ -247,9 +274,39 @@ static int by_title(const void *a, const void *b)
     return t ? t : strcasecmp(x->set, y->set);
 }
 
+/* the discs of s->src, and their copies */
+static void scan_discs(scan_t *s)
+{
+    if (s->src)
+        ngt_disc_scan(s->src, &s->discs, s->log_games ? post_log : NULL, NULL);
+    s->state = (int *)malloc(sizeof(int) * (size_t)(s->discs.n ? s->discs.n : 1));
+    char dest[NGT_PATH] = "";
+    if (s->card || s->folder)
+        ngt_disc_dest(dest, sizeof(dest), s->card, s->folder);
+    for (int i = 0; s->state && i < s->discs.n; i++)
+    {
+        const ngt_disc_t *d = &s->discs.d[i];
+        s->state[i] = dest[0] ? ngt_disc_state(dest, d) : -1;
+        if (s->log_games && d->problem[0])
+        {
+            char line[NGT_PATH];
+            snprintf(line, sizeof(line), "%s: left out: %s", d->name, d->problem);
+            post_log(NULL, line);
+        }
+    }
+}
+
 static unsigned __stdcall scan_worker(void *arg)
 {
     scan_t *s = (scan_t *)arg;
+    if (s->tab == TAB_DISCS)
+    {
+        scan_discs(s);
+        if (!PostMessageW(app.dlg, WM_APP_SCANNED, 0, (LPARAM)s))
+            scan_free(s);
+        PostMessageW(app.dlg, WM_APP_DONE, JOB_SCAN, 0);
+        return 0;
+    }
     if (s->src)
     {
         const char *src[1] = {s->src};
@@ -424,9 +481,88 @@ static unsigned __stdcall latest_worker(void *arg)
 /* The window                                                                */
 /* ------------------------------------------------------------------------- */
 
+static int copy_progress(void *ctx, uint64_t done, uint64_t total)
+{
+    copy_t *c = (copy_t *)ctx;
+    (void)total;
+    const int pm = c->total ? (int)((c->before + done) * 1000 / c->total) : 0;
+    if (pm != c->permille)
+    {
+        c->permille = pm;
+        PostMessageW(app.dlg, WM_APP_PROGRESS, (WPARAM)pm, 0);
+    }
+    return app.cancel != 0;
+}
+
+/* The discs ticked, copied. While it runs the list of discs is not scanned
+ * again (start_scan() waits for the job), so app.discs stays as it is. */
+static unsigned __stdcall copy_worker(void *arg)
+{
+    copy_t *c = (copy_t *)arg;
+    char dest[NGT_PATH], line[2 * NGT_PATH];
+    int copied = 0, failed = 0, skipped = 0;
+    ngt_disc_dest(dest, sizeof(dest), c->card, c->folder);
+    post_log(NULL, "");
+    if (ngt_mkdirs(dest) != 0)
+    {
+        snprintf(line, sizeof(line), "%s: cannot be made", dest);
+        post_log(NULL, line);
+    }
+    else
+    {
+        ngt_disc_banner(dest, line, sizeof(line));
+        post_log(NULL, line);
+        for (int i = 0; i < c->n; i++)
+            c->total += app.discs.d[c->index[i]].total;
+        for (int i = 0; i < c->n && !app.cancel; i++)
+        {
+            const ngt_disc_t *d = &app.discs.d[c->index[i]];
+            wchar_t *name = ngt_widen(d->name);
+            PostMessageW(app.dlg, WM_APP_PROGRESS, (WPARAM)c->permille,
+                         (LPARAM)wformat(L"Copying %ls (%d of %d)...", name, i + 1, c->n));
+            free(name);
+            int res;
+            if (ngt_disc_state(dest, d) == NGT_LEFT_OUT)
+            {
+                snprintf(line, sizeof(line), "%s: left out: %s", d->name, d->problem);
+                post_log(NULL, line);
+                res = RES_SKIPPED, skipped++;
+            }
+            else
+            {
+                const int r = ngt_disc_copy(dest, d, copy_progress, c, post_log, NULL);
+                res = r > 0 ? RES_MADE : r < 0 ? RES_STOPPED : RES_FAILED;
+                copied += r > 0;
+                failed += r == 0;
+            }
+            PostMessageW(app.dlg, WM_APP_GAME, (WPARAM)c->index[i], res);
+            c->before += d->total;
+        }
+        snprintf(line, sizeof(line), "%d copied, %d failed, %d left out%s", copied, failed, skipped,
+                 app.cancel ? ", the rest stopped" : "");
+        post_log(NULL, line);
+        if (c->card)
+        {
+            ngt_disc_count(dest, line, sizeof(line));
+            if (line[0])
+                post_log(NULL, line);
+        }
+    }
+    PostMessageW(app.dlg, WM_APP_PROGRESS, app.cancel ? (WPARAM)c->permille : 1000, 0);
+    PostMessageW(app.dlg, WM_APP_STATUS, 0,
+                 (LPARAM)wformat(app.cancel ? L"Stopped: %d copied, %d failed." : L"Done: %d copied, %d failed.",
+                                 copied, failed));
+    free(c->card);
+    free(c->folder);
+    free(c->index);
+    free(c);
+    PostMessageW(app.dlg, WM_APP_DONE, JOB_COPY, 0);
+    return 0;
+}
+
 static int busy(void)
 {
-    return app.job == JOB_CONVERT || app.job == JOB_PICTURES;
+    return app.job == JOB_CONVERT || app.job == JOB_PICTURES || app.job == JOB_COPY;
 }
 
 static void log_text(const wchar_t *s)
@@ -564,7 +700,10 @@ static void fill_drives(int choose)
 static void source_from_card(void)
 {
     wchar_t src[NGT_PATH], card[NGT_PATH], games[NGT_PATH + 16];
-    field_path(IDC_SRC, src, NGT_PATH);
+    if (app.tab == TAB_CARTS)
+        field_path(IDC_SRC, src, NGT_PATH);
+    else
+        swprintf(src, NGT_PATH, L"%ls", app.src_text[TAB_CARTS]);
     if (src[0] || !to_card())
         return;
     card_path(card, NGT_PATH);
@@ -575,6 +714,12 @@ static void source_from_card(void)
     const DWORD a = GetFileAttributesW(games);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY))
     {
+        if (app.tab != TAB_CARTS)
+        {
+            swprintf(app.src_text[TAB_CARTS], NGT_PATH, L"%ls", games);
+            app.dirty[TAB_CARTS] = 1;
+            return;
+        }
         app.setting = 1;
         SetDlgItemTextW(app.dlg, IDC_SRC, games);
         app.setting = 0;
@@ -582,18 +727,48 @@ static void source_from_card(void)
     }
 }
 
+static void dest_key(wchar_t *out, int size);
+
+/* The shown tab's rows */
+static int rows(void)
+{
+    return app.tab == TAB_DISCS ? app.discs.n : app.list.n;
+}
+
+static int row_state(int r)
+{
+    return app.tab == TAB_DISCS ? app.dstate[r] : app.state[r];
+}
+
+static int *results(void)
+{
+    return app.tab == TAB_DISCS ? app.dresult : app.result;
+}
+
+/* the column that says what is to be done */
+static int copy_col(void)
+{
+    return app.tab == TAB_DISCS ? 4 : 5;
+}
+
+/* the row's box is ticked (ListView_GetCheckState() is also true for a row without a box) */
+static int ticked(int r)
+{
+    return (ListView_GetItemState(item(IDC_GAMES), r, LVIS_STATEIMAGEMASK) >> 12) == 2;
+}
+
 static int checked_count(void)
 {
     int n = 0;
-    for (int r = 0; r < app.list.n; r++)
-        n += ListView_GetCheckState(item(IDC_GAMES), r) != 0;
+    for (int r = 0; r < rows(); r++)
+        n += ticked(r);
     return n;
 }
 
 /* a row with a box: not left out, not only a copy, with a destination */
 static int can_tick(int r)
 {
-    return app.has_dest && app.state[r] != NGT_LEFT_OUT && app.state[r] != NGT_ONLY_COPY;
+    return app.has_dest[app.tab] && row_state(r) != NGT_LEFT_OUT && row_state(r) != NGT_ONLY_COPY;
 }
 
 static void update_buttons(void)
@@ -609,7 +784,7 @@ static void update_buttons(void)
     /* the pictures need no list: as soon as there is a card or a folder, also while the games are looked for */
     EnableWindow(item(IDC_PICTURES), app.job == JOB_NONE && (card[0] || folder[0]));
     const int sel = ListView_GetNextItem(item(IDC_GAMES), -1, LVNI_SELECTED);
-    EnableWindow(item(IDC_PICK), idle && card[0] && sel >= 0 && sel < app.list.n);
+    EnableWindow(item(IDC_PICK), idle && app.tab == TAB_CARTS && card[0] && sel >= 0 && sel < app.list.n);
     SetDlgItemTextW(app.dlg, IDCANCEL, working ? L"Stop" : L"Close");
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
         EnableWindow(item(inputs[i]), !working);
@@ -620,31 +795,33 @@ static void update_buttons(void)
         EnableWindow(item(IDC_FOLDER), !to_card());
         EnableWindow(item(IDC_FOLDER_BROWSE), !to_card());
     }
-    int ticked = 0, all = 0;
-    for (int r = 0; r < app.list.n; r++)
+    int on = 0, all = 0;
+    for (int r = 0; r < rows(); r++)
         if (can_tick(r))
         {
             all++;
-            ticked += ListView_GetCheckState(item(IDC_GAMES), r) != 0;
+            on += ticked(r);
         }
-    CheckDlgButton(app.dlg, IDC_SELECT_ALL, !ticked ? BST_UNCHECKED : ticked == all ? BST_CHECKED : BST_INDETERMINATE);
+    CheckDlgButton(app.dlg, IDC_SELECT_ALL, !on ? BST_UNCHECKED : on == all ? BST_CHECKED : BST_INDETERMINATE);
 }
 
 static void set_notice(void)
 {
     int count[5] = {0};
-    for (int r = 0; r < app.list.n; r++)
-        if (app.state[r] >= 0)
-            count[app.state[r]]++;
+    const int n = rows(), discs = app.tab == TAB_DISCS;
+    for (int r = 0; r < n; r++)
+        if (row_state(r) >= 0)
+            count[row_state(r)]++;
     wchar_t text[256];
-    if (!app.list.n)
+    const wchar_t *what = discs ? (n == 1 ? L"disc" : L"discs") : n == 1 ? L"game" : L"games";
+    if (!n)
         text[0] = 0;
-    else if (!app.has_dest)
-        swprintf(text, 256, L"%d games", app.list.n);
+    else if (!app.has_dest[app.tab])
+        swprintf(text, 256, L"%d %ls", n, what);
     else
     {
-        int at = swprintf(text, 256, L"%d games: %d without a copy, %d current", app.list.n,
-                          count[NGT_MISSING] + count[NGT_OLD], count[NGT_CURRENT]);
+        int at = swprintf(text, 256, discs ? L"%d %ls: %d to copy, %d current" : L"%d %ls: %d without a copy, %d current",
+                          n, what, count[NGT_MISSING] + count[NGT_OLD], count[NGT_CURRENT]);
         if (count[NGT_LEFT_OUT])
             at += swprintf(text + at, 256 - (size_t)at, L", %d left out", count[NGT_LEFT_OUT]);
         if (count[NGT_ONLY_COPY])
@@ -656,9 +833,11 @@ static void set_notice(void)
 static const wchar_t *copy_text(int r)
 {
     static const wchar_t *const text[] = {L"to make", L"to make again", L"current", L"left out", L"only a copy"};
-    if (app.result[r] >= 0)
-        return result_text[app.result[r]];
-    return app.state[r] < 0 ? L"" : text[app.state[r]];
+    static const wchar_t *const disc_text[] = {L"to copy", L"to copy again", L"current", L"left out", L""};
+    const int discs = app.tab == TAB_DISCS, res = results()[r], state = row_state(r);
+    if (res >= 0)
+        return discs && res == RES_MADE ? L"copied" : result_text[res];
+    return state < 0 ? L"" : discs ? disc_text[state] : text[state];
 }
 
 static void set_cell(int r, int col, const wchar_t *text)
@@ -669,41 +848,64 @@ static void set_cell(int r, int col, const wchar_t *text)
     SendMessageW(item(IDC_GAMES), LVM_SETITEMTEXTW, (WPARAM)r, (LPARAM)&it);
 }
 
-/* old_list with its states and ticks: a set that has the same state keeps
- * its tick (NULL: none) */
-static void fill_list(const ngt_list_t *old_list, const int *old_state, const int *old_tick)
+/* The shown tab's ticks, as the list has them, into app.tick[] */
+static void sync_ticks(void)
+{
+    const int n = rows();
+    int *t = (int *)realloc(app.tick[app.tab], sizeof(int) * (size_t)(n + 1));
+    if (!t)
+        return;
+    app.tick[app.tab] = t;
+    for (int r = 0; r < n; r++)
+        t[r] = ticked(r);
+}
+
+/* The shown tab's rows, ticked as app.tick[] has them */
+static void fill_list(void)
 {
     HWND lv = item(IDC_GAMES);
+    const int *tick = app.tick[app.tab];
     app.setting = 1;
     SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(lv);
-    for (int r = 0; r < app.list.n; r++)
+    for (int r = 0; r < rows(); r++)
     {
-        const ngt_game_t *g = &app.list.g[r];
-        wchar_t *set = ngt_widen(g->set), *title = ngt_widen(g->title[0] ? g->title : g->set);
-        wchar_t *year = ngt_widen(g->year), *from = ngt_widen(g->copy_only ? "copy" : ngt_form_name[g->form]);
-        wchar_t size[32];
-        swprintf(size, 32, L"%.1f MB", game_bytes(g) / 1048576.0);
         LVITEMW it = {0};
         it.mask = LVIF_TEXT;
         it.iItem = r;
-        it.pszText = set;
-        SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it);
-        set_cell(r, 1, title);
-        set_cell(r, 2, year);
-        set_cell(r, 3, from);
-        set_cell(r, 4, size);
-        set_cell(r, 5, copy_text(r));
-        free(set), free(title), free(year), free(from);
-        /* the tick as it was for the same set, else: ticked when its copy is to be made */
-        int tick = app.state[r] == NGT_MISSING || app.state[r] == NGT_OLD;
-        for (int k = 0; old_tick && k < old_list->n; k++)
-            if (!strcasecmp(old_list->g[k].set, g->set) && old_state[k] == app.state[r])
-            {
-                tick = old_tick[k];
-                break;
-            }
-        ListView_SetItemState(lv, r, INDEXTOSTATEIMAGEMASK(can_tick(r) ? (tick ? 2 : 1) : 0), LVIS_STATEIMAGEMASK);
+        if (app.tab == TAB_DISCS)
+        {
+            const ngt_disc_t *d = &app.discs.d[r];
+            wchar_t *name = ngt_widen(d->name), *form = ngt_widen(ngt_disc_form_name[d->form]);
+            wchar_t files[16], size[32];
+            swprintf(files, 16, L"%d", d->nfiles);
+            swprintf(size, 32, L"%.1f MB", d->total / 1048576.0);
+            it.pszText = name;
+            SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it);
+            set_cell(r, 1, form);
+            set_cell(r, 2, files);
+            set_cell(r, 3, size);
+            set_cell(r, 4, copy_text(r));
+            free(name), free(form);
+        }
+        else
+        {
+            const ngt_game_t *g = &app.list.g[r];
+            wchar_t *set = ngt_widen(g->set), *title = ngt_widen(g->title[0] ? g->title : g->set);
+            wchar_t *year = ngt_widen(g->year), *from = ngt_widen(g->copy_only ? "copy" : ngt_form_name[g->form]);
+            wchar_t size[32];
+            swprintf(size, 32, L"%.1f MB", game_bytes(g) / 1048576.0);
+            it.pszText = set;
+            SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it);
+            set_cell(r, 1, title);
+            set_cell(r, 2, year);
+            set_cell(r, 3, from);
+            set_cell(r, 4, size);
+            set_cell(r, 5, copy_text(r));
+            free(set), free(title), free(year), free(from);
+        }
+        ListView_SetItemState(lv, r, INDEXTOSTATEIMAGEMASK(can_tick(r) ? (tick && tick[r] ? 2 : 1) : 0),
+                              LVIS_STATEIMAGEMASK);
     }
     SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(lv, NULL, TRUE);
@@ -722,21 +924,25 @@ static void start_scan(void)
     scan_t *s = (scan_t *)calloc(1, sizeof(scan_t));
     if (!s)
         return;
+    s->tab = app.tab;
     wchar_t src[NGT_PATH];
     field_path(IDC_SRC, src, NGT_PATH);
     if (src[0])
         s->src = ngt_narrow(src);
     destination(&s->card, &s->folder);
     s->log_games = app.src_changed;
+    dest_key(app.scanned_dest[s->tab], NGT_PATH + 2);
+    const wchar_t *looking = s->tab == TAB_DISCS ? L"Looking for discs..." : L"Looking for games...";
     if (app.src_changed && s->src)
     {
         log_line(L"");
-        log_line(L"Looking for games...");
+        log_line(looking);
     }
     app.src_changed = 0;
+    app.dirty[s->tab] = 0;
     app.scanning = 1;
     if (!app.after_convert)
-        SetDlgItemTextW(app.dlg, IDC_STATUS, L"Looking for games...");
+        SetDlgItemTextW(app.dlg, IDC_STATUS, looking);
     update_buttons();
     HANDLE t = (HANDLE)_beginthreadex(NULL, 0, scan_worker, s, 0, NULL);
     if (t)
@@ -749,37 +955,86 @@ static void start_scan(void)
     }
 }
 
+/* the new rows' ticks: a row whose game had the same state keeps its tick,
+ * else it is ticked when its copy is to be made; and their results: after a
+ * job, what failed or stopped stays shown */
+static void carry(const int *state, int *tick, int *result, const int *old_state, const int *old_tick,
+                  const int *old_result, int r, int k)
+{
+    if (old_state[k] != state[r])
+        return;
+    if (old_tick)
+        tick[r] = old_tick[k];
+    if (app.after_convert && state[r] != NGT_CURRENT && (old_result[k] == RES_FAILED || old_result[k] == RES_STOPPED))
+        result[r] = old_result[k];
+}
+
 static void scanned(scan_t *s)
 {
-    ngt_list_t old = app.list;
-    int *old_state = app.state, *old_result = app.result;
-    int *old_tick = (int *)malloc(sizeof(int) * (size_t)(old.n + 1));
-    for (int k = 0; old_tick && k < old.n; k++)
-        old_tick[k] = ListView_GetCheckState(item(IDC_GAMES), k) != 0;
-    app.list = s->list;
-    app.state = s->state;
-    s->list.g = NULL;
-    s->list.n = 0;
-    s->state = NULL;
-    app.has_dest = s->card || s->folder;
-    app.result = (int *)malloc(sizeof(int) * (size_t)(app.list.n + 1));
-    for (int r = 0; app.result && r < app.list.n; r++)
+    const int tab = s->tab, shown = tab == app.tab;
+    if (shown)
+        sync_ticks();
+    const int *old_tick = app.tick[tab];
+    int n, *state, *tick, *result;
+    if (tab == TAB_DISCS)
     {
-        app.result[r] = -1;
-        for (int k = 0; app.after_convert && k < old.n; k++)
-            if (!strcasecmp(old.g[k].set, app.list.g[r].set) && app.state[r] != NGT_CURRENT &&
-                (old_result[k] == RES_FAILED || old_result[k] == RES_STOPPED))
-                app.result[r] = old_result[k];
+        ngt_disc_list_t old = app.discs;
+        int *old_state = app.dstate, *old_result = app.dresult;
+        app.discs = s->discs;
+        memset(&s->discs, 0, sizeof(s->discs));
+        state = app.dstate = s->state;
+        s->state = NULL;
+        n = app.discs.n;
+        result = app.dresult = (int *)malloc(sizeof(int) * (size_t)(n + 1));
+        tick = (int *)malloc(sizeof(int) * (size_t)(n + 1));
+        for (int r = 0; result && tick && state && r < n; r++)
+        {
+            result[r] = -1;
+            tick[r] = state[r] == NGT_MISSING || state[r] == NGT_OLD;
+            for (int k = 0; k < old.n; k++)
+                if (!strcasecmp(old.d[k].name, app.discs.d[r].name))
+                    carry(state, tick, result, old_state, old_tick, old_result, r, k);
+        }
+        ngt_disc_list_free(&old);
+        free(old_state);
+        free(old_result);
     }
+    else
+    {
+        ngt_list_t old = app.list;
+        int *old_state = app.state, *old_result = app.result;
+        app.list = s->list;
+        s->list.g = NULL;
+        s->list.n = 0;
+        state = app.state = s->state;
+        s->state = NULL;
+        n = app.list.n;
+        result = app.result = (int *)malloc(sizeof(int) * (size_t)(n + 1));
+        tick = (int *)malloc(sizeof(int) * (size_t)(n + 1));
+        for (int r = 0; result && tick && state && r < n; r++)
+        {
+            result[r] = -1;
+            tick[r] = state[r] == NGT_MISSING || state[r] == NGT_OLD;
+            for (int k = 0; k < old.n; k++)
+                if (!strcasecmp(old.g[k].set, app.list.g[r].set))
+                    carry(state, tick, result, old_state, old_tick, old_result, r, k);
+        }
+        ngt_list_free(&old);
+        free(old_state);
+        free(old_result);
+    }
+    free(app.tick[tab]);
+    app.tick[tab] = tick;
+    app.has_dest[tab] = s->card || s->folder;
     const int after_convert = app.after_convert;
     app.after_convert = 0;
-    fill_list(&old, old_state, old_tick);
-    ngt_list_free(&old);
-    free(old_state);
-    free(old_result);
-    free(old_tick);
-    if (!after_convert && !busy()) /* else the conversion's last line, or the pictures' line, stays */
-        SetDlgItemTextW(app.dlg, IDC_STATUS, s->src && !app.list.n ? L"No games there." : L"");
+    if (shown)
+    {
+        fill_list();
+        if (!after_convert && !busy()) /* else the job's last line, or the pictures' line, stays */
+            SetDlgItemTextW(app.dlg, IDC_STATUS,
+                            s->src && !n ? (tab == TAB_DISCS ? L"No discs there." : L"No games there.") : L"");
+    }
     scan_free(s);
 }
 
@@ -1059,8 +1314,64 @@ static void check_card_bios(int picked)
     free(c);
 }
 
+/* Copy, on the discs' tab: the discs ticked */
+static void copy_discs(void)
+{
+    copy_t *c = (copy_t *)calloc(1, sizeof(copy_t));
+    const int n = checked_count();
+    if (!c || !n)
+    {
+        free(c);
+        return;
+    }
+    c->index = (int *)malloc(sizeof(int) * (size_t)n);
+    destination(&c->card, &c->folder);
+    if (!c->index || (!c->card && !c->folder))
+    {
+        free(c->index), free(c->card), free(c->folder), free(c);
+        return;
+    }
+    for (int r = 0; r < app.discs.n && c->n < n; r++)
+        if (ticked(r))
+            c->index[c->n++] = r;
+    if (c->card)
+    {
+        /* the card's /roms/neogeocd first, so that its check asks for the CD BIOS too */
+        char dest[NGT_PATH];
+        ngt_disc_dest(dest, sizeof(dest), c->card, NULL);
+        ngt_mkdirs(dest);
+        wchar_t *w = ngt_widen(c->card);
+        if (w && _wcsicmp(w, app.cd_asked) && (ngt_bios_missing(c->card) & 1 << NGT_BIOS_CD))
+        {
+            wcsncpy(app.cd_asked, w, NGT_PATH - 1);
+            app.bios_asked[0] = 0; /* asked again, now with the CD BIOS */
+        }
+        free(w);
+        ask_card_bios(c->card);
+    }
+    app.cancel = 0;
+    app.job = JOB_COPY;
+    SendMessageW(item(IDC_PROGRESS), PBM_SETPOS, 0, 0);
+    update_buttons();
+    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, copy_worker, c, 0, NULL);
+    if (t)
+        CloseHandle(t);
+    else
+    {
+        free(c->index), free(c->card), free(c->folder), free(c);
+        app.job = JOB_NONE;
+        update_buttons();
+    }
+}
+
+/* Convert, on the cartridges' tab (Copy on the discs') */
 static void convert(void)
 {
+    if (app.tab == TAB_DISCS)
+    {
+        copy_discs();
+        return;
+    }
     convert_t *c = (convert_t *)calloc(1, sizeof(convert_t));
     const int n = checked_count();
     if (!c || !n)
@@ -1077,7 +1388,7 @@ static void convert(void)
         return;
     }
     for (int r = 0; r < app.list.n; r++)
-        if (ListView_GetCheckState(item(IDC_GAMES), r))
+        if (ticked(r))
         {
             c->index[c->n] = r;
             c->g[c->n++] = app.list.g[r];
@@ -1110,10 +1421,10 @@ static void job_done(int job)
         return;
     }
     update_buttons();
-    if (job == JOB_CONVERT || app.scan_again)
+    if (job == JOB_CONVERT || job == JOB_COPY || app.scan_again)
     {
         /* the copies as they are now */
-        app.after_convert |= job == JOB_CONVERT;
+        app.after_convert |= job == JOB_CONVERT || job == JOB_COPY;
         app.scan_again = 0;
         start_scan();
     }
@@ -2226,7 +2537,7 @@ static void pick_picture(void)
     wchar_t card[NGT_PATH] = L"";
     if (to_card())
         card_path(card, NGT_PATH);
-    if (r < 0 || r >= app.list.n || !card[0])
+    if (app.tab != TAB_CARTS || r < 0 || r >= app.list.n || !card[0])
         return;
     pick_t *p = (pick_t *)calloc(1, sizeof(pick_t));
     if (!p)
@@ -2323,7 +2634,7 @@ static const struct
     {IDC_PICTURES, L"Download the carousel pictures released with picoNeoGeo and install them on the SD card, or in "
                    L"the folder for the copies. Pictures you picked or made yourself are kept."},
     {IDOK, L"Make the copies (.NGO) of the ticked games."},
-    {IDCANCEL, L"Close ngoTool. While a conversion or a download runs, stop it."},
+    {IDCANCEL, L"Close ngoTool. While a conversion, a copy or a download runs, stop it."},
 };
 #define NTIPS ((int)(sizeof(tip_text) / sizeof(tip_text[0])))
 #define TIP_RECT 0x10000 /* + the button's id: the tool for its rectangle in the window */
@@ -2345,6 +2656,44 @@ static void tip_rects(void)
         GetWindowRect(item(tip_text[i].id), &ti.rect);
         MapWindowPoints(NULL, app.dlg, (POINT *)&ti.rect, 2);
         SendMessageW(tips, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+    }
+}
+
+/* a button's tip on the shown tab */
+static const wchar_t *tip_for(int id)
+{
+    if (app.tab == TAB_DISCS)
+        switch (id)
+        {
+        case IDC_SRC_BROWSE:
+            return L"Choose the folder that holds your Neo Geo CD discs: Redump's zips, or .cue sheets with their "
+                   L"tracks.";
+        case IDC_FOLDER_BROWSE:
+            return L"Choose a folder for the copies. Copy its folders to \\roms\\neogeocd on the card afterwards.";
+        case IDC_PICK:
+            return L"Pick carousel picture is for the cartridges: choose their tab.";
+        case IDOK:
+            return L"Copy the ticked discs to the card as they are, zips unpacked.";
+        }
+    for (int i = 0; i < NTIPS; i++)
+        if (tip_text[i].id == id)
+            return tip_text[i].text;
+    return L"";
+}
+
+static void set_tips(void)
+{
+    for (int i = 0; tips && i < NTIPS; i++)
+    {
+        TTTOOLINFOW ti;
+        memset(&ti, 0, sizeof(ti));
+        ti.cbSize = sizeof(ti);
+        ti.hwnd = app.dlg;
+        ti.lpszText = (LPWSTR)tip_for(tip_text[i].id);
+        ti.uId = (UINT_PTR)item(tip_text[i].id);
+        SendMessageW(tips, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+        ti.uId = TIP_RECT + tip_text[i].id;
+        SendMessageW(tips, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
     }
 }
 
@@ -2400,32 +2749,44 @@ static void layout(void)
     }
     if (dwp)
         EndDeferWindowPos(dwp);
-    /* the title column takes what the others and a scroll bar leave */
+    /* the title column (a disc's name) takes what the others and a scroll bar leave */
     HWND lv = item(IDC_GAMES);
     RECT lr;
     GetWindowRect(lv, &lr);
     int rest = lr.right - lr.left - 2 * GetSystemMetrics(SM_CXEDGE) - GetSystemMetrics(SM_CXVSCROLL);
-    for (int c = 0; c < 6; c++)
-        if (c != 1)
+    const int wide = app.tab == TAB_DISCS ? 0 : 1, cols = app.tab == TAB_DISCS ? 5 : 6;
+    for (int c = 0; c < cols; c++)
+        if (c != wide)
             rest -= ListView_GetColumnWidth(lv, c);
-    ListView_SetColumnWidth(lv, 1, rest > 80 ? rest : 80);
+    ListView_SetColumnWidth(lv, wide, rest > 80 ? rest : 80);
     tip_rects();
 }
 
-static void init_list(void)
+/* The list's columns for the shown tab */
+static void set_columns(void)
 {
     HWND lv = item(IDC_GAMES);
     ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-    static const struct
+    typedef struct
     {
         const wchar_t *name;
         int width, right;
-    } cols[] = {{L"Set", 90, 0}, {L"Game", 200, 0}, {L"Year", 40, 0}, {L"From", 95, 0}, {L"Size", 65, 1},
-                {L"Copy", 85, 0}};
+    } col_t;
+    static const col_t games[] = {{L"Set", 90, 0},  {L"Game", 200, 0}, {L"Year", 40, 0},
+                                  {L"From", 95, 0}, {L"Size", 65, 1},  {L"Copy", 85, 0}};
+    static const col_t discs[] = {{L"Disc", 260, 0}, {L"From", 70, 0}, {L"Files", 40, 1}, {L"Size", 65, 1},
+                                  {L"Copy", 85, 0}};
+    const col_t *cols = app.tab == TAB_DISCS ? discs : games;
+    const int ncols = app.tab == TAB_DISCS ? 5 : 6;
+    app.setting = 1;
+    ListView_DeleteAllItems(lv);
+    app.setting = 0;
+    while (ListView_DeleteColumn(lv, 0))
+        ;
     HDC dc = GetDC(NULL);
     const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
     ReleaseDC(NULL, dc);
-    for (int c = 0; c < 6; c++)
+    for (int c = 0; c < ncols; c++)
     {
         LVCOLUMNW col = {0};
         col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
@@ -2453,6 +2814,23 @@ static const wchar_t help_text[] =
     L"\\roms\\neogeo on the card afterwards, and the Metadata folder, if Install carousel pictures... made one "
     L"there, to the root of the card.\r\n"
     L"3.  Tick the games to convert, or Select all, and press Convert. The log shows what was made.\r\n"
+    L"\r\n"
+    L"The window has two tabs: Cartridges, for the games above, and Neo Geo CD discs. Ctrl+Tab switches between "
+    L"them. Where the copies go is the same for both; each tab has its own folder to take its games from.\r\n"
+    L"\r\n"
+    L"NEO GEO CD DISCS\r\n"
+    L"The discs need no conversion: the Neo Geo CD discs tab copies them as they are. Discs in is the folder that "
+    L"holds them. Tick the discs and press Copy. Each disc goes to \\roms\\neogeocd\\<its name>\\ on the card, "
+    L"or to <folder>\\<its name>\\ with Copies to a folder: copy those folders to \\roms\\neogeocd on the card "
+    L"afterwards. Its name is the name of its .cue sheet, which the board shows in its list and uses for its "
+    L"picture and its saves.\r\n"
+    L"\u2022  Redump zips are unpacked onto the card while they are copied.\r\n"
+    L"\u2022  .cue sheets with their BINARY or WAVE tracks are taken loose, or each in a folder of its own.\r\n"
+    L"\u2022  CHD images are not read by the board: chdman extractcd makes a .cue sheet and its tracks from one.\r\n"
+    L"A disc whose .cue sheet names a track that is missing, or a track the board does not play (MP3, for "
+    L"example), is left out, and the log says why. Copy says what is to be done: to copy, to copy again (the copy "
+    L"on the card is not whole, or differs in size), current or left out. The board lists up to 64 discs. It needs "
+    L"the UniBIOS CD (uni-bioscd.rom) for them, which ngoTool offers to download when the card lacks it.\r\n"
     L"\r\n"
     L"The board lists a game from its copy and starts it without converting. The game's own files may stay on the "
     L"card.\r\n"
@@ -2514,8 +2892,8 @@ static const wchar_t help_text[] =
     L"from its author's site, with the MVS files the card lacks, or to let you choose the file.\r\n"
     L"\r\n"
     L"COMMAND LINE\r\n"
-    L"ngoTool.exe also runs in a command window: ngoTool.exe help lists its commands (convert, list, pictures, "
-    L"picture).";
+    L"ngoTool.exe also runs in a command window: ngoTool.exe help lists its commands (convert, list, discs, "
+    L"pictures, picture).";
 
 static INT_PTR CALLBACK help_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -2580,6 +2958,84 @@ static const wchar_t formats_text[] =
     L"Not the encrypted MAME sets of most cartridges from 1999 on (KOF '99 to 2003, Garou, Metal Slug 3 to 5, "
     L"SNK vs. Capcom): use their Darksoft, MiSTer or NeoSD version.";
 
+static const wchar_t discs_text[] =
+    L"Discs it copies, as they are, from the folder of discs:\n"
+    L"\u2022  Redump zips, unpacked onto the card while they are copied\n"
+    L"\u2022  .cue sheets with their BINARY or WAVE tracks, loose or each in a folder of its own\n"
+    L"Not CHD images: chdman extractcd makes a .cue sheet and its tracks from one. Each disc goes to "
+    L"\\roms\\neogeocd\\<its .cue sheet's name>\\ on the card.";
+
+/* where the copies go, as a key: a tab whose list was scanned for another is scanned again when it is shown */
+static void dest_key(wchar_t *out, int size)
+{
+    wchar_t path[NGT_PATH] = L"";
+    if (to_card())
+        card_path(path, NGT_PATH);
+    else
+        field_path(IDC_FOLDER, path, NGT_PATH);
+    _snwprintf(out, (size_t)size - 1, L"%lc%ls", to_card() ? L'c' : L'f', path);
+    out[size - 1] = 0;
+}
+
+/* the source row, the text above the list and the main button, for the shown tab */
+static void tab_texts(void)
+{
+    const int discs = app.tab == TAB_DISCS;
+    SetDlgItemTextW(app.dlg, IDC_SRC_LABEL, discs ? L"&Discs in:" : L"&Games in:");
+    SendMessageW(item(IDC_SRC), EM_SETCUEBANNER, TRUE,
+                 (LPARAM)(discs ? L"A folder of Neo Geo CD discs: Redump zips, .cue sheets with their tracks"
+                                : L"A folder of Darksoft or MAME folders, .neo files, MAME zips"));
+    SetDlgItemTextW(app.dlg, IDC_FORMATS, discs ? discs_text : formats_text);
+    SetDlgItemTextW(app.dlg, IDOK, discs ? L"&Copy" : L"&Convert");
+}
+
+static void show_tab(int tab)
+{
+    if (tab == app.tab || tab < 0 || tab >= TABS || busy())
+        return;
+    sync_ticks();
+    GetDlgItemTextW(app.dlg, IDC_SRC, app.src_text[app.tab], NGT_PATH);
+    app.tab = tab;
+    if (TabCtrl_GetCurSel(item(IDC_TABS)) != tab)
+        TabCtrl_SetCurSel(item(IDC_TABS), tab);
+    tab_texts();
+    app.setting = 1;
+    SetDlgItemTextW(app.dlg, IDC_SRC, app.src_text[tab]);
+    app.setting = 0;
+    set_columns();
+    layout();
+    fill_list();
+    set_tips();
+    if (!app.scanning)
+        SetDlgItemTextW(app.dlg, IDC_STATUS, L"");
+    wchar_t key[NGT_PATH + 2];
+    dest_key(key, NGT_PATH + 2);
+    const int first = tab == TAB_DISCS && !app.discs_shown;
+    app.discs_shown |= tab == TAB_DISCS;
+    if (first || app.dirty[tab] || wcscmp(key, app.scanned_dest[tab]))
+    {
+        app.src_changed |= first || app.dirty[tab];
+        start_scan();
+    }
+}
+
+/* Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PgDn and Ctrl+PgUp switch the tabs, in the main window (not in the windows it opens) */
+static HHOOK tab_hook;
+
+static LRESULT CALLBACK tab_keys(int code, WPARAM wp, LPARAM lp)
+{
+    const MSG *m = (const MSG *)lp;
+    if (code == MSGF_DIALOGBOX && m->message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) &&
+        (m->wParam == VK_TAB || m->wParam == VK_NEXT || m->wParam == VK_PRIOR) && m->hwnd &&
+        GetAncestor(m->hwnd, GA_ROOT) == app.dlg && IsWindowEnabled(item(IDC_TABS)))
+    {
+        const int back = m->wParam == VK_PRIOR || (m->wParam == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000));
+        show_tab((app.tab + (back ? TABS - 1 : 1)) % TABS);
+        return 1;
+    }
+    return CallNextHookEx(tab_hook, code, wp, lp);
+}
+
 static void init_dialog(HWND dlg)
 {
     app.dlg = dlg;
@@ -2604,21 +3060,43 @@ static void init_dialog(HWND dlg)
     app.min_track.x = rc.right - rc.left;
     app.min_track.y = rc.bottom - rc.top;
 
-    SetDlgItemTextW(dlg, IDC_FORMATS, formats_text);
     SendMessageW(item(IDC_LOG), EM_SETLIMITTEXT, 0, 0);
     SendMessageW(item(IDC_PROGRESS), PBM_SETRANGE32, 0, 1000);
-    SendMessageW(item(IDC_SRC), EM_SETCUEBANNER, TRUE, (LPARAM)L"A folder of Darksoft or MAME folders, .neo files, MAME zips");
     SendMessageW(item(IDC_FOLDER), EM_SETCUEBANNER, TRUE, (LPARAM)L"A folder for the copies");
     SendMessageW(item(IDC_CARD), CB_SETCUEBANNER, 0, (LPARAM)L"Root of the SD card");
-    init_list();
+    static const wchar_t *const tab_name[TABS] = {L"Cartridges", L"Neo Geo CD discs"};
+    for (int t = 0; t < TABS; t++)
+    {
+        TCITEMW ti = {0};
+        ti.mask = TCIF_TEXT;
+        ti.pszText = (LPWSTR)tab_name[t];
+        SendMessageW(item(IDC_TABS), TCM_INSERTITEMW, (WPARAM)t, (LPARAM)&ti);
+    }
+    /* only the tabs and the line under them: the strip is as high as its tabs */
+    RECT tr;
+    if (TabCtrl_GetItemRect(item(IDC_TABS), 0, &tr))
+        for (int i = 0; i < NANCHORS; i++)
+            if (anchors[i].id == IDC_TABS)
+            {
+                app.rects[i].bottom = app.rects[i].top + tr.bottom + 1;
+                SetWindowPos(item(IDC_TABS), NULL, 0, 0, app.rects[i].right - app.rects[i].left,
+                             app.rects[i].bottom - app.rects[i].top, SWP_NOMOVE | SWP_NOZORDER);
+            }
+    app.tab = TAB_CARTS;
+    tab_texts();
+    set_columns();
     app.list.n = 0;
     app.state = (int *)calloc(1, sizeof(int));
     app.result = (int *)calloc(1, sizeof(int));
+    app.dstate = (int *)calloc(1, sizeof(int));
+    app.dresult = (int *)calloc(1, sizeof(int));
+    tab_hook = SetWindowsHookExW(WH_MSGFILTER, tab_keys, NULL, GetCurrentThreadId());
 
     log_line(L"ngoTool makes the optimized copies (.NGO) of Neo Geo games for picoNeoGeo, so that the board does not "
              L"have to make them when a game first starts. Each copy goes to /roms/neogeo/<set>/<set>.NGO on the card, "
-             L"where the board takes it in place of the game's files. The games are copyright of their makers and are "
-             L"not included with this program.");
+             L"where the board takes it in place of the game's files. Neo Geo CD discs need no conversion: the Neo Geo "
+             L"CD discs tab copies them to /roms/neogeocd on the card as they are. The games are copyright of their "
+             L"makers and are not included with this program.");
     CheckRadioButton(dlg, IDC_TO_CARD, IDC_TO_FOLDER, IDC_TO_CARD);
     fill_drives(1);
     source_from_card();
@@ -2661,7 +3139,7 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                 pick_picture();
             return TRUE;
         case IDC_SRC_BROWSE:
-            browse(IDC_SRC, L"Choose the folder of games");
+            browse(IDC_SRC, app.tab == TAB_DISCS ? L"Choose the folder of Neo Geo CD discs" : L"Choose the folder of games");
             return TRUE;
         case IDC_CARD_BROWSE:
             browse(IDC_CARD, L"Choose the root of the SD card");
@@ -2699,14 +3177,14 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_SELECT_ALL:
             if (HIWORD(wp) == BN_CLICKED)
             {
-                int ticked = 0, all = 0;
-                for (int r = 0; r < app.list.n; r++)
+                int on = 0, all = 0;
+                for (int r = 0; r < rows(); r++)
                     if (can_tick(r))
-                        all++, ticked += ListView_GetCheckState(item(IDC_GAMES), r) != 0;
+                        all++, on += ticked(r);
                 app.setting = 1;
-                for (int r = 0; r < app.list.n; r++)
+                for (int r = 0; r < rows(); r++)
                     if (can_tick(r))
-                        ListView_SetCheckState(item(IDC_GAMES), r, ticked < all);
+                        ListView_SetCheckState(item(IDC_GAMES), r, on < all);
                 app.setting = 0;
                 update_buttons();
             }
@@ -2717,9 +3195,20 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NOTIFY:
     {
         const NMLISTVIEW *nm = (const NMLISTVIEW *)lp;
+        if (nm->hdr.idFrom == IDC_TABS)
+        {
+            if (nm->hdr.code == TCN_SELCHANGING)
+            {
+                SetWindowLongPtrW(dlg, DWLP_MSGRESULT, busy()); /* TRUE: the tab stays */
+                return TRUE;
+            }
+            if (nm->hdr.code == TCN_SELCHANGE)
+                show_tab(TabCtrl_GetCurSel(item(IDC_TABS)));
+            break;
+        }
         if (nm->hdr.idFrom == IDC_GAMES && nm->hdr.code == LVN_ITEMCHANGING && !app.setting &&
             (nm->uChanged & LVIF_STATE) && ((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK) &&
-            (nm->iItem < 0 || nm->iItem >= app.list.n || !can_tick(nm->iItem) || busy()))
+            (nm->iItem < 0 || nm->iItem >= rows() || !can_tick(nm->iItem) || busy()))
         {
             SetWindowLongPtrW(dlg, DWLP_MSGRESULT, TRUE); /* no box, or busy: not ticked */
             return TRUE;
@@ -2777,10 +3266,10 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
 
     case WM_APP_GAME:
-        if ((int)wp < app.list.n)
+        if ((int)wp < rows())
         {
-            app.result[wp] = (int)lp;
-            set_cell((int)wp, 5, copy_text((int)wp));
+            results()[wp] = (int)lp;
+            set_cell((int)wp, copy_col(), copy_text((int)wp));
             app.setting = 1;
             if (lp == RES_MADE)
                 ListView_SetCheckState(item(IDC_GAMES), (int)wp, FALSE);
@@ -2906,6 +3395,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     InitCommonControlsEx(&icc);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     DialogBoxParamW(inst, MAKEINTRESOURCEW(IDD_MAIN), NULL, dlg_proc, 0);
+    if (tab_hook)
+        UnhookWindowsHookEx(tab_hook);
     CoUninitialize();
     return 0;
 }

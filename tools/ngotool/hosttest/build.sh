@@ -19,7 +19,7 @@ MUSASHI_FLAGS=(-Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-var
 CORE=(neogeo/ng.c neogeo/ng_rtc.c neogeo/ng_prot.c neogeo/ng_video.c neogeo/ng_fetch.c neogeo/ng_vcache.c
       neogeo/ng_cpager.c neogeo/ng_ym.c neogeo/ng_synth.c neogeo/ng_fm.c neogeo/ym_ssg.c neogeo/z80.c neogeo/ng_cd.c)
 TOOL=(ngo.c ngmame.c third_party/miniz/miniz.c tools/ngotool/ngt_convert.c tools/ngotool/ngt_job.c tools/ngotool/ngt_cli.c
-      tools/ngotool/ngt_pictures.c tools/ngotool/ngt_picker.c tools/ngotool/ngt_png.c tools/ngotool/ngt_online.c
+      tools/ngotool/ngt_pictures.c tools/ngotool/ngt_picker.c tools/ngotool/ngt_png.c tools/ngotool/ngt_online.c tools/ngotool/ngt_discs.c
       third_party/cJSON/cJSON.c tools/ngotool/ngt_posix.c tools/ngotool/hosttest/ngt_host.c)
 
 OBJ=$OUT/obj$(echo "$OPT" | md5sum | cut -c1-6)

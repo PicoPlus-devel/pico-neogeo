@@ -2,11 +2,12 @@
 
     ngotool convert SOURCE... (--card ROOT [--get-bios] | --out DIR) [--sets A,B] [--list] [--force]
     ngotool list SOURCE...
+    ngotool discs DISCS... (--card ROOT [--get-bios] | --out DIR) [--list] [--force]
     ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine] [--get-bios]
 """
 import sys
 
-from . import VERSION, bios, convert, job, ngo, pictures
+from . import VERSION, bios, convert, discs, job, ngo, pictures, plat
 from .mame import _ieq
 
 
@@ -14,11 +15,15 @@ def _usage(say):
     say('ngoTool %s: the optimized copies (.NGO) of Neo Geo games for picoNeoGeo, made on a PC' % VERSION)
     say('usage: ngotool convert SOURCE... (--card ROOT [--get-bios] | --out DIR) [--sets A,B] [--list] [--force]')
     say('       ngotool list SOURCE...')
+    say('       ngotool discs DISCS... (--card ROOT [--get-bios] | --out DIR) [--list] [--force]')
     say('       ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine] [--get-bios]')
     say('SOURCE: a game (Darksoft or MAME folder, .neo file, MAME zip) or a folder of games')
     say('--card ROOT  the SD card: copies to ROOT/roms/neogeo/<set>/<set>.NGO')
     say("--out DIR    copies to DIR/<set>/<set>.NGO (copy DIR's folders to /roms/neogeo on the card)")
     say('--sets A,B   only these sets')
+    say('discs: Neo Geo CD discs copied as they are: DISCS a disc (a .cue sheet with its tracks, a zip) or a folder')
+    say('       of discs; to ROOT/roms/neogeocd/<sheet>/ (--card) or DIR/<sheet>/ (--out), zips unpacked; --list')
+    say('       lists them, --force copies discs that are current again')
     say('--force      make copies that are current again; pictures: check every picture again')
     say('--get-bios   download the BIOS files the SD card lacks to ROOT/bios: the UniBIOS (uni-bios.rom),')
     say('             sfix.sfix and sm1.sm1 for arcade mode (MVS), and when the card has /roms/neogeocd the')
@@ -134,6 +139,81 @@ def _pictures(say, argv):
     return 1 if r < 0 else 0
 
 
+def _discs(say, argv):
+    card = outdir = None
+    force = get_bios = only_list = bad = False
+    nsrc = 0
+    i = 2
+    while i < len(argv):
+        a = argv[i]
+        more = i + 1 < len(argv)
+        if a == '--card' and more:
+            i += 1
+            card = argv[i]
+        elif a == '--out' and more:
+            i += 1
+            outdir = argv[i]
+        elif a == '--list':
+            only_list = True
+        elif a == '--force':
+            force = True
+        elif a == '--get-bios':
+            get_bios = True
+        elif a.startswith('--'):
+            bad = True
+        else:
+            nsrc += 1
+        i += 1
+    if (bad or not nsrc or (not only_list and (card is None) == (outdir is None)) or
+            (card is not None and outdir is not None) or (get_bios and card is None)):
+        return _usage(say)
+    found = []
+    i = 2
+    while i < len(argv):
+        a = argv[i]
+        if a in ('--card', '--out'):
+            i += 1
+        elif not a.startswith('--'):
+            if not discs.scan(a, found, say):
+                say('%s: cannot be read' % a)
+        i += 1
+    dest = discs.dest(card, outdir) if (card is not None or outdir is not None) else ''
+    if only_list:
+        what = ('to copy', 'to copy again', 'current', 'left out')
+        for d in found:
+            head = '%-9s %2d files %7.1f MB' % (discs.FORM_NAME[d.form], len(d.file), d.total / 1048576.0)
+            if dest:
+                head += '  %-13s' % what[discs.state(dest, d)]
+            say('%s  %s%s%s' % (head, d.name, ': ' if d.problem else '', d.problem))
+        say('%d discs' % len(found))
+        return 0
+    if not plat.mkdirs(dest):
+        say('%s: cannot be made' % dest)
+        return 1
+    say(discs.banner(dest))
+    if card is not None:
+        _card_bios(say, card, get_bios)
+    copied = current = failed = skipped = 0
+    for d in found:
+        state = discs.state(dest, d)
+        if state == job.LEFT_OUT:
+            say('%s: left out: %s' % (d.name, d.problem))
+            skipped += 1
+        elif state == job.CURRENT and not force:
+            say('%s: current' % d.name)
+            current += 1
+        elif discs.copy(dest, d, None, say) > 0:
+            copied += 1
+        else:
+            failed += 1
+    say('%d copied, %d current, %d failed, %d left out' % (copied, current, failed, skipped))
+    if card is not None:
+        note = discs.count_note(dest)
+        if note:
+            say(note)
+    return 1 if failed else 0
+
+
 def main(argv=None, say=None):
     argv = sys.argv if argv is None else argv
     if say is None:
@@ -144,6 +224,8 @@ def main(argv=None, say=None):
     cmd = argv[1]
     if cmd == 'pictures':
         return _pictures(say, argv)
+    if cmd == 'discs':
+        return _discs(say, argv)
     only_list = cmd == 'list'
     if not only_list and cmd != 'convert':
         return _usage(say)

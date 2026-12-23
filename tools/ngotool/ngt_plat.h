@@ -40,6 +40,8 @@ void ngt_free_list(char **list);
 /* 0: path and the folders up to it are there */
 int ngt_mkdirs(const char *path);
 int ngt_remove(const char *path);
+/* 0: the folder at path, which was empty, is gone */
+int ngt_rmdir(const char *path);
 /* 0: from over to (which may be there already) */
 int ngt_rename(const char *from, const char *to);
 /* The clusters of an open file taken for size bytes now, in one piece when

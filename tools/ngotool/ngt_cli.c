@@ -9,9 +9,11 @@
 #include <string.h>
 #include <strings.h>
 
+#include "ngt_discs.h"
 #include "ngt_job.h"
 #include "ngt_pictures.h"
 #include "ngt_picker.h"
+#include "ngt_plat.h"
 
 typedef struct
 {
@@ -34,12 +36,16 @@ static int usage(const cli_t *c)
     say(c, "ngoTool %s: the optimized copies (.NGO) of Neo Geo games for picoNeoGeo, made on a PC", NGT_VERSION);
     say(c, "usage: ngotool convert SOURCE... (--card ROOT [--get-bios] | --out DIR) [--sets A,B] [--list] [--force]");
     say(c, "       ngotool list SOURCE...");
+    say(c, "       ngotool discs DISCS... (--card ROOT [--get-bios] | --out DIR) [--list] [--force]");
     say(c, "       ngotool pictures ROOT [--zip FILE] [--force] [--replace-mine] [--get-bios]");
     say(c, "       ngotool picture SOURCE SET FRAME --card ROOT [--bios FILE] [--get-bios]");
     say(c, "SOURCE: a game (Darksoft or MAME folder, .neo file, MAME zip) or a folder of games");
     say(c, "--card ROOT  the SD card: copies to ROOT/roms/neogeo/<set>/<set>.NGO");
     say(c, "--out DIR    copies to DIR/<set>/<set>.NGO (copy DIR's folders to /roms/neogeo on the card)");
     say(c, "--sets A,B   only these sets");
+    say(c, "discs: Neo Geo CD discs copied as they are: DISCS a disc (a .cue sheet with its tracks, a zip) or a folder");
+    say(c, "       of discs; to ROOT/roms/neogeocd/<sheet>/ (--card) or DIR/<sheet>/ (--out), zips unpacked; --list");
+    say(c, "       lists them, --force copies discs that are current again");
     say(c, "--force      make copies that are current again; pictures: check every picture again");
     say(c, "--get-bios   download the BIOS files the SD card lacks to ROOT/bios: the UniBIOS (uni-bios.rom),");
     say(c, "             sfix.sfix and sm1.sm1 for arcade mode (MVS), and when the card has /roms/neogeocd the");
@@ -278,6 +284,107 @@ static int picture(const cli_t *c, int argc, char **argv)
     return status;
 }
 
+/* ngotool discs */
+static int discs(const cli_t *c, int argc, char **argv)
+{
+    const char *card = NULL, *outdir = NULL;
+    int force = 0, get_bios = 0, only_list = 0;
+    ngt_disc_list_t list = {0};
+    int nsrc = 0, bad = 0;
+    for (int i = 2; i < argc; i++)
+    {
+        const char *a = argv[i];
+        const int more = i + 1 < argc;
+        if (!strcmp(a, "--card") && more)
+            card = argv[++i];
+        else if (!strcmp(a, "--out") && more)
+            outdir = argv[++i];
+        else if (!strcmp(a, "--list"))
+            only_list = 1;
+        else if (!strcmp(a, "--force"))
+            force = 1;
+        else if (!strcmp(a, "--get-bios"))
+            get_bios = 1;
+        else if (a[0] == '-' && a[1] == '-')
+            bad = 1;
+        else
+            nsrc++;
+    }
+    if (bad || !nsrc || (!only_list && !card == !outdir) || (card && outdir) || (get_bios && !card))
+        return usage(c);
+    for (int i = 2; i < argc; i++)
+    {
+        const char *a = argv[i];
+        if (!strcmp(a, "--card") || !strcmp(a, "--out"))
+            i++;
+        else if (a[0] != '-' || a[1] != '-')
+            if (!ngt_disc_scan(a, &list, c->out, c->ctx))
+                say(c, "%s: cannot be read", a);
+    }
+    char dest[NGT_PATH] = "", line[2 * NGT_PATH];
+    if (card || outdir)
+        ngt_disc_dest(dest, sizeof(dest), card, outdir);
+    int status = 0;
+    if (only_list)
+    {
+        static const char *const what[] = {"to copy", "to copy again", "current", "left out"};
+        for (int i = 0; i < list.n; i++)
+        {
+            const ngt_disc_t *d = &list.d[i];
+            const int state = dest[0] ? ngt_disc_state(dest, d) : -1;
+            char head[64];
+            snprintf(head, sizeof(head), "%-9s %2d files %7.1f MB", ngt_disc_form_name[d->form], d->nfiles,
+                     d->total / 1048576.0);
+            if (state >= 0)
+                snprintf(head + strlen(head), sizeof(head) - strlen(head), "  %-13s", what[state]);
+            say(c, "%s  %s%s%s", head, d->name, d->problem[0] ? ": " : "", d->problem);
+        }
+        say(c, "%d discs", list.n);
+    }
+    else if (ngt_mkdirs(dest) != 0)
+    {
+        say(c, "%s: cannot be made", dest);
+        status = 1;
+    }
+    else
+    {
+        ngt_disc_banner(dest, line, sizeof(line));
+        say(c, "%s", line);
+        if (card)
+            card_bios(c, card, get_bios);
+        int copied = 0, current = 0, failed = 0, skipped = 0;
+        for (int i = 0; i < list.n; i++)
+        {
+            const ngt_disc_t *d = &list.d[i];
+            const int state = ngt_disc_state(dest, d);
+            if (state == NGT_LEFT_OUT)
+            {
+                say(c, "%s: left out: %s", d->name, d->problem);
+                skipped++;
+            }
+            else if (state == NGT_CURRENT && !force)
+            {
+                say(c, "%s: current", d->name);
+                current++;
+            }
+            else if (ngt_disc_copy(dest, d, NULL, NULL, c->out, c->ctx) > 0)
+                copied++;
+            else
+                failed++;
+        }
+        say(c, "%d copied, %d current, %d failed, %d left out", copied, current, failed, skipped);
+        if (card)
+        {
+            ngt_disc_count(dest, line, sizeof(line));
+            if (line[0])
+                say(c, "%s", line);
+        }
+        status = failed ? 1 : 0;
+    }
+    ngt_disc_list_free(&list);
+    return status;
+}
+
 int ngt_cli(int argc, char **argv, void (*out)(void *ctx, const char *line), void *ctx)
 {
     const cli_t c = {out, ctx};
@@ -287,6 +394,8 @@ int ngt_cli(int argc, char **argv, void (*out)(void *ctx, const char *line), voi
         return pictures(&c, argc, argv);
     if (!strcmp(argv[1], "picture"))
         return picture(&c, argc, argv);
+    if (!strcmp(argv[1], "discs"))
+        return discs(&c, argc, argv);
     const char *cmd = argv[1], *card = NULL, *outdir = NULL, *sets = NULL;
     int force = 0, get_bios = 0, only_list = !strcmp(cmd, "list");
     if (!only_list && strcmp(cmd, "convert"))

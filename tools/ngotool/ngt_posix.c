@@ -115,6 +115,11 @@ int ngt_remove(const char *path)
     return remove(path);
 }
 
+int ngt_rmdir(const char *path)
+{
+    return rmdir(path);
+}
+
 int ngt_rename(const char *from, const char *to)
 {
     return rename(from, to);
