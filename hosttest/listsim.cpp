@@ -12,6 +12,7 @@
  *   U D L R   held for 2.5 s       .  a frame  -  60 frames
  *   =NAME;    OUT/NAME.ppm written  @N;  game N selected (the list opened again)
  *   >TEXT;    the header has to begin with TEXT
+ *   ?         the games shown, printed in their order
  */
 #include "../nglist.h"
 #include "nglist_host.h"
@@ -27,6 +28,7 @@
 const char *listRoot;
 int listOpen, listOpens, listMissed;
 const char *ngListHeader(); // nglist.cpp, NGLIST_HOST
+int ngListGame(int k);
 
 struct Game
 {
@@ -145,6 +147,8 @@ int main(int argc, char **argv)
     NgListChoice choice = {};
     if (getenv("LIST_GENRE"))
         snprintf(choice.genre, sizeof(choice.genre), "%s", getenv("LIST_GENRE"));
+    if (getenv("LIST_SORT"))
+        choice.sort = (uint8_t)atoi(getenv("LIST_SORT"));
     int bad = 0, frames = 0;
     double worst = 0;
     if (!ngListOpen(port, (int)games.size(), 0, &choice))
@@ -158,7 +162,8 @@ int main(int argc, char **argv)
         const int g = ngListFrame(b, &changed);
         frames++;
         if (changed)
-            printf("choices: show %d, genre \"%s\", picture %d\n", choice.show, choice.genre, choice.picture);
+            printf("choices: show %d, genre \"%s\", sort %d, picture %d\n", choice.show, choice.genre, choice.sort,
+                   choice.picture);
         if (g >= 0)
             printf("start %s (%s)\n", games[g].title.c_str(), games[g].folder.c_str());
     };
@@ -185,6 +190,9 @@ int main(int argc, char **argv)
             else if (strncmp(ngListHeader(), arg.c_str(), arg.size()))
                 printf("FAIL: the header is \"%s\", not \"%s\"\n", ngListHeader(), arg.c_str()), bad++;
         }
+        else if (*k == '?')
+            for (int i = 0; ngListGame(i) >= 0; i++)
+                printf("%d\t%s\n", i, games[ngListGame(i)].folder.c_str());
         else if (at)
         {
             const uint32_t b = 1u << (at - keys);

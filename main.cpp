@@ -2292,10 +2292,11 @@ enum
 static const char *const cdBiosChoiceNames[] = {"Auto", "UniBIOS", "CDZ", "Top loader", "Front loader"};
 static const char *const cdBiosWords[] = {"auto", "unibios", "cdz", "top", "front"};
 static int cdBiosChoice = CD_BIOS_AUTO;
-// The list's choices (SELECT opens its panel: nglist.h), "view=", "picture="
-// and "genre=" in NEOGEO.CFG
+// The list's choices (SELECT opens its panel: nglist.h), "view=", "picture=",
+// "sort=" and "genre=" in NEOGEO.CFG
 static const char *const viewWords[NGL_SHOWS] = {"all", "cartridges", "discs"};
 static const char *const pictureWords[NGL_PICS] = {"title", "ingame", "boxart"};
+static const char *const sortWords[NGL_SORTS] = {"title", "rating"};
 static NgListChoice listChoice = {};
 #define MVS_SFIX_SIZE 0x20000u
 #define MVS_SM1_SIZE 0x20000u // of which the Z80 sees the first 32 KB
@@ -2334,8 +2335,8 @@ static void buildClock()
 
 // NEOGEO.CFG: "region=europe|usa|japan", "mode=console|arcade",
 // "clock=YYYYMMDDhhmmss", "cdbios=auto|unibios|cdz|top|front",
-// "view=all|cartridges|discs", "picture=title|ingame|boxart", "genre=<name>"
-// (nothing: all)
+// "view=all|cartridges|discs", "picture=title|ingame|boxart",
+// "sort=title|rating", "genre=<name>" (nothing: all)
 static void readConfig()
 {
     buildClock();
@@ -2377,6 +2378,12 @@ static void readConfig()
                 if (strcasecmp(line + 8, pictureWords[v]) == 0)
                     listChoice.picture = (uint8_t)v;
         }
+        else if (!strncmp(line, "sort=", 5))
+        {
+            for (int v = 0; v < NGL_SORTS; v++)
+                if (strcasecmp(line + 5, sortWords[v]) == 0)
+                    listChoice.sort = (uint8_t)v;
+        }
         else if (!strncmp(line, "genre=", 6))
             snprintf(listChoice.genre, sizeof(listChoice.genre), "%s", line + 6);
         else if (!strncmp(line, "clock=", 6))
@@ -2390,9 +2397,9 @@ static void readConfig()
             }
         }
     }
-    printf("UniBIOS: %s mode, region %s; discs' BIOS %s; list %s %s %s%s\n", arcadeMode ? "arcade" : "console",
+    printf("UniBIOS: %s mode, region %s; discs' BIOS %s; list %s %s %s %s%s\n", arcadeMode ? "arcade" : "console",
            regionWords[uniRegion], cdBiosWords[cdBiosChoice], viewWords[listChoice.show],
-           pictureWords[listChoice.picture], listChoice.genre, br ? "" : " (no " CFG_FILE ")");
+           pictureWords[listChoice.picture], sortWords[listChoice.sort], listChoice.genre, br ? "" : " (no " CFG_FILE ")");
 }
 
 static void writeConfig()
@@ -2404,10 +2411,11 @@ static void writeConfig()
     char buf[160];
     const int n = snprintf(buf, sizeof(buf),
                            "region=%s\nmode=%s\nclock=%04d%02d%02d%02d%02d%02d\ncdbios=%s\nview=%s\npicture=%s\n"
-                           "genre=%s\n",
+                           "sort=%s\ngenre=%s\n",
                            regionWords[uniRegion], arcadeMode ? "arcade" : "console", mvsClock[0], mvsClock[1],
                            mvsClock[2], mvsClock[4], mvsClock[5], mvsClock[6], cdBiosWords[cdBiosChoice],
-                           viewWords[listChoice.show], pictureWords[listChoice.picture], listChoice.genre);
+                           viewWords[listChoice.show], pictureWords[listChoice.picture], sortWords[listChoice.sort],
+                           listChoice.genre);
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
     UINT bw = 0;
     // over what is there (its cluster kept: a backup RAM save writes it too)

@@ -36,7 +36,7 @@ The pictures were captured on a PC with the [host test programs](hosttest/README
     <td><img width="320" alt="The game list with box art: the box of Metal Slug, between the boxes of two other games in grey" src="docs/screenshots/carousel-boxart.png" /></td>
   </tr>
   <tr>
-    <td><img width="320" alt="The options of the game list: Show, Genre and Picture, with Picture set to In-game" src="docs/screenshots/carousel-options.png" /></td>
+    <td><img width="320" alt="The options of the game list: Show, Genre, Sort and Picture, with Picture set to In-game" src="docs/screenshots/carousel-options.png" /></td>
     <td><img width="320" alt="The info screen of Metal Slug: a picture of the game being played, the year, maker, genres and rating, and the description" src="docs/screenshots/carousel-info.png" /></td>
   </tr>
 </table>
@@ -267,6 +267,7 @@ In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT t
 
 - *Show*: all games, the cartridge games or the Neo Geo CD discs. This row is there only when the card holds both.
 - *Genre*: all, or one of the genres of the games on the card, with its number of games.
+- *Sort*: by title, from A to Z, or by rating, the highest first. Games with the same rating are in the order of their titles, and games without a rating come last. Changing the order selects its first game. This row is there only when the card holds the game info.
 - *Picture*: the title screen, a picture of the game being played (*In-game*), or the box art. A game without the picture chosen shows its title screen, and a game without any picture a placeholder.
 
 **B opens the game's info screen**, with its year, maker, genres, rating and description. UP and DOWN scroll the description, LEFT and RIGHT show the other pictures of the game, A or Start starts it, and B returns to the list.

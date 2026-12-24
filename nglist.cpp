@@ -101,6 +101,7 @@ enum
 {
     ROW_SHOW,
     ROW_GENRE,
+    ROW_SORT,
     ROW_PICTURE,
     ROWS
 };
@@ -200,6 +201,7 @@ struct NgList
 
     // the game info
     GameInfo game[MAX_LIST];
+    int nrated;  // games with a rating
     int ngenres; // on the card
     char genre[INFO_GENRES][NGL_GENRE_LEN];
     uint8_t order[INFO_GENRES]; // by name
@@ -417,6 +419,8 @@ static void infoRead()
         infoFile(false);
     if (L->ndiscs)
         infoFile(true);
+    for (int g = 0; g < L->ngames; g++)
+        L->nrated += L->game[g].rating != 255;
     for (int i = 0; i < L->ngenres; i++)
     {
         int j = i;
@@ -461,11 +465,26 @@ static int genrePlace()
 
 static int offsetOf(int k);
 
-// The list by the choices, with game g selected, or the next one in it
+// Game a comes before game b in the list: games are numbered by title
+static bool before(int a, int b)
+{
+    if (L->choice->sort == NGL_SORT_RATING)
+    {
+        const int ra = L->game[a].rating, rb = L->game[b].rating;
+        if (ra != rb)
+            return ra != 255 && (rb == 255 || ra > rb);
+    }
+    return a < b;
+}
+
+// The list by the choices, with game g selected, or the next one in it; g -1:
+// the first one
 static void makeList(int g)
 {
     static const char *const names[] = {"", "Cartridges", "Neo Geo CD"};
     NgListChoice &c = *L->choice;
+    if (g >= L->ngames) // more on the card than the list holds
+        g = L->ngames - 1;
     int k = genrePlace();
     if (k >= 0 && !genreGames(L->order[k]))
     {
@@ -478,10 +497,14 @@ static void makeList(int g)
     {
         if (!shownKind(i) || (k >= 0 && !((L->game[i].genres >> L->order[k]) & 1)))
             continue;
-        if (L->sel < 0 && i >= g)
-            L->sel = L->n;
-        L->list[L->n++] = (int16_t)i;
+        int at = L->n++;
+        for (; at > 0 && before(i, L->list[at - 1]); at--)
+            L->list[at] = L->list[at - 1];
+        L->list[at] = (int16_t)i;
     }
+    for (int i = 0; i < L->n && L->sel < 0; i++)
+        if (g < 0 || !before(L->list[i], g))
+            L->sel = i;
     if (L->sel < 0)
         L->sel = L->n ? L->n - 1 : 0;
     L->offset = L->n > 2 ? offsetOf(L->sel) : 0;
@@ -825,7 +848,10 @@ static int infoFrame(uint32_t pressed, uint32_t again)
 // A row that has something to choose on this card
 static bool rowOn(int row)
 {
-    return row == ROW_SHOW ? bothKinds() : row == ROW_GENRE ? L->ngenres > 0 : L->pix != nullptr;
+    return row == ROW_SHOW    ? bothKinds()
+           : row == ROW_GENRE ? L->ngenres > 0
+           : row == ROW_SORT  ? L->nrated > 0
+                              : L->pix != nullptr;
 }
 
 static void panelFrame(uint32_t pressed, uint32_t again)
@@ -854,6 +880,8 @@ static void panelFrame(uint32_t pressed, uint32_t again)
     NgListChoice &c = *L->choice;
     if (L->row == ROW_SHOW)
         c.show = (uint8_t)((c.show + d + NGL_SHOWS) % NGL_SHOWS);
+    else if (L->row == ROW_SORT)
+        c.sort = (uint8_t)((c.sort + d + NGL_SORTS) % NGL_SORTS);
     else if (L->row == ROW_PICTURE)
         c.picture = (uint8_t)((c.picture + d + NGL_PICS) % NGL_PICS);
     else
@@ -868,17 +896,25 @@ static void panelFrame(uint32_t pressed, uint32_t again)
     L->changed = true;
     if (L->row == ROW_PICTURE)
         L->dirty |= DIRTY_WINDOW;
-    else
-        makeList(L->anchor);
+    else if (L->row == ROW_SORT)
+    {
+        makeList(-1); // the first one of the new order
+        L->anchor = L->list[L->sel];
+    }
+    else // by rating the best of the games chosen, by title near the one it was at
+        makeList(c.sort == NGL_SORT_RATING ? -1 : L->anchor);
 }
 
 static void rowValue(int row, char *s, size_t n)
 {
     static const char *const shows[] = {"All games", "Cartridges", "Neo Geo CD"};
+    static const char *const sorts[] = {"Title, A to Z", "Highest rating"};
     static const char *const kinds[] = {"Title screen", "In-game", "Box art"};
     const int k = row == ROW_GENRE ? genrePlace() : -1;
     if (row == ROW_SHOW)
         snprintf(s, n, "%s", shows[L->choice->show]);
+    else if (row == ROW_SORT)
+        snprintf(s, n, "%s", sorts[L->choice->sort]);
     else if (row == ROW_PICTURE)
         snprintf(s, n, "%s", kinds[L->choice->picture]);
     else if (k < 0)
@@ -1241,7 +1277,7 @@ static void makePanel(PanelText &p)
 
 static void panelRow(uint16_t *dst, const PanelText &p, int y)
 {
-    static const char *const names[] = {"Show", "Genre", "Picture"};
+    static const char *const names[] = {"Show", "Genre", "Sort", "Picture"};
     if (y < p.y0 || y >= p.y1)
         return;
     if (y == p.y0 || y == p.y1 - 1)
@@ -1389,5 +1425,9 @@ void ngListRender()
 const char *ngListHeader() // listsim's check
 {
     return L->header;
+}
+int ngListGame(int k) // the k-th of the games shown, -1: no more
+{
+    return k < L->n ? L->list[k] : -1;
 }
 #endif

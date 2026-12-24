@@ -6,7 +6,8 @@
  * shows more: a picture of each game (128x96: its title screen, a picture of
  * it being played or its box art), beside it its title, year and maker,
  * genres and rating. SELECT opens a panel over the text: which games are
- * shown (all, the cartridges, the discs), of which genre, and which picture.
+ * shown (all, the cartridges, the discs), of which genre, in which order, and
+ * which picture.
  * B opens the selected game's info screen, with its description.
  *
  * The pictures and the texts are the card's, as NeoGeoMetadata.zip and
@@ -48,12 +49,19 @@ enum
     NGL_PIC_BOXART,
     NGL_PICS
 };
+enum
+{
+    NGL_SORT_TITLE,
+    NGL_SORT_RATING, // the highest first, those without one last
+    NGL_SORTS
+};
 #define NGL_GENRE_LEN 24
 struct NgListChoice
 {
     uint8_t show;              // NGL_SHOW_*
     uint8_t picture;           // NGL_PIC_*
     char genre[NGL_GENRE_LEN]; // "": all
+    uint8_t sort;              // NGL_SORT_*
 };
 
 // What the list needs from the program: a const table in flash. Games are
