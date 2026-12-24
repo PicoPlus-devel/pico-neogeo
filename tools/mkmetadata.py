@@ -24,6 +24,9 @@ for them; an in-game picture or box art of a clone only when it is not its
 parent's, which the board shows otherwise. A disc has its pictures under its
 Redump name and under the older ones (tools/cd_names.txt).
 
+Before the release of a new zip, run tools/mkreleased.py: ngoTool then knows
+the pictures of the last release and brings them up to date.
+
 --cache keeps the pictures fetched, for the next run. --sheets writes contact
 sheets (PPM) of each kind, to check them by eye.
 """

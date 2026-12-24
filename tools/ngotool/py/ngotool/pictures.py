@@ -14,8 +14,11 @@ paths); a set the zip does not hold is left as it is:
                  next set may replace
   picked.txt     the pictures the user picked with ngoTool.exe (one path a line)
 A file that is neither the standard one nor recorded as such - picked, or
-made by the user - is kept, unless the user asks to replace those too. Each
-file is written through a temporary name, the records last.
+made by the user - is kept, unless the user asks to replace those too. A card
+whose pictures were unpacked otherwise, by hand or by updateAll, has no
+records: the files of the earlier releases' sets are known by their paths and
+CRCs (released.py), and taken for standard ones. Each file is written through
+a temporary name, the records last.
 """
 import io
 import json
@@ -28,6 +31,7 @@ import zlib
 
 from . import plat
 from .mame import _low
+from .released import RELEASED
 
 ASSET = 'NeoGeoMetadata.zip'
 RELEASES_URL = 'https://api.github.com/repos/PicoPlus-devel/pico-neogeo/releases'
@@ -387,18 +391,21 @@ def install(card, data, tag, replace_mine, log):
     rep.disc_files = sum(1 for e in entries if e['set'] == DISC_SET)
     # what the card has; a set the zip does not hold is left as it is
     sets = []  # (set, its folder, its entries, installed, picked, [picked changed])
+    web = []  # each set's online.txt
     for s in range(len(SETS)):
         es = [e for e in entries if e['set'] == s]
         if es:
             d = _set_dir(card, s)
             sets.append((s, d, es, _installed(_find_ci(d, 'installed.txt')), _picked(_find_ci(d, 'picked.txt')),
                          [False]))
+            web.append([r for r in map(_online_line, _read_lines(_find_ci(d, 'online.txt'))) if r])
     need = 64 * 1024
-    for s, d, es, installed, picked, picked_changed in sets:
+    for (s, d, es, installed, picked, picked_changed), online in zip(sets, web):
         for e, path in zip(es, _place(d, [e['rel'] for e in es])):
             e['path'] = path
         for e in es:
             was, pick = _find_record(installed, e['rel']), _find_record(picked, e['rel'])
+            fetched = _find_record(online, e['rel'])
             if was:
                 was[2] = True
             there = plat.stat(e['path']) is not None
@@ -408,6 +415,9 @@ def install(card, data, tag, replace_mine, log):
             elif crc is not None and crc == e['crc']:
                 e['action'] = CURRENT
             elif replace_mine or (crc is not None and not pick and was and was[1] == crc):
+                e['action'] = UPDATE
+            elif (crc is not None and not pick and not (fetched and fetched[1] == crc) and
+                    (SETS[s][1] + '/' + _low(e['rel']), crc) in RELEASED):
                 e['action'] = UPDATE
             else:
                 e['action'] = KEEP_PICKED if pick else KEEP_MINE

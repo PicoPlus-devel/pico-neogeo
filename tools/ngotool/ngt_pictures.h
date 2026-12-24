@@ -20,9 +20,10 @@
  *                  there and unchanged is not fetched again)
  * A file that is neither the standard one nor recorded as such - picked, or
  * made by the user - is kept, unless the user asks to replace those too; a
- * picture from libretro-thumbnails is such a file to the standard set. (A
- * card whose pictures were unpacked otherwise, by updateAll for one, has no
- * records: to ngoTool all its pictures are the user's.)
+ * picture from libretro-thumbnails is such a file to the standard set. A card
+ * whose pictures were unpacked otherwise, by hand or by updateAll, has no
+ * records: ngoTool knows the files of the earlier releases' sets by their
+ * paths and CRCs (ngt_released.h), and takes them for standard ones.
  * Each file is written through a temporary name, the records last.
  */
 #ifndef NGT_PICTURES_H

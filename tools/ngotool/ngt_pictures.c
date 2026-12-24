@@ -16,6 +16,7 @@
 #include "ngt_online.h"
 #include "ngt_picker.h"
 #include "ngt_plat.h"
+#include "ngt_released.h"
 
 #define MAX_ZIP (64u << 20)        /* the set is 15 MB */
 #define MAX_LIST (4u << 20)        /* the releases' list */
@@ -265,6 +266,19 @@ static record_t *find_record(const records_t *rs, const char *rel)
         if (!strcasecmp(rs->r[i].rel, rel))
             return &rs->r[i];
     return NULL;
+}
+
+/* a file of an earlier release's set, by its path and CRC: standard on a card
+ * without records too (unpacked by hand or by updateAll) */
+static int is_released(int set, const char *rel, uint32_t crc)
+{
+    const char *dir = pic_sets[set].card_dir;
+    const size_t l = strlen(dir);
+    for (int i = 0; i < NGT_RELEASED_COUNT; i++)
+        if (ngt_released[i].crc == crc && !strncasecmp(ngt_released[i].path, dir, l) &&
+            ngt_released[i].path[l] == '/' && !strcasecmp(ngt_released[i].path + l + 1, rel))
+            return 1;
+    return 0;
 }
 
 static void read_tag(const char *dir, char *tag, size_t taglen)
@@ -665,11 +679,12 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
         return fail(err, errlen, "%s", "not a zip file");
     const unsigned count = mz_zip_reader_get_num_files(&z);
     entry_t *e = (entry_t *)calloc(count ? count : 1, sizeof(entry_t));
-    records_t installed[SETS], picked[SETS];
+    records_t installed[SETS], picked[SETS], online[SETS];
     char dir[SETS][NGT_PATH], path[NGT_PATH];
     int n = 0, rc = -1, first[SETS + 1], picked_changed[SETS];
     memset(installed, 0, sizeof(installed));
     memset(picked, 0, sizeof(picked));
+    memset(online, 0, sizeof(online));
     memset(picked_changed, 0, sizeof(picked_changed));
     if (!e)
     {
@@ -746,11 +761,14 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
         read_lines(path, installed_line, &installed[s]);
         find_ci(dir[s], "picked.txt", path, sizeof(path));
         read_lines(path, picked_line, &picked[s]);
+        find_ci(dir[s], "online.txt", path, sizeof(path));
+        read_lines(path, online_line, &online[s]);
         place_entries(dir[s], es, ns);
         for (int i = 0; i < ns; i++)
         {
             uint32_t crc;
             record_t *was = find_record(&installed[s], es[i].rel), *pick = find_record(&picked[s], es[i].rel);
+            const record_t *web = find_record(&online[s], es[i].rel);
             if (was)
                 was->seen = 1;
             const int there = ngt_stat(es[i].path, &st) == 0, read = there && file_crc(es[i].path, &crc) == 0;
@@ -759,6 +777,8 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
             else if (read && crc == es[i].crc)
                 es[i].action = CURRENT;
             else if (replace_mine || (read && !pick && was && was->crc == crc))
+                es[i].action = UPDATE;
+            else if (read && !pick && !(web && web->crc == crc) && is_released(s, es[i].rel, crc))
                 es[i].action = UPDATE;
             else
                 es[i].action = pick ? KEEP_PICKED : KEEP_MINE;
@@ -846,6 +866,7 @@ done:
     {
         free(installed[s].r);
         free(picked[s].r);
+        free(online[s].r);
     }
     return rc;
 }
