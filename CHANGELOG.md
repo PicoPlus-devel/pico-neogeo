@@ -27,6 +27,7 @@ An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system o
 - **ngoTool: picking a picture.** *Pick carousel picture...* now also works for Neo Geo CD discs, and the frame can be used as the title screen, the in-game picture or the box art.
 - **ngoTool: online pictures.** *Pick carousel picture...* can also fetch a game's title screen, a picture of it being played and its box art from libretro-thumbnails. *Install carousel pictures...* can fetch such a picture for every game and disc on the SD card at once, by default for those without a picture; on the command line, the new `online` command does the same.
 - **ngoTool: free space.** ngoTool now checks before it starts whether everything you selected fits on the SD card, and copies nothing when it does not. The window shows the size of the selection and the free space.
+- **ngoTool: new versions.** When it starts, `ngoTool.exe` now looks for a newer version of itself, and asks whether to update.
 - **ngoTool: CD BIOS.** On an SD card with `/roms/neogeocd`, ngoTool also checks for a Neo Geo CD BIOS and offers to download the UniBIOS CD.
 - **pico-bootLoader.** updateAll also downloads the UniBIOS CD when BIOS files are selected.
 

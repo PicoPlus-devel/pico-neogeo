@@ -40,6 +40,7 @@
 #include "ngt_pictures.h"
 #include "ngt_picker.h"
 #include "ngt_plat.h"
+#include "ngt_self.h"
 #include "ngt_win32.h"
 #include "resource.h"
 
@@ -63,12 +64,15 @@ enum
     WM_APP_ONLINE,           /* to the picker: lp: an online picture (pick_frame_t *, freed there) */
     WM_APP_ONLINE_END,       /* to the picker: lp: what came of the online pictures (wchar_t *, freed there) */
     WM_APP_CHECK_BIOS,       /* the window is up: the card's BIOS files (check_card_bios()) */
+    WM_APP_NEWER,            /* lp: a release with a newer ngoTool (ngt_release_t *, freed here) */
+    WM_APP_STARTING,         /* the new ngoTool is downloaded: it is put in place and started */
 };
-enum { JOB_NONE, JOB_SCAN, JOB_CONVERT, JOB_PICTURES, JOB_COPY };
+enum { JOB_NONE, JOB_SCAN, JOB_CONVERT, JOB_PICTURES, JOB_COPY, JOB_SELF };
 enum { TAB_CARTS, TAB_DISCS, TABS }; /* the window's tabs */
 enum { RES_MADE, RES_FAILED, RES_STOPPED, RES_SKIPPED };
 static const wchar_t *const result_text[] = {L"made", L"failed", L"stopped", L"left out"};
 #define TIMER_SCAN 1
+#define TIMER_OFFER 2 /* a newer ngoTool to ask about, as soon as nothing else is going on */
 
 /* How each control follows the window when it is resized. */
 enum { MOVE_X = 1, MOVE_Y = 2, GROW_X = 4, GROW_Y = 8 };
@@ -238,6 +242,10 @@ static struct
     wchar_t cd_asked[NGT_PATH];   /* the card last asked about the CD BIOS */
     wchar_t scanned_dest[TABS][NGT_PATH + 2]; /* dest_key() of each tab's last scan */
     int pic_online, pic_kind, pic_all; /* the pictures window's choice, for this session */
+    ngt_release_t newer;          /* the release with a newer ngoTool, when there is one */
+    int self_result;              /* JOB_SELF: what ngt_self_install() gave */
+    char self_error[NGT_PATH];
+    int self_permille;
 } app;
 
 static HWND item(int id)
@@ -563,6 +571,50 @@ static unsigned __stdcall latest_worker(void *arg)
     return 0;
 }
 
+/* at the start: whether there is a newer ngoTool */
+static unsigned __stdcall newer_worker(void *arg)
+{
+    (void)arg;
+    char err[512], line[640];
+    ngt_release_t *rel = (ngt_release_t *)calloc(1, sizeof(*rel));
+    const int r = rel ? ngt_self_check(rel, err, sizeof(err)) : 0;
+    if (r < 0)
+    {
+        snprintf(line, sizeof(line), "Not known whether there is a newer ngoTool: %s", err);
+        post_log(NULL, line);
+    }
+    if (r <= 0 || !PostMessageW(app.dlg, WM_APP_NEWER, 0, (LPARAM)rel))
+        free(rel);
+    return 0;
+}
+
+static int self_progress(void *ctx, uint64_t done, uint64_t total)
+{
+    (void)ctx, (void)total;
+    const int pm = app.newer.size ? (int)(done * 1000 / app.newer.size) : 0;
+    if (pm != app.self_permille && pm <= 1000)
+    {
+        app.self_permille = pm;
+        PostMessageW(app.dlg, WM_APP_PROGRESS, (WPARAM)pm, 0);
+    }
+    return app.cancel != 0;
+}
+
+static void self_starting(void *ctx)
+{
+    (void)ctx;
+    PostMessageW(app.dlg, WM_APP_STARTING, 0, 0);
+}
+
+static unsigned __stdcall self_worker(void *arg)
+{
+    (void)arg;
+    app.self_result = ngt_self_install(&app.newer, self_progress, NULL, self_starting, app.self_error,
+                                       sizeof(app.self_error));
+    PostMessageW(app.dlg, WM_APP_DONE, JOB_SELF, 0);
+    return 0;
+}
+
 /* ------------------------------------------------------------------------- */
 /* The window                                                                */
 /* ------------------------------------------------------------------------- */
@@ -648,7 +700,7 @@ static unsigned __stdcall copy_worker(void *arg)
 
 static int busy(void)
 {
-    return app.job == JOB_CONVERT || app.job == JOB_PICTURES || app.job == JOB_COPY;
+    return app.job == JOB_CONVERT || app.job == JOB_PICTURES || app.job == JOB_COPY || app.job == JOB_SELF;
 }
 
 static void log_text(const wchar_t *s)
@@ -885,6 +937,7 @@ static void update_buttons(void)
                                      (app.tab == TAB_CARTS ? sel < app.list.n
                                                            : sel < app.discs.n && !app.discs.d[sel].problem[0]));
     SetDlgItemTextW(app.dlg, IDCANCEL, working ? L"Stop" : L"Close");
+    EnableWindow(item(IDCANCEL), TRUE);
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
         EnableWindow(item(inputs[i]), !working);
     if (!working)
@@ -1566,8 +1619,79 @@ static void convert(void)
     }
 }
 
+/* A newer ngoTool: whether to update, asked once. TIMER_OFFER calls this
+ * until nothing else is going on: a question in the middle of a job, or on
+ * top of another window of the program (which disables this one), would be in
+ * the way. */
+static void offer_update(void)
+{
+    if (busy() || app.closing || !IsWindowEnabled(app.dlg) || GetCapture())
+        return;
+    KillTimer(app.dlg, TIMER_OFFER);
+    wchar_t *tag = ngt_widen(app.newer.tag), *text;
+    if (!ngt_self_writable())
+    {
+        text = wformat(L"ngoTool %ls is available, but the folder of this program cannot be written to: %ls", tag,
+                       WIDEN(NGT_RELEASES_PAGE));
+        log_line(text);
+        free(text);
+        free(tag);
+        return;
+    }
+    text = wformat(L"A new version of ngoTool is available: %ls (this is %ls). Update now?\n\n"
+                   L"ngoTool closes and starts the new version.", tag, NGT_VERSION_W);
+    /* No by default: the user may be typing when this appears */
+    const int yes = MessageBoxW(app.dlg, text, L"ngoTool", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    free(text);
+    if (yes && !busy())
+    {
+        app.cancel = 0;
+        app.job = JOB_SELF;
+        app.self_permille = 0;
+        SendMessageW(item(IDC_PROGRESS), PBM_SETPOS, 0, 0);
+        text = wformat(L"Downloading ngoTool %ls...", tag);
+        SetDlgItemTextW(app.dlg, IDC_STATUS, text);
+        free(text);
+        update_buttons();
+        HANDLE t = (HANDLE)_beginthreadex(NULL, 0, self_worker, NULL, 0, NULL);
+        if (t)
+            CloseHandle(t);
+        else
+        {
+            app.job = JOB_NONE;
+            update_buttons();
+        }
+    }
+    free(tag);
+}
+
+/* the update did not come to its end: this program stays */
+static void not_updated(void)
+{
+    if (app.self_result > 0)
+    {
+        SetDlgItemTextW(app.dlg, IDC_STATUS, L"Stopped: ngoTool is not updated.");
+        return;
+    }
+    SetDlgItemTextW(app.dlg, IDC_STATUS, L"ngoTool is not updated.");
+    char line[NGT_PATH + 64];
+    snprintf(line, sizeof(line), "ngoTool is not updated: %s", app.self_error);
+    post_log(NULL, line);
+    wchar_t *why = ngt_widen(app.self_error);
+    wchar_t *text = wformat(L"ngoTool is not updated: %.1000ls.\n\nThe new version can be downloaded from %ls", why,
+                            WIDEN(NGT_RELEASES_PAGE));
+    MessageBoxW(app.dlg, text, L"ngoTool", MB_OK | MB_ICONWARNING);
+    free(text);
+    free(why);
+}
+
 static void job_done(int job)
 {
+    if (job == JOB_SELF && !app.self_result) /* the new version runs */
+    {
+        EndDialog(app.dlg, 0);
+        return;
+    }
     if (job == JOB_SCAN)
         app.scanning = 0;
     else
@@ -1585,6 +1709,8 @@ static void job_done(int job)
         app.scan_again = 0;
         start_scan();
     }
+    if (job == JOB_SELF)
+        not_updated();
 }
 
 static void close_or_stop(void)
@@ -3232,6 +3358,11 @@ static const wchar_t help_text[] =
     L"Geo CD BIOS (uni-bioscd.rom), from \\bios or \\roms\\neogeocd, in the same way. A disc in a zip is unpacked "
     L"to a temporary folder while it plays, unless the card has it.\r\n"
     L"\r\n"
+    L"NEW VERSIONS\r\n"
+    L"When it starts, ngoTool looks on GitHub for a newer version of itself, and asks whether to update when there "
+    L"is one. With Yes it downloads the new version, takes its place with it and starts it. With No nothing "
+    L"changes, and it asks again the next time it starts.\r\n"
+    L"\r\n"
     L"COMMAND LINE\r\n"
     L"ngoTool.exe also runs in a command window: ngoTool.exe help lists its commands (convert, list, discs, "
     L"pictures, online, picture).";
@@ -3448,6 +3579,9 @@ static void init_dialog(HWND dlg)
     update_buttons();
     start_scan();
     PostMessageW(dlg, WM_APP_CHECK_BIOS, 0, 0);
+    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, newer_worker, NULL, 0, NULL);
+    if (t)
+        CloseHandle(t);
 }
 
 static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
@@ -3578,6 +3712,8 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                 PostMessageW(dlg, WM_APP_CHECK_BIOS, (WPARAM)app.card_picked, 0);
             app.card_picked = 0;
         }
+        else if (wp == TIMER_OFFER)
+            offer_update();
         return TRUE;
 
     case WM_DEVICECHANGE:
@@ -3600,6 +3736,17 @@ static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_APP_CHECK_BIOS:
         check_card_bios((int)wp);
+        return TRUE;
+
+    case WM_APP_NEWER:
+        app.newer = *(ngt_release_t *)lp;
+        free((void *)lp);
+        SetTimer(dlg, TIMER_OFFER, 300, NULL);
+        return TRUE;
+
+    case WM_APP_STARTING: /* antivirus can take seconds over a new program */
+        SetDlgItemTextW(dlg, IDC_STATUS, L"Starting the new version...");
+        EnableWindow(item(IDCANCEL), FALSE);
         return TRUE;
 
     case WM_APP_SCANNED:
@@ -3734,6 +3881,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     INITCOMMONCONTROLSEX icc = {sizeof(icc),
                                 ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&icc);
+    ngt_self_clean();
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     DialogBoxParamW(inst, MAKEINTRESOURCEW(IDD_MAIN), NULL, dlg_proc, 0);
     if (tab_hook)

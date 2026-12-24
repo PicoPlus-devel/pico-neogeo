@@ -181,6 +181,8 @@ ngoTool makes the optimized copies of the games on a PC, so that the board does 
 - [`ngoTool.exe`](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngoTool.exe), for 64-bit Windows. Started without arguments it opens a window; with a command it runs in a command window. It needs nothing else installed. Its Help button, or F1, explains its use.
 - [`ngotool.pyz`](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngotool.pyz), for Linux, macOS and Windows: a command-line program that needs Python 3.8 or later and nothing else. It is run with `python3 ngotool.pyz`.
 
+When its window opens, `ngoTool.exe` looks for a newer version of itself among the releases of this repository, and asks whether to update when there is one. With *Yes*, it downloads the new version, replaces itself with it and starts it; if anything goes wrong, the program stays as it was. With *No*, nothing changes, and it asks again at the next start. The command line and `ngotool.pyz` do not look for new versions.
+
 ngoTool reads a folder of games in the formats the board takes (see [Game data](#game-data)): Darksoft and MiSTer folders, `.neo` files, and MAME zips and folders, including homebrew zips with their own `neogeo.xml`. The encrypted MAME sets are not taken; their Darksoft, MiSTer or NeoSD versions are. It writes each game's copy to the SD card as `/roms/neogeo/<set>/<set>.NGO`, in a folder that holds only the copy. The board lists such a folder ahead of a `.neo` file or a zip of the same game and starts the game from the copy; the game's own files need not be on the card.
 
 - A copy that is current is left as it is, so ngoTool can be run again after games are added.

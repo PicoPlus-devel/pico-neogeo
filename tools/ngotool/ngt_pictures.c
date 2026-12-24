@@ -425,26 +425,32 @@ static const char *str_field(const cJSON *o, const char *key)
     return cJSON_IsString(v) ? v->valuestring : NULL;
 }
 
-int ngt_pictures_latest(ngt_release_t *rel, char *err, size_t errlen)
+int ngt_release_newer(const char *tag, const char *than)
 {
-    const char *list_url = getenv("NGT_RELEASES"), *asset_name = getenv("NGT_ASSET");
+    unsigned a[3], b[3];
+    return tag_key(tag, a) && tag_key(than, b) && key_cmp(a, b) > 0;
+}
+
+int ngt_release_latest(const char *asset_name, ngt_release_t *rel, int *http, char *err, size_t errlen)
+{
+    const char *list_url = getenv("NGT_RELEASES");
     if (!list_url || !*list_url)
         list_url = NGT_RELEASES_URL;
-    if (!asset_name || !*asset_name)
-        asset_name = NGT_PICTURES_ASSET;
     memset(rel, 0, sizeof(*rel));
     uint8_t *text;
     size_t len;
     int status;
     char why[256];
-    if (ngt_fetch(list_url, MAX_LIST, LIST_TIMEOUT, NULL, NULL, &text, &len, &status, why, sizeof(why)) != 0)
+    const int r_list = ngt_fetch(list_url, MAX_LIST, LIST_TIMEOUT, NULL, NULL, &text, &len, &status, why, sizeof(why));
+    if (http)
+        *http = status;
+    if (r_list != 0)
     {
         if (status == 404)
-            return fail(err, errlen, "the releases cannot be read (HTTP 404: the repository is private or gone): "
-                                     "install from a zip file instead");
+            return fail(err, errlen, "the releases cannot be read (HTTP 404: the repository is private or gone)");
         if (status == 403 || status == 429)
             return fail(err, errlen, "GitHub refuses more questions for now (HTTP %d; it answers 60 an hour): "
-                                     "try again later, or install from a zip file", status);
+                                     "try again later", status);
         return fail(err, errlen, "the releases cannot be read: %s", why);
     }
     cJSON *list = cJSON_ParseWithLength((const char *)text, len);
@@ -487,6 +493,19 @@ int ngt_pictures_latest(ngt_release_t *rel, char *err, size_t errlen)
     if (!rel->tag[0])
         return fail(err, errlen, "no release holds %s yet", asset_name);
     return 0;
+}
+
+int ngt_pictures_latest(ngt_release_t *rel, char *err, size_t errlen)
+{
+    const char *asset_name = getenv("NGT_ASSET");
+    int status;
+    char why[512];
+    if (ngt_release_latest(asset_name && *asset_name ? asset_name : NGT_PICTURES_ASSET, rel, &status, why,
+                           sizeof(why)) == 0)
+        return 0;
+    return fail(err, errlen, "%s%s", why, status == 404                    ? ": install from a zip file instead"
+                                          : status == 403 || status == 429 ? ", or install from a zip file"
+                                                                           : "");
 }
 
 /* --- Installing ------------------------------------------------------------------------- */

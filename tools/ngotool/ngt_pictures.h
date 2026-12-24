@@ -70,9 +70,16 @@ int ngt_fetch(const char *url, size_t limit, int timeout, int (*progress)(void *
 /* path written whole through path.tmp; 0: done */
 int ngt_write_whole(const char *path, const void *data, size_t len);
 
-/* The newest release (vN.N or vN.N.N) that holds the set. 0: found; -1: not
- * (err). The environment's NGT_RELEASES and NGT_ASSET name another list and
- * asset, for tests (NGT_RELEASES may be a file). */
+/* The newest release (vN.N or vN.N.N) that holds the file asset. 0: found;
+ * -1: not (err; status, may be NULL, as ngt_http_get()'s). The environment's
+ * NGT_RELEASES names another list, for tests (it may be a file). */
+int ngt_release_latest(const char *asset, ngt_release_t *r, int *status, char *err, size_t errlen);
+
+/* 1: both are the tags of releases (vN.N or vN.N.N), and tag is the newer */
+int ngt_release_newer(const char *tag, const char *than);
+
+/* The newest release that holds the set. 0: found; -1: not (err). The
+ * environment's NGT_ASSET names another file, for tests. */
 int ngt_pictures_latest(ngt_release_t *r, char *err, size_t errlen);
 
 /* The set in zip[] onto the card; tag: its release, or NGT_LOCAL_TAG.
