@@ -2,9 +2,70 @@
 
 **pico-neogeo** is an emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system or the Neo Geo CD, for RP2350 boards with PSRAM, with video and audio over HDMI. LCD screens are supported as well, starting with the 2.8" display of the [Adafruit Fruit Jam Touch Deck](#fruit-jam-touch-deck). See [Supported hardware](#supported-hardware).
 
-It emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switching, the YM2610 sound chip (FM, SSG, ADPCM-A and ADPCM-B), and the LSPC video chip with its sprites, shrinking, sprite chains, the 96-sprites-per-line limit and the fix layer, and the protection chips some cartridges use while the game runs (see Protection chips below). The emulation is based on the neogeo driver of [MAME](https://www.mamedev.org/), the 68000 core [Musashi](https://github.com/kstenerud/Musashi), and MAME's Z80 and YM2610 emulations. For the Neo Geo CD it also emulates the CD-ROM drive, its decoder, the DMA and the disc's audio tracks, after [Geolith](https://github.com/libretro/geolith-libretro); see [Neo Geo CD](#neo-geo-cd).
+**Neo Geo CD games start much faster than large cartridge games:** within a few seconds, against up to about a minute and a half. A cartridge game can use any of its graphics at any moment. In the larger games these do not fit in the board's 8 MB of PSRAM, so they are first copied into flash memory, which is slow to write; the copy stays there until another large game replaces it. A game on disc was made for a console with about 7 MB of memory, into which it loads one part at a time. That memory fits in PSRAM, so the game starts directly from the SD card, without being copied into flash. While it runs, a disc loads at the speed of the console's own CD drive, so its loading screens take as long as on the console. See [Neo Geo CD](#neo-geo-cd).
 
-The PC converter ngoTool, for Windows, Linux and macOS, prepares the SD card on a computer: it makes the optimized copies of the games, installs the carousel pictures, and downloads the BIOS files the card lacks. See [PC converter (ngoTool)](#pc-converter-ngotool).
+pico-neogeo emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank switching, the YM2610 sound chip (FM, SSG, ADPCM-A and ADPCM-B), and the LSPC video chip with its sprites, shrinking, sprite chains, the 96-sprites-per-line limit and the fix layer, and the protection chips some cartridges use while the game runs (see Protection chips below). The emulation is based on the neogeo driver of [MAME](https://www.mamedev.org/), the 68000 core [Musashi](https://github.com/kstenerud/Musashi), and MAME's Z80 and YM2610 emulations. For the Neo Geo CD it also emulates the CD-ROM drive, its decoder, the DMA and the disc's audio tracks, after [Geolith](https://github.com/libretro/geolith-libretro); see [Neo Geo CD](#neo-geo-cd).
+
+The PC converter [ngoTool](#pc-converter-ngotool), for Windows, Linux and macOS, prepares the SD card on a computer: it makes the optimized copies of the games, installs the carousel pictures, and downloads the BIOS files the card lacks.
+
+## Quick start
+
+1. **Flash the emulator.** Download the `.uf2` for your board from the [Releases](https://github.com/PicoPlus-devel/pico-neogeo/releases) page; the table under [Supported hardware](#supported-hardware) gives the file name for each board. Hold BOOTSEL, connect the board over USB, and copy the `.uf2` onto the `RP2350` drive that appears.
+2. **Prepare the SD card.** Format a microSD card as FAT32, insert it into the computer, and use [ngoTool](#pc-converter-ngotool), from the same Releases page, to put the games on it. It creates the folders and offers to download the BIOS files the card lacks: cartridge games need the UniBIOS, and Neo Geo CD discs a CD BIOS.
+   - **Windows:** download and start [`ngoTool.exe`](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngoTool.exe) and select the card. Choose the folder with your games in the *Cartridges* tab and click *Convert*; for Neo Geo CD discs, use the *Neo Geo CD discs* tab and *Copy*. Then click *Install carousel pictures...* for the pictures and game info shown in the game list.
+   - **Linux and macOS:** download [`ngotool.pyz`](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngotool.pyz), which needs Python 3.8 or later, and run these commands, with the folders of your own games, discs and card:
+
+     ```sh
+     python3 ngotool.pyz convert ~/neogeo --card /media/sdcard --get-bios    # cartridge games
+     python3 ngotool.pyz discs ~/neogeocd --card /media/sdcard --get-bios    # Neo Geo CD discs
+     python3 ngotool.pyz pictures /media/sdcard                              # pictures and game info
+     ```
+
+   The card can also be prepared by hand: see [Game data](#game-data), [Neo Geo CD](#neo-geo-cd) and [Game list](#game-list). Games and BIOS files are not part of this project, and holding the rights to them is the user's responsibility.
+3. **Play.** Insert the card, connect a controller and power on the board. In the game list, UP and DOWN choose a game, and A or Start starts it. Select opens the options of the list, and B shows information about the game. A large cartridge game takes up to about a minute and a half to start when its graphics must first be copied into flash memory; Neo Geo CD games start within a few seconds. During a game, Select+Start opens the settings menu; see [Controls](#controls).
+
+## Screenshots
+
+The pictures were captured on a PC with the [host test programs](hosttest/README.md), which run the same emulation and draw the same game list as the firmware.
+
+**The game list:** the carousel with title screens and with box art, its options, and the info screen of a game (see [Game list](#game-list)).
+
+<table>
+  <tr>
+    <td><img width="320" alt="The game list: the title screen of Metal Slug with its title, year, maker, genres and rating, between two other games in grey" src="docs/screenshots/carousel-list.png" /></td>
+    <td><img width="320" alt="The game list with box art: the box of Metal Slug, between the boxes of two other games in grey" src="docs/screenshots/carousel-boxart.png" /></td>
+  </tr>
+  <tr>
+    <td><img width="320" alt="The options of the game list: Show, Genre and Picture, with Picture set to In-game" src="docs/screenshots/carousel-options.png" /></td>
+    <td><img width="320" alt="The info screen of Metal Slug: a picture of the game being played, the year, maker, genres and rating, and the description" src="docs/screenshots/carousel-info.png" /></td>
+  </tr>
+</table>
+
+**Cartridge games:** Metal Slug, Metal Slug X, Blazing Star and The King of Fighters '98.
+
+<table>
+  <tr>
+    <td><img width="320" alt="Metal Slug: the first mission, the soldier on a wooden bridge in front of overgrown ruins" src="docs/screenshots/mslug.png" /></td>
+    <td><img width="320" alt="Metal Slug X: the first mission, a truck under fire in a desert town at night" src="docs/screenshots/mslugx.png" /></td>
+  </tr>
+  <tr>
+    <td><img width="320" alt="Blazing Star: the player's ship and pink enemy craft in front of a dark forest" src="docs/screenshots/blazstar.png" /></td>
+    <td><img width="320" alt="The King of Fighters '98: Andy in mid-air in front of his team mates in a market street, Kyo on the right" src="docs/screenshots/kof98.png" /></td>
+  </tr>
+</table>
+
+**Neo Geo CD games:** Windjammers, Top Hunter, Galaxy Fight and Pulstar.
+
+<table>
+  <tr>
+    <td><img width="320" alt="Windjammers: two players on the beach court, one of them hit by a burst of blue light" src="docs/screenshots/cd-windjammers.png" /></td>
+    <td><img width="320" alt="Top Hunter: a hunter in a mine with wooden beams, in front of a loaded cart" src="docs/screenshots/cd-tophunter.png" /></td>
+  </tr>
+  <tr>
+    <td><img width="320" alt="Galaxy Fight: Rolf jumps at Roomi in a forest" src="docs/screenshots/cd-galaxyfight.png" /></td>
+    <td><img width="320" alt="Pulstar: a burning space station above a blue planet, with enemy craft in front" src="docs/screenshots/cd-pulstar.png" /></td>
+  </tr>
+</table>
 
 ## Status
 
@@ -91,13 +152,13 @@ No ROM or BIOS data is included in this repository or its releases.
     - **The BIOS:** `neogeo.zip` and zips with "bios" in their name are not games.
     - **Not supported yet:** sets that MAME stores encrypted, such as the later KOF and Metal Slug games. Use their Darksoft or NeoSD version.
   - When a game is present in more than one format, the first of these is used: Darksoft or MiSTer folder, unpacked MAME folder, `.neo` file, MAME zip.
-- The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file or a zip beside it (`/roms/neogeo/mslug.NGO`). Over the Fruit Jam's SD card interface this takes about 0.75 MB a second from Darksoft's files, and about 20% longer from MAME's: Metal Slug from its MAME zip about 42 seconds, The King of Fighters '98 about 2 minutes 20 seconds. This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`. ngoTool makes these copies on a PC, for all games at once; see [PC converter (ngoTool)](#pc-converter-ngotool).
+- The first time a game is started, the board writes an optimized copy of it, `<set>.NGO`, and starts the game from that copy from then on. For a folder the copy goes into the folder (for example `/roms/neogeo/mslug/mslug.NGO`), for a `.neo` file or a zip beside it (`/roms/neogeo/mslug.NGO`). Over the Fruit Jam's SD card interface this takes about 0.75 MB a second from Darksoft's files, and about 20% longer from MAME's: Metal Slug from its MAME zip about 42 seconds, The King of Fighters '98 about 2 minutes 20 seconds. This needs as much free space on the card as the game takes, and is done again when the game's files change. A folder that holds only the `.NGO` file is also accepted. The same file can be made on a Linux host with `./hosttest/ng_host /path/to/roms/neogeo/mslug 0 --make-ngo mslug.NGO`. [ngoTool](#pc-converter-ngotool) makes these copies on a PC, for all games at once.
 
 ## Neo Geo CD
 
 Neo Geo CD discs are listed together with the cartridge games, with "Neo Geo CD" below their title.
 
-- **Discs** go in `/roms/neogeocd/` on the SD card, each as a `.cue` sheet with the files it names. The sheet is either in `/roms/neogeocd/` itself or in a folder of its own there, for example `/roms/neogeocd/Metal Slug (Japan) (En,Ja)/Metal Slug (Japan) (En,Ja).cue`; in a folder the first `.cue` sheet is used. ngoTool can copy them there, also from Redump's zips; see [PC converter (ngoTool)](#pc-converter-ngotool).
+- **Discs** go in `/roms/neogeocd/` on the SD card, each as a `.cue` sheet with the files it names. The sheet is either in `/roms/neogeocd/` itself or in a folder of its own there, for example `/roms/neogeocd/Metal Slug (Japan) (En,Ja)/Metal Slug (Japan) (En,Ja).cue`; in a folder the first `.cue` sheet is used. [ngoTool](#pc-converter-ngotool) can copy them there, also from Redump's zips.
   - The data track may have 2048-byte or 2352-byte sectors (`MODE1/2048`, `MODE1/2352` or `MODE2/2352`). The audio tracks may be `.bin` or `.wav` files. Redump's sets, with one file per track, are of this kind.
   - Compressed formats, such as CHD, are not supported.
 - **BIOS:** a Neo Geo CD BIOS in `/bios/`, or in `/roms/neogeocd/`. Any of these is accepted:
@@ -105,7 +166,7 @@ Neo Geo CD discs are listed together with the cartridge games, with "Neo Geo CD"
   - the BIOS of the CDZ, `neocd.bin`, or MAME's `neocdz.zip`;
   - the BIOS of the top loader, `top-sp1.bin`, or of the front loader, `front-sp1.bin`, or MAME's `neocd.zip`, which holds both.
 
-  The *CD BIOS* entry of the settings menu chooses which kind is used. With *Auto*, the default, the first one found in the order above is used. updateAll and ngoTool download the UniBIOS CD. BIOS files are copyright of their manufacturers; holding the rights to them is the user's responsibility.
+  The *CD BIOS* entry of the settings menu chooses which kind is used. With *Auto*, the default, the first one found in the order above is used. updateAll and [ngoTool](#pc-converter-ngotool) download the UniBIOS CD. BIOS files are copyright of their manufacturers; holding the rights to them is the user's responsibility.
 - **First start:** the first time a disc is started, the board copies the CD BIOS into flash and restarts. A cartridge game's copy into flash can use that part of the flash again; the BIOS is then copied again at the next start of a disc.
 - **Loading:** the board reads the disc from the SD card at the speed of the console's single-speed drive, so a game takes as long to load as on the console. A disc starts in two to four seconds.
 - **Saves:** each disc has its own backup RAM, `/SAVES/NEOCD/<name of its .cue sheet>.SRM` (8 KB). It is the format of the `.srm` files of RetroArch's Geolith core, so saves can be copied between the two. It is saved about a second after the game last wrote to it, when the settings menu is opened, and when another game is started. Some games create their save only when they first start a game, or after asking whether they may.
@@ -117,8 +178,8 @@ Neo Geo CD discs are listed together with the cartridge games, with "Neo Geo CD"
 
 ngoTool makes the optimized copies of the games on a PC, so that the board does not have to make them when a game is first started, and copies Neo Geo CD discs to the SD card. Each release has two versions:
 
-- `ngoTool.exe`, for 64-bit Windows. Started without arguments it opens a window; with a command it runs in a command window. It needs nothing else installed. Its Help button, or F1, explains its use.
-- `ngotool.pyz`, for Linux, macOS and Windows: a command-line program that needs Python 3.8 or later and nothing else. It is run with `python3 ngotool.pyz`.
+- [`ngoTool.exe`](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngoTool.exe), for 64-bit Windows. Started without arguments it opens a window; with a command it runs in a command window. It needs nothing else installed. Its Help button, or F1, explains its use.
+- [`ngotool.pyz`](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngotool.pyz), for Linux, macOS and Windows: a command-line program that needs Python 3.8 or later and nothing else. It is run with `python3 ngotool.pyz`.
 
 ngoTool reads a folder of games in the formats the board takes (see [Game data](#game-data)): Darksoft and MiSTer folders, `.neo` files, and MAME zips and folders, including homebrew zips with their own `neogeo.xml`. The encrypted MAME sets are not taken; their Darksoft, MiSTer or NeoSD versions are. It writes each game's copy to the SD card as `/roms/neogeo/<set>/<set>.NGO`, in a folder that holds only the copy. The board lists such a folder ahead of a `.neo` file or a zip of the same game and starts the game from the copy; the game's own files need not be on the card.
 
@@ -210,7 +271,7 @@ In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT t
 
 **B opens the game's info screen**, with its year, maker, genres, rating and description. UP and DOWN scroll the description, LEFT and RIGHT show the other pictures of the game, A or Start starts it, and B returns to the list.
 
-The pictures and the game info are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`, where the other emulators keep their artwork as well. ngoTool can install and update them too; see [PC converter (ngoTool)](#pc-converter-ngotool). Without them the list shows titles, and the year and maker of the cartridge games.
+The pictures and the game info are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`, where the other emulators keep their artwork as well. [ngoTool](#pc-converter-ngotool) can install and update them too. Without them the list shows titles, and the year and maker of the cartridge games.
 
 | In each of the two folders | Contents |
 |:--|:--|
@@ -223,7 +284,7 @@ The pictures and the game info are a download of each release: [NeoGeoMetadata.z
 
 The pictures come from [libretro-thumbnails](https://github.com/libretro-thumbnails), except the title screens of a few sets it lacks, which were made from the games. The game info comes from [IGDB](https://www.igdb.com/). The zip is made with `tools/mkmetadata.py`, and `info.tsv` with `tools/mkinfo.py`, which needs an IGDB account; the board and ngoTool need none.
 
-On Windows, ngoTool picks a game's picture from its demo (see [PC converter (ngoTool)](#pc-converter-ngotool)). The pictures can also be made from your own games on a Linux host, for example for a game the set lacks:
+On Windows, [ngoTool](#pc-converter-ngotool) picks a game's picture from its demo. The pictures can also be made from your own games on a Linux host, for example for a game the set lacks:
 
 ```sh
 OPT="-O2" OUT=hosttest/ng_host_o2 hosttest/build.sh   # once: the host test program (hosttest/README.md)
@@ -252,7 +313,7 @@ hosttest/build.sh                                       # -> hosttest/ng_host
 
 [hosttest/README.md](hosttest/README.md) describes the host programs, their options and examples.
 
-ngoTool is built apart from the firmware:
+[ngoTool](#pc-converter-ngotool) is built apart from the firmware:
 
 ```sh
 tools/ngotool/win/build.sh            # -> tools/ngotool/win/build/ngoTool.exe (needs mingw-w64)
@@ -264,4 +325,4 @@ tools/ngotool/hosttest/build.sh       # -> ngt_host: the converter of ngoTool.ex
 
 ## Licence
 
-pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence), Geolith (BSD-3-Clause; the Neo Geo CD's chips in `neogeo/ng_cd.c`) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). ngoTool also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference. The game info in `NeoGeoMetadata.zip` (`info.tsv`) comes from IGDB.com, and most of its pictures from [libretro-thumbnails](https://github.com/libretro-thumbnails); the games' artwork is copyright of its owners.
+pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence), Geolith (BSD-3-Clause; the Neo Geo CD's chips in `neogeo/ng_cd.c`) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). [ngoTool](#pc-converter-ngotool) also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference. The game info in `NeoGeoMetadata.zip` (`info.tsv`) comes from IGDB.com, and most of its pictures from [libretro-thumbnails](https://github.com/libretro-thumbnails); the games' artwork is copyright of its owners.
