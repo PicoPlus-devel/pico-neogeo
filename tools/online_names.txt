@@ -1,0 +1,30 @@
+# The pictures libretro-thumbnails has under a name tools/mkonline.py does not find by itself: "cart" or "disc",
+# TAB, the set (MAME's name) or the disc (its .cue sheet's name), TAB, the picture's name there (without .png).
+# Taken only for the kinds of pictures (title screen, in-game, box art) the set or disc has none of otherwise.
+# "parent", TAB, the kind (Named_Titles, Named_Snaps, Named_Boxarts), TAB, sets: these take their parent's picture of
+# that kind, not their own (a list of moves or a wide flyer in place of the box).
+parent	Named_Boxarts	kf10thep kf2k2mp kf2k2mp2 kf2k2pla kf2k2pls kf2k3bl kf2k3bla kf2k3pl kf2k3upl kf2k5uni kof10th kof2002b kof2k4se
+parent	Named_Boxarts	svcboot svcplus svcplusa svcsplus rbff2k
+cart	crswd2bl	Crossed Swords 2 (bootleg CD to cartridge conversion)
+cart	ironclad	Choutetsu Brikin'ger _ Iron Clad (Prototype)
+cart	ironclado	Choutetsu Brikin'ger _ Iron Clad (Prototype, bootleg)
+cart	lasthope	Last Hope
+cart	moshougi	Syougi No Tatsujin - Master of Shougi
+cart	ms5pcb	Metal Slug 5 (NGM-2680)
+cart	quizdaisk	Quiz Daisousa Sen - The Last Count Down (Korean release)
+cart	quizkofk	Quiz King of Fighters (Korean release)
+cart	rotd	Rage of the Dragons (NGM-264_)
+cart	samsho2ka	Saulabi Spirits _ Jin Saulabi Tu Hon (Korean release of Samurai Shodown II)
+cart	samsho5x	Samurai Shodown V _ Samurai Spirits Zero (NGM-2700, set 1)
+cart	savagere	Savage Reign _ Fu'un Mokushiroku - kakutou sousei
+cart	sbp	Super Bubble Pop (MVS)
+cart	sdodgeb	Super Dodge Ball _ Kunio no Nekketsu Toukyuu Densetsu
+cart	totc	Treasure of the Caribbean
+cart	vliner	V-Liner (set 1)
+disc	Bakumatsu Roman Dainimaku - Gekka no Kenshi - Tsuki ni Saku Hana, Chiri Yuku Hana ~ The Last Blade 2 (Japan) (En,Ja,Es,Pt)	Bakumatsu Roman Daini Maku - Gekka no Kenshi - Tsuki ni Saku Hana, Chiri Yuku Hana ~ The Last Blade 2 (Japan) (En,Ja,Es,Pt)
+disc	Bang^2 Busters (France) (En,Ja)	Bang Bang Busters (World)
+disc	Choujin Gakuen - Gowcaizer ~ Voltage Fighter - Gowcaizer (World) (En,Ja)	Voltage Fighter Gowcaizer (World)
+disc	Choutetsu Brikin'ger ~ Ironclad - Tesshou Rusha (Japan) (En,Ja)	Choutetsu Brikin'ger (Japan)
+disc	King of Fighters '96 NeoGeo Collection, The (Japan)	King of Fighters '96, The - NEOGEO Collection (Japan)
+disc	Puzzle Bobble ~ Bust-A-Move (Japan) (En,Ja)	Bust-A-Move (World)
+disc	Real Bout Garou Densetsu 2 - The Newcomers ~ Real Bout Fatal Fury 2 - The Newcomers (Japan) (En,Ja)	RB2 - The Newcomers - Real Bout Garou Densetsu 2 ~ RB2 - The Newcomers - Real Bout Fatal Fury 2 (Japan) (En,Ja)

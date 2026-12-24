@@ -119,6 +119,28 @@
  *   --popins FILE  per frame with pop-in: frame, rows, mid-picture writes
  *   --board-audio  the board's sound: 735 samples a frame at 44.1 kHz
  *
+ * The Neo Geo CD: <set-dir> "cd" and
+ *   --disc CUE     the disc in the drive (a .cue with its .bin/.iso/.wav
+ *                  files; without it the drive is empty); the loads are
+ *                  listed at the end (frames reading, sectors)
+ *   --cd-autoplay  the presses of the board's NG_AUTOPLAY for a disc
+ *                  (main.cpp's autoplayKeysCd()): START every 150 frames
+ *                  from 1500 to 4500, play from 1500; at 9000 the machine
+ *                  off and on with loads x2, and the same again
+ *   --cd-autoplay-x1  the power cycle at 9000 keeps the loads at the
+ *                  drive's speed (the board's NG_AUTOPLAY_X1)
+ *   --cd-autoplay-cycle  after frame 9000 the machine off and on every
+ *                  9000 frames, the same presses again (the board's
+ *                  NG_AUTOPLAY_CYCLE): a long run of loads and play
+ *   --cd-speed N   the CDZ's and the UniBIOS's data sectors N times as fast
+ *   --cd-save-loads DIR  the CD's memory a second after each load:
+ *                  loadNN_prg.bin, loadNN_spr.bin (sprites, fix, samples)
+ *   --cd-bios FILE the CD BIOS (512 KB: uni-bioscd.rom, neocd.bin,
+ *                  top-sp1.bin, front-sp1.bin, or a zip holding one)
+ *   --cd-region R  jp, us (the default) or eu
+ *   --bram FILE    the backup RAM (8 KB), from FILE if it is there (else
+ *                  new), saved to it at the end if the machine wrote it
+ *
  * The summary at the end gives the host time per frame of the core and of
  * the synthesis (build with OPT=-O2 for timings).
  */
@@ -140,6 +162,7 @@
 #include "ngmame.h"
 #include "ngt_convert.h"
 #include "ng_games.h"
+#include "ngcd_disc.h"
 #ifdef HOST_SDL
 #include "host_sdl.h"
 #endif
@@ -257,6 +280,35 @@ static uint32_t darksoft_split(const char *dir, uint32_t *size, ngo_romset_t *ow
         printf("%s: V-B from %#x in vroma0 (%s)\n", dir, split,
                kb ? "the table" : has_own ? "its romset.xml" : "MiSTer's romsets.xml");
     return split;
+}
+
+/* the CD BIOS: the file, or the first of the known names in a zip */
+static uint8_t *read_cd_bios(const char *path)
+{
+    static const char *const names[] = {"uni-bioscd.rom", "uni-bioscd33.rom", "neocd.bin", "top-sp1.bin",
+                                        "front-sp1.bin"};
+    uint32_t size = 0;
+    uint8_t *data = NULL;
+    const size_t len = strlen(path);
+    if (len > 4 && strcasecmp(path + len - 4, ".zip") == 0)
+    {
+        mz_zip_archive zip;
+        memset(&zip, 0, sizeof(zip));
+        if (!mz_zip_reader_init_file(&zip, path, 0))
+            return NULL;
+        for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]) && !data; i++)
+        {
+            size_t n = 0;
+            data = (uint8_t *)mz_zip_reader_extract_file_to_heap(&zip, names[i], &n, 0);
+            size = (uint32_t)n;
+        }
+        mz_zip_reader_end(&zip);
+    }
+    else
+        data = read_file(path, &size);
+    if (!data || size != NG_CD_BIOS_BYTES)
+        return NULL;
+    return data; /* little-endian words, as MAME's files */
 }
 
 static uint8_t *read_bios(const char *path)
@@ -742,6 +794,148 @@ static int make_copy(const char *src, const char *set_arg, const char *const *ex
     return 1;
 }
 
+/* --- The Neo Geo CD's disc on the host ---------------------------------------- */
+
+static void *hd_open(const char *path)
+{
+    return fopen(path, "rb");
+}
+
+static uint64_t hd_size(void *f)
+{
+    struct stat st;
+    return fstat(fileno((FILE *)f), &st) == 0 ? (uint64_t)st.st_size : 0;
+}
+
+static uint32_t hd_read_at(void *f, uint64_t off, void *dst, uint32_t len)
+{
+    if (fseeko((FILE *)f, (off_t)off, SEEK_SET) != 0)
+        return 0;
+    return (uint32_t)fread(dst, 1, len, (FILE *)f);
+}
+
+static void hd_close(void *f)
+{
+    fclose((FILE *)f);
+}
+
+static void *hd_alloc(uint32_t n)
+{
+    return malloc(n);
+}
+
+static const ngcd_io_t host_disc_io = {hd_open, hd_size, hd_read_at, hd_close, hd_alloc, free};
+
+/* The loads: runs of frames that read data sectors, apart by less than a
+ * second (the drive's seeks and the BIOS's pauses between files). */
+#define MAX_LOADS 256
+static struct
+{
+    int first, last;
+    uint32_t sectors;
+    int closed;
+    uint32_t crc[4]; /* a second after it: prg, spr, fix, pcm */
+} loads[MAX_LOADS];
+static int nloads;
+static uint32_t total_sectors;
+static const char *save_loads_dir; /* --cd-save-loads */
+
+static void load_frame(int f, uint32_t sectors)
+{
+    if (!sectors)
+    {
+        /* a second without reading: the load is over, what it loaded noted */
+        if (nloads && !loads[nloads - 1].closed && f - loads[nloads - 1].last >= 60)
+        {
+            uint32_t *c = loads[nloads - 1].crc;
+            ng_cd_pcm_settle();
+            c[0] = (uint32_t)mz_crc32(0, (const uint8_t *)ng.cd.mem.prg, NG_CD_PRG_BYTES);
+            c[1] = (uint32_t)mz_crc32(0, ng.cd.mem.spr, NG_CD_SPR_BYTES);
+            c[2] = (uint32_t)mz_crc32(0, ng.cd.mem.fix, NG_CD_FIX_BYTES);
+            c[3] = (uint32_t)mz_crc32(0, ng.cd.mem.pcm, NG_CD_PCM_BYTES);
+            loads[nloads - 1].closed = 1;
+            if (save_loads_dir)
+            {
+                char path[4200];
+                snprintf(path, sizeof(path), "%s/load%02d_prg.bin", save_loads_dir, nloads - 1);
+                FILE *o = fopen(path, "wb");
+                if (o)
+                {
+                    fwrite(ng.cd.mem.prg, 1, NG_CD_PRG_BYTES, o);
+                    fclose(o);
+                }
+                snprintf(path, sizeof(path), "%s/load%02d_spr.bin", save_loads_dir, nloads - 1);
+                o = fopen(path, "wb");
+                if (o)
+                {
+                    fwrite(ng.cd.mem.spr, 1, NG_CD_SPR_BYTES, o);
+                    fwrite(ng.cd.mem.fix, 1, NG_CD_FIX_BYTES, o);
+                    fwrite(ng.cd.mem.pcm, 1, NG_CD_PCM_BYTES, o);
+                    fclose(o);
+                }
+            }
+        }
+        return;
+    }
+    total_sectors += sectors;
+    if (nloads && f - loads[nloads - 1].last < 60)
+    {
+        loads[nloads - 1].last = f;
+        loads[nloads - 1].sectors += sectors;
+        return;
+    }
+    if (nloads == MAX_LOADS)
+        return;
+    loads[nloads].first = loads[nloads].last = f;
+    loads[nloads].sectors = sectors;
+    nloads++;
+}
+
+/* the CD audio: runs of frames that played some */
+static struct
+{
+    int first, last;
+} cdas[MAX_LOADS];
+static int ncdas;
+
+static void cda_frame(int f)
+{
+    const int16_t *p;
+    if (!ng_cd_audio(&p))
+        return;
+    if (ncdas && f - cdas[ncdas - 1].last <= 1)
+    {
+        cdas[ncdas - 1].last = f;
+        return;
+    }
+    if (ncdas == MAX_LOADS)
+        return;
+    cdas[ncdas].first = cdas[ncdas].last = f;
+    ncdas++;
+}
+
+static void load_report(int frames_run)
+{
+    ng_cd_pcm_settle();
+    printf("CD memory crc: prg %08lx spr %08lx fix %08lx pcm %08lx z80 %08lx\n",
+           mz_crc32(0, (const uint8_t *)ng.cd.mem.prg, NG_CD_PRG_BYTES), mz_crc32(0, ng.cd.mem.spr, NG_CD_SPR_BYTES),
+           mz_crc32(0, ng.cd.mem.fix, NG_CD_FIX_BYTES), mz_crc32(0, ng.cd.mem.pcm, NG_CD_PCM_BYTES),
+           mz_crc32(0, ng.cd.mem.z80, NG_CD_Z80_BYTES));
+    printf("CD audio: %d runs\n", ncdas);
+    for (int i = 0; i < ncdas; i++)
+        printf("  frames %5d-%5d: %6.2f s\n", cdas[i].first, cdas[i].last, (cdas[i].last - cdas[i].first + 1) / 59.19);
+    printf("disc: %u data sectors (%u KB) read in %d frames; loads:\n", total_sectors, total_sectors * 2, frames_run);
+    for (int i = 0; i < nloads; i++)
+    {
+        const int n = loads[i].last - loads[i].first + 1;
+        printf("  frames %5d-%5d: %5.2f s, %5u sectors (%5u KB, %3.0f KB/s)", loads[i].first, loads[i].last, n / 59.19,
+               loads[i].sectors, loads[i].sectors * 2, loads[i].sectors * 2 / (n / 59.19));
+        if (loads[i].closed)
+            printf(" crc %08x %08x %08x %08x", loads[i].crc[0], loads[i].crc[1], loads[i].crc[2], loads[i].crc[3]);
+        printf("\n");
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3)
@@ -755,6 +949,8 @@ int main(int argc, char **argv)
     const char *outdir = "hosttest/out", *wav_path = NULL, *hash_path = NULL, *trace_path = NULL;
     const char *state_hash_path = NULL;
     const char *profile_path = NULL, *bios_path = NULL, *memcard_path = NULL;
+    const char *cd_bios_path = NULL, *bram_path = NULL, *disc_path = NULL;
+    int cd_region = NG_CD_REGION_US;
     const char *mvs_bios = NULL, *neogeo_zip = NULL, *backup_path = NULL, *rtc_arg = NULL;
     unsigned dips = 0;
     int async_draw = 0, fetch = 0;
@@ -775,6 +971,7 @@ int main(int argc, char **argv)
     uint32_t bpoke_o[8];
     uint8_t bpoke_v[8];
     int dump_every = 0, start_at = -1, play_from = -1, reset_at = -1, power_at = -1, stats = 0, pcs_from = -1, sound = 1;
+    int cd_autoplay = 0, cd_autoplay_cycle = 0, cd_autoplay_x1 = 0;
     int nkeys = 0, key_frame[64];
     uint32_t key_mask[64];
     int nholds = 0, hold_from[MAX_HOLDS], hold_to[MAX_HOLDS];
@@ -927,8 +1124,75 @@ int main(int argc, char **argv)
             dips = (unsigned)strtoul(argv[++i], NULL, 16);
         else if (!strcmp(a, "--rtc") && more)
             rtc_arg = argv[++i];
+        else if (!strcmp(a, "--cd-bios") && more)
+            cd_bios_path = argv[++i];
+        else if (!strcmp(a, "--bram") && more)
+            bram_path = argv[++i];
+        else if (!strcmp(a, "--disc") && more)
+            disc_path = argv[++i];
+        else if (!strcmp(a, "--cd-save-loads") && more)
+            save_loads_dir = argv[++i];
+        else if (!strcmp(a, "--cd-autoplay"))
+            cd_autoplay = 1;
+        else if (!strcmp(a, "--cd-autoplay-cycle"))
+            cd_autoplay_cycle = 1;
+        else if (!strcmp(a, "--cd-autoplay-x1"))
+            cd_autoplay_x1 = 1;
+        else if (!strcmp(a, "--cd-speed") && more)
+            ng_cd_set_load_speed((unsigned)atoi(argv[++i]));
+        else if (!strcmp(a, "--cd-region") && more)
+        {
+            const char *r = argv[++i];
+            cd_region = !strcmp(r, "jp") ? NG_CD_REGION_JP : !strcmp(r, "eu") ? NG_CD_REGION_EU : NG_CD_REGION_US;
+        }
         else
             usage();
+    }
+    /* the Neo Geo CD */
+    const int cd_mode = !strcmp(dir, "cd");
+    static ng_cd_t cdm;
+    static uint8_t bram[NG_CD_BRAM_BYTES];
+    int bram_new = 0;
+    if (cd_mode)
+    {
+        uint8_t *cb = cd_bios_path ? read_cd_bios(cd_bios_path) : NULL;
+        if (!cb || ng_cd_bios_kind((const uint16_t *)cb) == NG_CD_BIOS_UNKNOWN)
+        {
+            fprintf(stderr, "--cd-bios: no CD BIOS of a known kind (512 KB)\n");
+            return 1;
+        }
+        static const char *const kinds[] = {"?", "front loader", "top loader", "CDZ", "UniBIOS CD"};
+        const int kind = ng_cd_bios_kind((const uint16_t *)cb);
+        cdm.bios = (const uint16_t *)cb;
+        cdm.prg = (uint16_t *)malloc(NG_CD_PRG_BYTES);
+        cdm.spr = (uint8_t *)malloc(NG_CD_SPR_BYTES);
+        cdm.pcm = (uint8_t *)malloc(NG_CD_PCM_BYTES);
+        cdm.z80 = (uint8_t *)malloc(NG_CD_Z80_BYTES);
+        cdm.fix = (uint8_t *)malloc(NG_CD_FIX_BYTES);
+        cdm.sectors = (uint8_t *)malloc(NG_CD_SECTOR_BUF_BYTES);
+        cdm.audio = (int16_t *)malloc(NG_CD_AUDIO_BYTES);
+        cdm.data = (uint8_t *)malloc(NG_CD_DATA_BYTES);
+        cdm.bram = bram;
+        cdm.region = cd_region;
+        cdm.disc = NULL;
+        if (disc_path)
+        {
+            if (!ngcd_disc_open(disc_path, &host_disc_io))
+                return 1;
+            cdm.disc = ngcd_disc();
+        }
+        FILE *bf = bram_path ? fopen(bram_path, "rb") : NULL;
+        if (!bf || fread(bram, 1, sizeof(bram), bf) != sizeof(bram))
+        {
+            ng_cd_bram_new(bram, kind, cd_region);
+            bram_new = 1;
+        }
+        if (bf)
+            fclose(bf);
+        printf("Neo Geo CD: %s BIOS, region %s, %s, backup RAM %s\n", kinds[kind],
+               cd_region == NG_CD_REGION_JP ? "jp" : cd_region == NG_CD_REGION_EU ? "eu" : "us",
+               disc_path ? disc_path : "no disc", bram_new ? "new" : bram_path);
+        ngcd_disc_print();
     }
 
     /* a MAME set: made into its optimized copy, which then runs */
@@ -1000,6 +1264,8 @@ int main(int argc, char **argv)
     memset(&rom, 0, sizeof(rom));
     char path[4096];
     uint8_t *bios = NULL;
+    if (cd_mode)
+        goto cd_data; /* the CD's memory is set up above */
     if (bios_path)
         bios = read_bios(bios_path);
     else
@@ -1167,6 +1433,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s: not a Darksoft folder (prom, crom0, srom, m1rom, vroma0)\n", dir);
         return 1;
     }
+cd_data:
     if (c_split && c_split < rom.c_size)
     {
         /* the graphics in two parts, the second elsewhere */
@@ -1335,17 +1602,20 @@ int main(int argc, char **argv)
         if (rom.prot == NG_PROT_PVC)
             rom.cart_ram = (uint16_t *)calloc(NG_CART_RAM_WORDS, sizeof(uint16_t));
     }
-    if (!ng_start(&rom))
+    if (cd_mode ? !ng_start_cd(&cdm) : !ng_start(&rom))
     {
-        fprintf(stderr, "the data does not make a cartridge\n");
+        fprintf(stderr, cd_mode ? "the CD machine did not start\n" : "the data does not make a cartridge\n");
         return 1;
     }
+    if (cd_mode)
+        rom = ng.rom; /* the CD's RAM, for the sound and the outputs */
+    int bram_frames = 0;
     if (fetch && !ng_set_sprite_fetch(malloc(ng_sprite_fetch_bytes()), ng_sprite_fetch_bytes()))
     {
         fprintf(stderr, "the sprite fetch could not be set\n");
         return 1;
     }
-    if (z80_hot > 0)
+    if (z80_hot > 0 && ng_z80_hot_bytes(z80_hot))
         ng_set_z80_hot(malloc(ng_z80_hot_bytes(z80_hot)), z80_hot);
     if (use_ymfm)
         vs_cache_kb = 0;
@@ -1500,6 +1770,33 @@ int main(int argc, char **argv)
             if (continue_every > 0 && p % continue_every >= continue_every - 6)
                 in |= NG_IN_START1;
         }
+        if (cd_autoplay)
+        {
+            int g = f;
+            if (f == 9000 || (cd_autoplay_cycle && f > 9000 && f % 9000 == 0))
+            {
+                if (!cd_autoplay_x1)
+                    ng_cd_set_load_speed(2);
+                ng_power_cycle();
+            }
+            if (f >= 9000)
+                g = cd_autoplay_cycle ? f % 9000 : f - 9000;
+            if (g >= 1500 && g < 4500 && g % 150 < 6)
+                in |= NG_IN_START1;
+            if (g >= 1500)
+            {
+                const int p = g - 1500;
+                in |= ((p / 90) & 1) ? NG_IN_RIGHT : NG_IN_LEFT;
+                if ((p % 240) < 30)
+                    in |= NG_IN_UP;
+                if ((p % 12) < 3)
+                    in |= NG_IN_A;
+                if ((p % 50) < 4)
+                    in |= NG_IN_B;
+                if ((p % 400) < 4)
+                    in |= NG_IN_C;
+            }
+        }
         for (int k = 0; k < nbpokes; k++)
             if (f == bpoke_f[k] && rom.mvs)
                 ((uint8_t *)backup)[bpoke_o[k]] = bpoke_v[k];
@@ -1521,6 +1818,13 @@ int main(int argc, char **argv)
         cp.mid_before = ng_stats()->vram_writes_mid;
         ng_run_frame(in);
         frames_run = f + 1;
+        if (cd_mode && ng_memcard_written())
+            bram_frames++;
+        if (cd_mode)
+        {
+            load_frame(f, ngcd_disc_data_sectors());
+            cda_frame(f);
+        }
         if (memcard_path && ng_memcard_written())
         {
             memcard_frames++;
@@ -1648,6 +1952,8 @@ int main(int argc, char **argv)
                 const int n = use_ymfm ? ng_ymfm_frame(play, audio)
                               : board_audio ? (ng_synth_frame_n(play, audio, 735), 735)
                                             : ng_synth_frame(play, audio);
+                if (cd_mode)
+                    ng_cd_audio_mix(audio, n);
                 t_synth += now_s() - t1;
                 synth_samples += (uint64_t)n;
 #ifdef HOST_SDL
@@ -1985,6 +2291,21 @@ int main(int argc, char **argv)
                 printf(", cannot save to %s", backup_path);
             else
                 printf(", saved to %s", backup_path);
+            if (bf)
+                fclose(bf);
+        }
+        printf("\n");
+    }
+    if (cd_mode)
+        load_report(frames_run);
+    if (cd_mode)
+    {
+        printf("backup RAM: written in %d frames", bram_frames);
+        if (bram_path && (bram_frames || bram_new))
+        {
+            FILE *bf = fopen(bram_path, "wb");
+            if (bf && fwrite(bram, 1, sizeof(bram), bf) == sizeof(bram))
+                printf(", saved to %s", bram_path);
             if (bf)
                 fclose(bf);
         }

@@ -22,6 +22,8 @@
 #define IDC_PICTURES        1016
 #define IDC_PICK            1017
 #define IDC_FORMATS         1018
+#define IDC_TABS            1020
+#define IDC_SRC_LABEL       1021
 #define IDC_SHOW_HELP       1019
 
 #define IDC_PIC_CARD        1101
@@ -30,6 +32,13 @@
 #define IDC_PIC_ZIP         1104
 #define IDC_PIC_INTRO       1105
 #define IDC_PIC_WHERE       1106
+#define IDC_PIC_STANDARD    1107
+#define IDC_PIC_ONLINE      1108
+#define IDC_PIC_KIND_LABEL  1109
+#define IDC_PIC_KIND        1110
+#define IDC_PIC_ALL         1111
+#define IDC_PIC_RELEASE     1112
+#define IDC_PIC_ONLINE_TEXT 1113
 
 #define IDC_PK_INFO         1201
 #define IDC_PK_NOW_LABEL    1202
@@ -38,5 +47,8 @@
 #define IDC_PK_STATUS       1205
 #define IDC_PK_SEL_LABEL    1206
 #define IDC_PK_SEL          1207
+#define IDC_PK_ONLINE       1208
+#define IDC_PK_KIND_LABEL   1209
+#define IDC_PK_KIND         1210
 
 #define IDC_HELP_TEXT       1301

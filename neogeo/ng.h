@@ -94,6 +94,9 @@ typedef struct
      * fix tiles pick a 128 KB bank per row (or per row and 6 columns) from
      * video RAM 0x7500-0x75ff (NG_FIX_BANK_*, from ng_fix_banking()). */
     int fix_bank;
+    /* set by ng_start_cd() (the Neo Geo CD: p, c, s, m1 and va its RAM);
+     * 0 from a front end */
+    int cd;
 } ng_rom_t;
 
 enum
@@ -120,6 +123,109 @@ enum
 };
 /* the fix layer's banking of MAME's machine */
 int ng_fix_banking(const char *machine);
+
+/* --- The Neo Geo CD ------------------------------------------------------------
+ * The CDZ and the front and top loaders (ng_start_cd()): the AES's chips with
+ * RAM where a cartridge has ROM, which the BIOS fills from the disc - the
+ * program (2 MB), the sprites' graphics (4 MB), the samples (1 MB), the Z80's
+ * program and RAM (64 KB) and the fix layer's tiles (128 KB) - and an 8 KB
+ * backup RAM in place of the memory card (the saves). The front end provides
+ * the memory (PSRAM on a board); ng_rom_t's p, c, s, m1 and va then point at
+ * it. The graphics are kept in the drawing's form (ng_c_pack's and
+ * ng_s_pack's), converted as they are written. The program's 64 KB at
+ * 0x100000 are the work RAM (ng_t.ram) as on the AES: that part of prg is not
+ * used. The drive, its controller (an LC8951) and the CD's DMA are Geolith's
+ * (ng_cd.c). */
+#define NG_CD_BIOS_BYTES 0x80000u
+#define NG_CD_PRG_BYTES 0x200000u
+#define NG_CD_SPR_BYTES 0x400000u
+#define NG_CD_PCM_BYTES 0x100000u
+#define NG_CD_Z80_BYTES 0x10000u
+#define NG_CD_FIX_BYTES 0x20000u
+#define NG_CD_BRAM_BYTES 0x2000u
+#define NG_CD_SECTOR_BUF_BYTES 0x10000u /* the LC8951's buffer */
+#define NG_CD_AUDIO_BYTES 8752u         /* the CD audio: a sector and two frames of samples */
+#define NG_CD_DATA_BYTES 2048u          /* a data sector as the drive reads it */
+
+enum
+{
+    NG_CD_BIOS_UNKNOWN,
+    NG_CD_BIOS_FRONT, /* front-sp1.bin, the front loader: the drive at 1x */
+    NG_CD_BIOS_TOP,   /* top-sp1.bin, the top loader: 1x */
+    NG_CD_BIOS_CDZ,   /* neocd.bin, the CDZ: data at 2x */
+    NG_CD_BIOS_UNI    /* uni-bioscd.rom, the UniBIOS CD: as the CDZ */
+};
+enum
+{
+    NG_CD_REGION_JP,
+    NG_CD_REGION_US,
+    NG_CD_REGION_EU
+};
+
+/* The disc, as the drive reads it: tracks 1..tracks(), each from LBA
+ * track_start(t) (the 2-second pregap of the first not counted: MSF = LBA +
+ * 150) to the next one's start or the lead-out; read_data() a data track's
+ * sector's 2048 bytes, read_audio() an audio track's 588 stereo samples (0:
+ * could not, the sector is silence). */
+typedef struct
+{
+    unsigned (*tracks)(void);
+    uint32_t (*track_start)(unsigned track);
+    int (*track_is_audio)(unsigned track);
+    uint32_t (*leadout)(void);
+    int (*read_data)(uint32_t lba, uint8_t *out);
+    int (*read_audio)(uint32_t lba, int16_t *out);
+} ng_cd_disc_t;
+
+typedef struct
+{
+    const uint16_t *bios; /* NG_CD_BIOS_BYTES, in little-endian words as MAME's files */
+    uint16_t *prg;        /* NG_CD_PRG_BYTES, the 68000's words */
+    uint8_t *spr;         /* NG_CD_SPR_BYTES */
+    uint8_t *pcm;         /* NG_CD_PCM_BYTES */
+    uint8_t *z80;         /* NG_CD_Z80_BYTES */
+    uint8_t *fix;         /* NG_CD_FIX_BYTES */
+    uint8_t *bram;        /* NG_CD_BRAM_BYTES, which the front end keeps (loaded, saved) */
+    uint8_t *sectors;     /* NG_CD_SECTOR_BUF_BYTES */
+    int16_t *audio;       /* NG_CD_AUDIO_BYTES */
+    uint8_t *data;        /* NG_CD_DATA_BYTES (not on the stack: core 0's is 4 KB on the board) */
+    int region;           /* NG_CD_REGION_* */
+    const ng_cd_disc_t *disc; /* NULL: no disc in the drive */
+} ng_cd_t;
+
+/* the BIOS's kind (NG_CD_BIOS_*), from its vectors */
+int ng_cd_bios_kind(const uint16_t *bios);
+/* A new backup RAM (no save yet): cleared, and for the UniBIOS the settings
+ * Geolith gives it - the CDZ's mode, the region - so that it starts as a
+ * CDZ. */
+void ng_cd_bram_new(uint8_t *bram, int bios_kind, int region);
+/* after ng_init(), with the video RAM's and the palette's memory set; the
+ * RAM is cleared but for bram. 0: no BIOS of a kind it knows, or memory
+ * missing. ng_memcard_written() tells of changes to bram. */
+int ng_start_cd(const ng_cd_t *cd);
+/* The CDZ's and the UniBIOS's data sectors `times` as fast as their 2x
+ * drive (1: its speed); the CD audio keeps its speed, the front and top
+ * loaders theirs (1x: their BIOS falls behind at 2x). 2 loads in half the
+ * time with the same sectors (16 discs checked); at 3 the BIOS reads
+ * sectors again, the CDZ's loses some games' loads. A setting: kept across
+ * resets and ng_start_cd(). */
+void ng_cd_set_load_speed(unsigned times);
+/* The samples' memory as the machine sees it: a fill is set a piece a frame
+ * (ng_cd.c, pcm_due), so whoever reads ng_cd_t.pcm other than the sound
+ * (a comparison, a saved state) calls this first. */
+void ng_cd_pcm_settle(void);
+/* The CD audio of the last frame (after ng_run_frame()): stereo samples at
+ * 44.1 kHz, as many as the frame's time holds (745 or 746), as the drive
+ * played them. 0: silence (nothing played). */
+int ng_cd_audio(const int16_t **samples);
+/* adds the last frame's CD audio to n stereo samples of out (clipped),
+ * stretched to n (735 a frame at 60 Hz) */
+void ng_cd_audio_mix(int16_t *out, int n);
+/* the same with a frame's CD audio the front end kept (m samples of
+ * ng_cd_audio()'s, at most NG_CD_AUDIO_FRAME_MAX): where another core makes
+ * the sound later; one caller only (it keeps a few samples for the next) */
+#define NG_CD_AUDIO_FRAME_MAX 800
+void ng_cd_mix(const int16_t *in, int m, int16_t *out, int n);
 
 /* the machine's state, cleared; the tables the drawing uses */
 void ng_init(void);

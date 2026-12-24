@@ -40,6 +40,10 @@ void ngt_free_list(char **list);
 /* 0: path and the folders up to it are there */
 int ngt_mkdirs(const char *path);
 int ngt_remove(const char *path);
+/* 0: the folder at path, which was empty, is gone */
+int ngt_rmdir(const char *path);
+/* 0: a new, empty folder in the system's folder for temporary files, its path in out */
+int ngt_temp_dir(char *out, size_t n);
 /* 0: from over to (which may be there already) */
 int ngt_rename(const char *from, const char *to);
 /* The clusters of an open file taken for size bytes now, in one piece when
@@ -50,6 +54,8 @@ int ngt_reserve(FILE *f, uint64_t size);
 int ngt_extents(const char *path);
 /* The bytes free on path's disk, UINT64_MAX: not known */
 uint64_t ngt_free_space(const char *path);
+/* The bytes of a cluster of path's disk, which a file takes whole (an SD card: up to 32 KB, or more) */
+uint32_t ngt_cluster(const char *path);
 /* seconds, from any start */
 double ngt_now(void);
 /* GET of an http or https URL, following redirects: the body to sink in

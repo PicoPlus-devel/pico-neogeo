@@ -15,60 +15,76 @@ CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "ngoTool.manifest"
 /* Drawn by make_icon.py. */
 IDI_APP ICON "ngoTool.ico"
 
-IDD_MAIN DIALOGEX 0, 0, 440, 338
+IDD_MAIN DIALOGEX 0, 0, 440, 356
 STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
       WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN
 CAPTION "ngoTool"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "&Games in:", -1, 7, 9, 60, 8
-    EDITTEXT        IDC_SRC, 70, 7, 300, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "&Browse...", IDC_SRC_BROWSE, 376, 6, 57, 14
-    /* The two choices next to each other: one group, whose arrow keys move between them */
-    AUTORADIOBUTTON "Copies to the &SD card:", IDC_TO_CARD, 7, 27, 90, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "Copies to a &folder:", IDC_TO_FOLDER, 7, 45, 90, 10
-    COMBOBOX        IDC_CARD, 100, 25, 270, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP | WS_GROUP
-    PUSHBUTTON      "B&rowse...", IDC_CARD_BROWSE, 376, 24, 57, 14
-    EDITTEXT        IDC_FOLDER, 100, 43, 270, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "Br&owse...", IDC_FOLDER_BROWSE, 376, 42, 57, 14
-    /* The games it takes: its text set by ngt_gui.c (formats_text) */
-    LTEXT           "", IDC_FORMATS, 7, 62, 426, 42, SS_NOPREFIX
-    CONTROL         "Select &all", IDC_SELECT_ALL, "Button", BS_3STATE | WS_TABSTOP, 7, 108, 70, 10
-    LTEXT           "", IDC_NOTICE, 80, 109, 353, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    /* Where the copies go, for both tabs. The two choices next to each other: one group, whose arrow keys
+       move between them */
+    AUTORADIOBUTTON "Copies to the &SD card:", IDC_TO_CARD, 7, 9, 90, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Copies to a &folder:", IDC_TO_FOLDER, 7, 27, 90, 10
+    COMBOBOX        IDC_CARD, 100, 7, 270, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP | WS_GROUP
+    PUSHBUTTON      "B&rowse...", IDC_CARD_BROWSE, 376, 6, 57, 14
+    EDITTEXT        IDC_FOLDER, 100, 25, 270, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Br&owse...", IDC_FOLDER_BROWSE, 376, 24, 57, 14
+    /* The tabs, only their strip: the controls below it show the chosen tab's games (ngt_gui.c show_tab()) */
+    CONTROL         "", IDC_TABS, WC_TABCONTROL, WS_TABSTOP | WS_GROUP, 7, 45, 426, 15
+    LTEXT           "&Games in:", IDC_SRC_LABEL, 7, 69, 60, 8
+    EDITTEXT        IDC_SRC, 70, 67, 300, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "&Browse...", IDC_SRC_BROWSE, 376, 66, 57, 14
+    /* The games it takes: its text set by ngt_gui.c (formats_text, discs_text) */
+    LTEXT           "", IDC_FORMATS, 7, 85, 426, 42, SS_NOPREFIX
+    CONTROL         "Select &all", IDC_SELECT_ALL, "Button", BS_3STATE | WS_TABSTOP, 7, 128, 70, 10
+    LTEXT           "", IDC_NOTICE, 80, 129, 353, 8, SS_ENDELLIPSIS | SS_NOPREFIX
     CONTROL         "", IDC_GAMES, WC_LISTVIEW, LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL |
-                    LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 7, 120, 426, 106
-    LTEXT           "&Log:", IDC_LOG_LABEL, 7, 231, 60, 8
-    EDITTEXT        IDC_LOG, 7, 241, 426, 61, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
+                    LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 7, 140, 426, 104
+    LTEXT           "&Log:", IDC_LOG_LABEL, 7, 249, 60, 8
+    EDITTEXT        IDC_LOG, 7, 259, 426, 61, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
                     WS_VSCROLL | WS_TABSTOP
-    LTEXT           "", IDC_STATUS, 7, 307, 426, 8, SS_ENDELLIPSIS | SS_NOPREFIX
-    CONTROL         "", IDC_PROGRESS, PROGRESS_CLASS, PBS_SMOOTH, 7, 321, 60, 12
-    PUSHBUTTON      "&Help", IDC_SHOW_HELP, 71, 319, 44, 14
-    PUSHBUTTON      "Pic&k carousel picture...", IDC_PICK, 119, 319, 85, 14
-    PUSHBUTTON      "Install carousel &pictures...", IDC_PICTURES, 207, 319, 106, 14
-    DEFPUSHBUTTON   "&Convert", IDOK, 316, 319, 57, 14
-    PUSHBUTTON      "Close", IDCANCEL, 376, 319, 57, 14
+    LTEXT           "", IDC_STATUS, 7, 325, 426, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    CONTROL         "", IDC_PROGRESS, PROGRESS_CLASS, PBS_SMOOTH, 7, 339, 60, 12
+    PUSHBUTTON      "&Help", IDC_SHOW_HELP, 71, 337, 44, 14
+    PUSHBUTTON      "Pic&k carousel picture...", IDC_PICK, 119, 337, 85, 14
+    PUSHBUTTON      "Install carousel &pictures...", IDC_PICTURES, 207, 337, 106, 14
+    DEFPUSHBUTTON   "&Convert", IDOK, 316, 337, 57, 14
+    PUSHBUTTON      "Close", IDCANCEL, 376, 337, 57, 14
 END
 
 /* The standard pictures: what the card has, the newest release, and where to
    install them from */
-IDD_PICTURES DIALOGEX 0, 0, 320, 130
+IDD_PICTURES DIALOGEX 0, 0, 320, 201
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Install carousel pictures"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo on the SD card. "
-                    "Pictures you picked or made yourself are kept.", IDC_PIC_INTRO, 7, 7, 306, 26, SS_NOPREFIX
-    LTEXT           "On the card:", IDC_PIC_WHERE, 7, 40, 62, 8
-    LTEXT           "", IDC_PIC_CARD, 72, 40, 241, 8, SS_ENDELLIPSIS | SS_NOPREFIX
-    LTEXT           "Newest release:", -1, 7, 53, 62, 8
-    LTEXT           "", IDC_PIC_LATEST, 72, 53, 241, 26, SS_NOPREFIX
-    AUTOCHECKBOX    "&Also replace the pictures I picked or made myself", IDC_PIC_REPLACE, 7, 86, 306, 10
-    DEFPUSHBUTTON   "&Install", IDOK, 107, 109, 80, 14
-    PUSHBUTTON      "From a &zip file...", IDC_PIC_ZIP, 191, 109, 70, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 265, 109, 48, 14
+    LTEXT           "The carousel pictures of the games and discs, for \\Metadata\\neogeo and "
+                    "\\Metadata\\neogeocd on the SD card.", IDC_PIC_INTRO, 7, 7, 306, 26, SS_NOPREFIX
+    AUTORADIOBUTTON "The &standard pictures, released with picoNeoGeo: title screens, in-game pictures, box art", IDC_PIC_STANDARD, 7, 38, 306, 10,
+                    WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&Online pictures, for each game and disc on the card", IDC_PIC_ONLINE, 7, 106, 306, 10
+    LTEXT           "On the card:", IDC_PIC_WHERE, 19, 53, 62, 8, WS_GROUP
+    LTEXT           "", IDC_PIC_CARD, 84, 53, 229, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT           "Newest release:", IDC_PIC_RELEASE, 19, 65, 62, 8
+    LTEXT           "", IDC_PIC_LATEST, 84, 65, 229, 18, SS_NOPREFIX
+    AUTOCHECKBOX    "&Also replace the pictures I picked or made myself", IDC_PIC_REPLACE, 19, 86, 294, 10,
+                    WS_GROUP | WS_TABSTOP
+    LTEXT           "From libretro-thumbnails (github.com/libretro-thumbnails); no account is needed. A game "
+                    "it has no such picture of keeps the picture it has.", IDC_PIC_ONLINE_TEXT,
+                    19, 120, 294, 18, SS_NOPREFIX
+    LTEXT           "&Kind:", IDC_PIC_KIND_LABEL, 19, 145, 40, 8
+    COMBOBOX        IDC_PIC_KIND, 84, 143, 110, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_GROUP | WS_TABSTOP
+    AUTOCHECKBOX    "&Replace all pictures of this kind (else only games and discs without one get it)", IDC_PIC_ALL,
+                    19, 162, 294, 10, WS_GROUP | WS_TABSTOP
+    DEFPUSHBUTTON   "&Install", IDOK, 87, 180, 100, 14, WS_GROUP
+    PUSHBUTTON      "From a &zip file...", IDC_PIC_ZIP, 191, 180, 70, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 265, 180, 48, 14
 END
 
-/* The picture picker: the frames of a game's attract mode, one to pick.
+/* The picture picker: the frames of a game's or a disc's attract mode, and its
+   online pictures (Get online pictures), one to pick, as the title screen, the
+   in-game picture or the box art (Use as).
    Laid out by ngt_gui.c (pick_layout()) for the size of its pictures. */
 IDD_PICK DIALOGEX 0, 0, 470, 300
 STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX |
@@ -76,14 +92,17 @@ STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFR
 CAPTION "Pick a carousel picture"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "", IDC_PK_INFO, 7, 7, 456, 18, SS_NOPREFIX
+    LTEXT           "", IDC_PK_INFO, 7, 7, 456, 26, SS_NOPREFIX
     LTEXT           "On the card now:", IDC_PK_NOW_LABEL, 7, 30, 80, 8
     CONTROL         "", IDC_PK_NOW, "Static", SS_OWNERDRAW, 7, 40, 80, 60
     LTEXT           "Selected:", IDC_PK_SEL_LABEL, 7, 106, 80, 8, SS_NOPREFIX
     CONTROL         "", IDC_PK_SEL, "Static", SS_OWNERDRAW, 7, 116, 80, 60
     CONTROL         "", IDC_PK_FRAMES, WC_LISTVIEW, LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE |
                     WS_BORDER | WS_TABSTOP, 95, 30, 368, 240
-    LTEXT           "", IDC_PK_STATUS, 7, 281, 300, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    PUSHBUTTON      "&Get online pictures", IDC_PK_ONLINE, 7, 279, 85, 14
+    LTEXT           "", IDC_PK_STATUS, 98, 281, 104, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT           "Use &as:", IDC_PK_KIND_LABEL, 206, 281, 28, 8
+    COMBOBOX        IDC_PK_KIND, 238, 279, 74, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     DEFPUSHBUTTON   "&Use this picture", IDOK, 316, 279, 90, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 410, 279, 53, 14
 END

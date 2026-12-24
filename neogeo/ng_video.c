@@ -1298,7 +1298,10 @@ static void NG_HOT(draw_line)(int line, uint32_t n)
     uint16_t *dst = &ng.fb[(line - NG_PIC_TOP) * ng.fb_stride];
 #endif
     const uint16_t *pens = ng.pens;
-    const uint16_t bg = pens[0xfff];
+    /* the CD: FF0119 0 shows no picture (black), FF0111 and FF0115 hide
+     * the sprites and the fix layer */
+    const unsigned cdv = ng.rom.cd ? ng.cd.video : NG_CDV_VIDEO | NG_CDV_SPR | NG_CDV_FIX;
+    const uint16_t bg = (cdv & NG_CDV_VIDEO) ? pens[0xfff] : 0;
     {
         /* NG_W pixels, two at a time (rows start word-aligned) */
         uint32_t *d32 = (uint32_t *)(void *)dst;
@@ -1306,13 +1309,22 @@ static void NG_HOT(draw_line)(int line, uint32_t n)
         for (int i = 0; i < NG_W / 2; i++)
             d32[i] = bg2;
     }
-    if (fbufs)
-        draw_sprites_fetched(n, dst, pens);
-    else
-        draw_sprites(line, dst, pens);
-    NG_PROF_BEGIN();
-    draw_fix(line, dst, pens);
-    NG_PROF_END(NG_PROF_FIX);
+    if (cdv & NG_CDV_VIDEO)
+    {
+        if (cdv & NG_CDV_SPR)
+        {
+            if (fbufs)
+                draw_sprites_fetched(n, dst, pens);
+            else
+                draw_sprites(line, dst, pens);
+        }
+        if (cdv & NG_CDV_FIX)
+        {
+            NG_PROF_BEGIN();
+            draw_fix(line, dst, pens);
+            NG_PROF_END(NG_PROF_FIX);
+        }
+    }
 #if NG_ROW_BUFFER
     {
         /* a word at a time (volatile: GCC would call memcpy, in flash,

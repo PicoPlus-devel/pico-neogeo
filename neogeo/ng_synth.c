@@ -43,7 +43,8 @@ static inline uint64_t out_at(uint64_t fm_sample)
     return fm_sample * out_rate * 144u / CLOCK;
 }
 
-static void apply(uint32_t e)
+/* (in SRAM: core 1 runs it for every write, see ng_fm.c's ssg_buf) */
+static void NG_HOT(apply)(uint32_t e)
 {
     if (keep != NG_SYNTH_ALL && (e = ng_synth_filter(e, keep)) == NG_SYNTH_DROP)
         return;

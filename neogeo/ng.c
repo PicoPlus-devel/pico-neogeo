@@ -111,8 +111,42 @@ static void map_palette(void)
         map_rd(pg, pal, 0x1fff, 0);
 }
 
+/* the CD's fetches past the program's RAM (0x200000-0x2fffff): nothing there */
+static const uint16_t no_code[0x800] = {0};
+
+/* The CD: the program's RAM at 0x000000-0x1fffff (0x100000-0x10ffff ng.ram),
+ * the vectors the BIOS's until REG_SWPROM, the palette, the BIOS (512 KB)
+ * at 0xc00000; the rest on the slow side */
+static void map_pages_cd(void)
+{
+    memset(ng_rd, 0, sizeof(ng_rd));
+    memset(ng_wr, 0, sizeof(ng_wr));
+    for (int pg = 0; pg < 0x20; pg++)
+    {
+        uint16_t *p = ng_cd_prg((uint32_t)pg << 16);
+        map_rd(pg, p, 0xffff, 0);
+        ng_wr[pg].ptr = p;
+        ng_wr[pg].mask = 0xffff;
+        ng_wr[pg].lo = 0;
+        ng_wr[pg].span = 0x10000;
+    }
+    map_vectors();
+    for (int pg = 0xc0; pg < 0xd0; pg++)
+        map_rd(pg, ng.rom.bios, 0x7ffff, 0);
+    map_palette();
+    for (int i = 0; i < 0x200; i++)
+        ng_fetch_page[i] = ng_cd_prg((uint32_t)i << 12);
+    for (int i = 0x200; i < 0x300; i++)
+        ng_fetch_page[i] = no_code;
+}
+
 static void map_pages(void)
 {
+    if (ng.rom.cd)
+    {
+        map_pages_cd();
+        return;
+    }
     memset(ng_rd, 0, sizeof(ng_rd));
     memset(ng_wr, 0, sizeof(ng_wr));
     for (int pg = 0; pg < 16; pg++)
@@ -165,13 +199,42 @@ static void map_fix(void)
 
 static void update_irq(void)
 {
+    if (ng.rom.cd)
+    {
+        /* the CD: the raster timer (and the start's) at level 3, the CD's
+         * at 2, vblank at 1 */
+        m68k_set_irq((ng.irq3 || ng.irq2) ? 3 : ng.cd.irq ? 2 : ng.irq1 ? 1 : 0);
+        return;
+    }
     m68k_set_irq(ng.irq3 ? 3 : ng.irq2 ? 2 : ng.irq1 ? 1 : 0);
+}
+
+void ng_update_irq(void)
+{
+    update_irq();
 }
 
 int NG_HOT(ng_m68k_int_ack)(int level)
 {
-    (void)level;
-    return M68K_INT_ACK_AUTOVECTOR;
+    if (!ng.rom.cd)
+        return M68K_INT_ACK_AUTOVECTOR;
+    /* the CD's own vectors, the interrupt cleared by its acknowledge
+     * (Geolith): vblank 0x68, the CD's 0x54 / 0x58, the timer 0x64 */
+    switch (level)
+    {
+    case 1:
+        ng.irq1 = 0;
+        update_irq();
+        return 0x68 / 4;
+    case 2:
+        return ng_cd_irq_ack();
+    case 3:
+        ng.irq2 = ng.irq3 = 0;
+        update_irq();
+        return 0x64 / 4;
+    default:
+        return M68K_INT_ACK_AUTOVECTOR;
+    }
 }
 
 /* the raster timer: (counter + 1) pixels, 2 68000 cycles each, from now */
@@ -191,7 +254,8 @@ static inline uint64_t z_now(void)
 
 static void update_nmi(void)
 {
-    z80_set_nmi_line(&ng.z80, ng.sound_pending && ng.nmi_enabled);
+    /* the CD: no NMI while the Z80 is not enabled (FF0183, Geolith) */
+    z80_set_nmi_line(&ng.z80, ng.sound_pending && ng.nmi_enabled && (!ng.rom.cd || ng.cd.z80_enabled));
 }
 
 /* The Z80's map: 0x0000-0x7fff the start of M1, then four windows into it
@@ -307,6 +371,8 @@ static void zhot_update(void)
 
 uint32_t ng_z80_hot_bytes(int slots)
 {
+    if (ng.rom.cd)
+        return 0; /* the CD's Z80 runs from RAM the 68000 writes */
     if (slots > 64)
         slots = 64;
     if (slots <= 0 || !ng.rom.m1_size)
@@ -316,6 +382,8 @@ uint32_t ng_z80_hot_bytes(int slots)
 
 int ng_set_z80_hot(void *mem, int slots)
 {
+    if (ng.rom.cd)
+        return 0;
     if (slots > 64)
         slots = 64;
     memset(&ng.zhot, 0, sizeof(ng.zhot));
@@ -378,8 +446,11 @@ static uint8_t NG_HOT(z_in)(z80_t *cpu, uint16_t port)
     }
     if ((p & 0x0c) == 0x08)
     {
-        ng.zbank[p & 3] = port >> 8;
-        map_zbank(p & 3);
+        if (!ng.rom.cd) /* the CD's Z80 sees its 64 KB of RAM, unbanked */
+        {
+            ng.zbank[p & 3] = port >> 8;
+            map_zbank(p & 3);
+        }
         z80_spin_break(cpu);
         return 0;
     }
@@ -406,11 +477,24 @@ static void NG_HOT(z_out)(z80_t *cpu, uint16_t port, uint8_t d)
         ng.sound_reply = d;
 }
 
+/* the CD's Z80 stopped: held in reset, or its bus the 68000's */
+static inline int z80_stopped(void)
+{
+    return ng.rom.cd && (ng.cd.z80_busreq || ng.cd.z80_held);
+}
+
 /* the Z80 up to time t (Z80 cycles), stopping at the YM2610's timers */
 static void NG_HOT(sound_sync)(uint64_t t)
 {
     if (z_now() >= t)
         return;
+    if (z80_stopped())
+    {
+        /* the time and the YM2610's timers go on */
+        ng.z_base = t + (int64_t)ng.z80.icount;
+        z80_set_irq_line(&ng.z80, ng_ym_advance(t));
+        return;
+    }
     NG_PROF_BEGIN();
     while (z_now() < t)
     {
@@ -430,6 +514,38 @@ static void NG_HOT(sound_sync)(uint64_t t)
     NG_PROF_END(NG_PROF_Z80);
 }
 
+void ng_sound_sync_now(void)
+{
+    sound_sync(ng_now() / 3);
+}
+
+/* FF0183: 0 holds the Z80 in reset (and resets the YM2610), anything else
+ * resets it and lets it go (Geolith: on every such write) */
+void ng_cd_z80_reset_line(int asserted)
+{
+    ng_sound_sync_now();
+    if (asserted)
+    {
+        ng.cd.z80_enabled = 0;
+        ng.cd.z80_held = 1;
+        ng_ym_reset(z_now());
+        z80_set_irq_line(&ng.z80, ng_ym_advance(z_now()));
+    }
+    else
+    {
+        ng.cd.z80_enabled = 1;
+        ng.cd.z80_held = 0;
+        z80_reset(&ng.z80);
+    }
+    update_nmi();
+}
+
+void ng_cd_z80_busreq(int held)
+{
+    ng_sound_sync_now();
+    ng.cd.z80_busreq = (uint8_t)(held != 0);
+}
+
 static void sound_reset(void)
 {
     const uint64_t t = ng.tcur == 0 ? 0 : z_now();
@@ -440,6 +556,17 @@ static void sound_reset(void)
     ng.z80.in = z_in;
     ng.z80.out = z_out;
     ng.z80.fetch_count = ng.zhot.count;
+    if (ng.rom.cd)
+    {
+        /* 64 KB of RAM, all of its map */
+        for (int i = 0; i < 0x100; i++)
+            ng.z80.rd_page[i] = ng.z80.wr_page[i] = &ng.cd.mem.z80[(uint32_t)i << 8];
+        z80_reset(&ng.z80);
+        ng.sound_latch = ng.sound_pending = ng.sound_reply = 0;
+        ng.nmi_enabled = 0;
+        ng_ym_reset(t);
+        return;
+    }
     for (int i = 0; i < 0x80; i++)
         zmap(i);
     for (int i = 0xf8; i < 0x100; i++)
@@ -479,6 +606,18 @@ static void memcard_w(unsigned a, unsigned v)
     if (!ng.memcard || (ng.latch & NG_LATCH_CARD_LOCK1) || !(ng.latch & NG_LATCH_CARD_UNLOCK2))
         return;
     uint8_t *b = &ng.memcard[(a >> 1) & (NG_MEMCARD_BYTES - 1)];
+    if (*b != (uint8_t)v)
+    {
+        *b = (uint8_t)v;
+        ng.memcard_written = 1;
+    }
+}
+
+/* the CD's backup RAM: a byte at each word address (Geolith: any byte
+ * write lands) */
+static void bram_w(unsigned a, unsigned v)
+{
+    uint8_t *b = &ng.cd.mem.bram[(a >> 1) & (NG_CD_BRAM_BYTES - 1)];
     if (*b != (uint8_t)v)
     {
         *b = (uint8_t)v;
@@ -662,6 +801,16 @@ unsigned NG_HOT(ng_m68k_read16_slow)(unsigned a)
             return lspc_mode();
         }
     default:
+        if (ng.rom.cd)
+        {
+            /* the CD: the backup RAM in the odd bytes, the transfer area
+             * and the CD's registers */
+            if ((a >> 16) >= 0x80 && (a >> 16) < 0xc0)
+                return 0xff00u | ng.cd.mem.bram[(a >> 1) & (NG_CD_BRAM_BYTES - 1)];
+            if ((a >> 16) >= 0xd0)
+                return ng_cd_read16(a);
+            break;
+        }
         if ((a >> 16) >= 0x80 && (a >> 16) < 0xc0)
             return memcard_r(a);
         if ((a >> 16) >= 0x20 && (a >> 16) < 0x30)
@@ -673,6 +822,12 @@ unsigned NG_HOT(ng_m68k_read16_slow)(unsigned a)
 
 unsigned NG_HOT(ng_m68k_read8_slow)(unsigned a)
 {
+    if (ng.rom.cd && (a >> 16) >= 0x80 && !((a >> 16) >= 0xc0 && (a >> 16) < 0xd0))
+    {
+        if ((a >> 16) < 0xc0)
+            return (a & 1) ? ng.cd.mem.bram[(a >> 1) & (NG_CD_BRAM_BYTES - 1)] : 0xff;
+        return ng_cd_read8(a);
+    }
     /* the memory card: its byte is on D0-D7 but the card is enabled by /UDS,
      * so a byte read gets nothing from it at either address (MAME) */
     if ((a >> 16) >= 0x80 && (a >> 16) < 0xc0)
@@ -827,15 +982,23 @@ void NG_HOT(ng_m68k_write16_slow)(unsigned a, unsigned v)
     }
     if (pg >= 0x20 && pg < 0x30 && ng.rom.prot && ng_prot_w16(a, v, 0xffff))
         return;
+    if (ng.rom.cd && pg >= 0x80 && !(pg >= 0xc0 && pg < 0xd0))
+    {
+        if (pg < 0xc0)
+            bram_w(a, v & 0xff);
+        else
+            ng_cd_write16(a, v);
+        return;
+    }
     switch (pg)
     {
     case 0x2f:
-        if (a >= 0x2ffff0)
+        if (a >= 0x2ffff0 && !ng.rom.cd)
             bank_select(v);
         break;
     case 0x30:
     case 0x31:
-        if (ng.rom.mvs)
+        if (ng.rom.mvs || ng.rom.cd)
             ng.wd_kick = ng_now(); /* the watchdog, at 0x300001 */
         break;
     case 0x32:
@@ -879,15 +1042,23 @@ void NG_HOT(ng_m68k_write8_slow)(unsigned a, unsigned v)
     if (pg >= 0x20 && pg < 0x30 && ng.rom.prot &&
         ng_prot_w16(a & ~1u, (a & 1) ? v : v << 8, (a & 1) ? 0x00ffu : 0xff00u))
         return;
+    if (ng.rom.cd && pg >= 0x80 && !(pg >= 0xc0 && pg < 0xd0))
+    {
+        if (pg < 0xc0)
+            bram_w(a, v);
+        else
+            ng_cd_write8(a, v);
+        return;
+    }
     switch (pg)
     {
     case 0x2f:
-        if (a >= 0x2ffff0)
+        if (a >= 0x2ffff0 && !ng.rom.cd)
             bank_select((a & 1) ? v : v << 8);
         break;
     case 0x30:
     case 0x31:
-        if ((a & 1) && ng.rom.mvs)
+        if ((a & 1) && (ng.rom.mvs || ng.rom.cd))
             ng.wd_kick = ng_now(); /* the watchdog */
         break;
     case 0x32:
@@ -978,15 +1149,21 @@ void NG_HOT(ng_run_frame)(uint32_t inputs)
         {
             const uint64_t tf = next_fixed < 3 ? t0 + fixed[next_fixed] : UINT64_MAX;
             const uint64_t ti = ng.irq2_at >= 0 ? (uint64_t)ng.irq2_at : UINT64_MAX;
-            if (tf <= ng.tcur || ti <= ng.tcur)
+            const uint64_t tc = ng.rom.cd ? ng.cd.next : UINT64_MAX; /* the CD's sector timer */
+            if (tf <= ng.tcur || ti <= ng.tcur || tc <= ng.tcur)
                 only_drawn = 0;
-            if (tf <= ng.tcur && tf <= ti)
+            if (tf <= ng.tcur && tf <= ti && tf <= tc)
             {
                 switch (next_fixed++)
                 {
                 case 0:
-                    ng.irq1 = 1;
-                    update_irq();
+                    if (ng.rom.cd && ng_cd_vbl_masked())
+                        ng.cd.vbl_pending = 1; /* until FF0004 lets it through */
+                    else
+                    {
+                        ng.irq1 = 1;
+                        update_irq();
+                    }
                     break;
                 case 1:
                     if (ng.irq2ctrl & 0x40)
@@ -998,8 +1175,10 @@ void NG_HOT(ng_run_frame)(uint32_t inputs)
                     break;
                 }
             }
-            else if (ti <= ng.tcur)
+            else if (ti <= ng.tcur && ti <= tc)
                 irq2_expire();
+            else if (tc <= ng.tcur)
+                ng_cd_tick();
             else
                 break;
         }
@@ -1010,6 +1189,8 @@ void NG_HOT(ng_run_frame)(uint32_t inputs)
             until = t0 + fixed[next_fixed];
         if (ng.irq2_at >= 0 && (uint64_t)ng.irq2_at < until)
             until = (uint64_t)ng.irq2_at;
+        if (ng.rom.cd && ng.cd.next < until)
+            until = ng.cd.next;
         int to_draw = 0;
         if (paced && ng.draw_on) /* (the pager's hold may stop the drawing) */
         {
@@ -1035,11 +1216,23 @@ void NG_HOT(ng_run_frame)(uint32_t inputs)
     ng_video_frame_end();
     sound_sync(end / 3);
     ng_ym_frame_end(end / 3);
+    if (ng.rom.cd)
+    {
+        ng_cd_frame_end(end);
+        /* the sprites' graphics written: the cache's lines written back, as
+         * the drawing's fetch reads PSRAM past the cache (ng_fetch.c) - seen
+         * from the next frame on */
+        if (ng.cd.spr_written)
+        {
+            ng.cd.spr_written = 0;
+            ng_fetch_reset();
+        }
+    }
     ng.frame_t0 = end;
     ng.stats.frames++;
     /* the MVS's watchdog: 3244030 ticks of the 24 MHz clock without a kick
      * reset the machine (MAME), here at the frame's end */
-    if (ng.rom.mvs && ng.tcur - ng.wd_kick > 3244030u / 2u)
+    if ((ng.rom.mvs || (ng.rom.cd && ng.cd.wd_on)) && ng.tcur - ng.wd_kick > 3244030u / 2u)
     {
         ng.stats.watchdog_resets++;
         ng_reset();
@@ -1076,7 +1269,7 @@ static void machine_reset(void)
     ng.latch = 0;
     map_fix();
     ng.wd_kick = ng.tcur;
-    ng.bank_base = ng.rom.p_size > 0x100000u ? 0x100000u : 0;
+    ng.bank_base = ng.rom.p_size > 0x100000u && !ng.rom.cd ? 0x100000u : 0;
     ng.card_bank = 0;
     ng_prot_reset();
     ng.irq1 = ng.irq2 = 0;
@@ -1086,6 +1279,8 @@ static void machine_reset(void)
     map_pages();
     ng_video_reset();
     sound_reset();
+    if (ng.rom.cd)
+        ng_cd_reset();
     update_irq();
     /* the vectors are the BIOS's: the stack and the start from there */
     m68k_pulse_reset();
@@ -1093,13 +1288,63 @@ static void machine_reset(void)
     m68k_set_reg(M68K_REG_PC, ((uint32_t)ng.rom.bios[2] << 16) | ng.rom.bios[3]);
 }
 
+static void power_on(const ng_rom_t *rom);
+
 int ng_start(const ng_rom_t *rom)
 {
     if (!rom->bios || !rom->p || rom->p_size < 0x10000 || (rom->p_size & 0xffff) || !rom->m1 ||
         rom->m1_size < 0x10000 || (rom->m1_size & (rom->m1_size - 1)) || !rom->s || !rom->s_size || !rom->c ||
         rom->c_size < 0x80 || !rom->va || !ng.vram_cold || !ng.pal || (rom->mvs && !ng.backup) ||
-        (rom->prot == NG_PROT_PVC && !rom->cart_ram))
+        (rom->prot == NG_PROT_PVC && !rom->cart_ram) || rom->cd)
         return 0;
+    power_on(rom);
+    return 1;
+}
+
+/* the CD's RAM as at power on (the backup RAM kept) */
+static void cd_clear(void)
+{
+    memset(ng.cd.mem.prg, 0, NG_CD_PRG_BYTES);
+    memset(ng.cd.mem.spr, 0, NG_CD_SPR_BYTES);
+    memset(ng.cd.mem.pcm, 0, NG_CD_PCM_BYTES);
+    memset(ng.cd.mem.z80, 0, NG_CD_Z80_BYTES);
+    memset(ng.cd.mem.fix, 0, NG_CD_FIX_BYTES);
+    memset(ng.cd.mem.sectors, 0, NG_CD_SECTOR_BUF_BYTES);
+    ng.cd.spr_written = 1; /* (the cache written back at the first frame's end) */
+    ng_cd_power_on();
+}
+
+int ng_start_cd(const ng_cd_t *cd)
+{
+    const int kind = ng_cd_bios_kind(cd->bios);
+    if (kind == NG_CD_BIOS_UNKNOWN || !cd->prg || !cd->spr || !cd->pcm || !cd->z80 || !cd->fix || !cd->bram ||
+        !cd->sectors || !cd->audio || !ng.vram_cold || !ng.pal)
+        return 0;
+    ng_rom_t rom;
+    memset(&rom, 0, sizeof(rom));
+    rom.bios = cd->bios;
+    rom.p = cd->prg;
+    rom.p_size = NG_CD_PRG_BYTES;
+    rom.c = cd->spr;
+    rom.c_size = NG_CD_SPR_BYTES;
+    rom.s = cd->fix;
+    rom.s_size = NG_CD_FIX_BYTES;
+    rom.m1 = cd->z80;
+    rom.m1_size = NG_CD_Z80_BYTES;
+    rom.va = cd->pcm;
+    rom.va_size = NG_CD_PCM_BYTES;
+    rom.cd = 1;
+    ng.cd.mem = *cd;
+    ng.cd.kind = kind;
+    ng.memcard = cd->bram; /* the slot's card, in REG_STATUS_B: always in */
+    ng.memcard_written = 0;
+    cd_clear();
+    power_on(&rom);
+    return 1;
+}
+
+static void power_on(const ng_rom_t *rom)
+{
     ng.rom = *rom;
     memset(&ng.zhot, 0, sizeof(ng.zhot)); /* a new game: ng_set_z80_hot() again */
     if (!ng.rom.c_hi || ng.rom.c_split > ng.rom.c_size)
@@ -1123,7 +1368,6 @@ int ng_start(const ng_rom_t *rom)
     ng_rtc_power_on();
     ng_prot_power_on();
     machine_reset();
-    return 1;
 }
 
 void ng_reset(void)
@@ -1141,6 +1385,8 @@ void ng_power_cycle(void)
     memset(ng.pal, 0, NG_PALETTE_WORDS * sizeof(uint16_t));
     ng.irq3 = 1;
     ng_prot_power_on();
+    if (ng.rom.cd)
+        cd_clear();
     machine_reset();
     ng.tcur = t;
 }

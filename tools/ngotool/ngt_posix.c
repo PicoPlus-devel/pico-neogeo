@@ -115,6 +115,18 @@ int ngt_remove(const char *path)
     return remove(path);
 }
 
+int ngt_rmdir(const char *path)
+{
+    return rmdir(path);
+}
+
+int ngt_temp_dir(char *out, size_t n)
+{
+    const char *t = getenv("TMPDIR");
+    const int l = snprintf(out, n, "%s/ngotool-XXXXXX", t && *t ? t : "/tmp");
+    return l > 0 && (size_t)l < n && mkdtemp(out) ? 0 : -1;
+}
+
 int ngt_rename(const char *from, const char *to)
 {
     return rename(from, to);
@@ -136,6 +148,12 @@ uint64_t ngt_free_space(const char *path)
 {
     struct statvfs s;
     return statvfs(path, &s) == 0 ? (uint64_t)s.f_bavail * s.f_frsize : UINT64_MAX;
+}
+
+uint32_t ngt_cluster(const char *path)
+{
+    struct statvfs s;
+    return statvfs(path, &s) == 0 && s.f_frsize ? (uint32_t)s.f_frsize : 32768;
 }
 
 double ngt_now(void)

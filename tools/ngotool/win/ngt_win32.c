@@ -242,6 +242,36 @@ int ngt_remove(const char *path)
     return ok ? 0 : -1;
 }
 
+int ngt_rmdir(const char *path)
+{
+    wchar_t *w = wpath(path);
+    const BOOL ok = w && RemoveDirectoryW(w);
+    free(w);
+    return ok ? 0 : -1;
+}
+
+int ngt_temp_dir(char *out, size_t n)
+{
+    wchar_t tmp[MAX_PATH + 1], dir[MAX_PATH + 64];
+    const DWORD l = GetTempPathW(MAX_PATH + 1, tmp); /* ends with a separator */
+    if (!l || l > MAX_PATH)
+        return -1;
+    for (int i = 0; i < 100; i++)
+    {
+        swprintf(dir, MAX_PATH + 64, L"%lsngoTool-%lu-%d", tmp, (unsigned long)GetCurrentProcessId(), i);
+        if (CreateDirectoryW(dir, NULL))
+        {
+            char *s = ngt_narrow(dir);
+            const int r = snprintf(out, n, "%s", s);
+            free(s);
+            return r > 0 && (size_t)r < n ? 0 : -1;
+        }
+        if (GetLastError() != ERROR_ALREADY_EXISTS)
+            return -1;
+    }
+    return -1;
+}
+
 int ngt_rename(const char *from, const char *to)
 {
     wchar_t *f = wpath(from), *t = wpath(to);
@@ -315,6 +345,17 @@ uint64_t ngt_free_space(const char *path)
     const BOOL ok = GetDiskFreeSpaceExW(w, &avail, NULL, NULL);
     free(w);
     return ok ? avail.QuadPart : UINT64_MAX;
+}
+
+uint32_t ngt_cluster(const char *path)
+{
+    wchar_t root[1024];
+    DWORD sectors, bytes, free_clusters, clusters;
+    wchar_t *w = wpath(path);
+    const BOOL ok = GetVolumePathNameW(w, root, 1024) &&
+                    GetDiskFreeSpaceW(root, &sectors, &bytes, &free_clusters, &clusters) && sectors && bytes;
+    free(w);
+    return ok ? sectors * bytes : 32768;
 }
 
 double ngt_now(void)

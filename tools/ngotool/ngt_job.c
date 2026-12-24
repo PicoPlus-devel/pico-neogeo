@@ -199,6 +199,86 @@ static int write_names(const char *dir, const ngt_game_t *g)
     return ok ? 1 : -1;
 }
 
+void ngt_disk(const char *path, ngt_disk_t *k)
+{
+    char p[NGT_PATH + 1];
+    ngt_stat_t st;
+    snprintf(p, NGT_PATH, "%s", path);
+    while (ngt_stat(p, &st) != 0)
+    {
+        /* the folder above */
+        char *s = strrchr(p, '/'), *b = strrchr(p, NGT_SEP);
+        if (b > s)
+            s = b;
+        if (!s || s == p)
+        {
+            snprintf(p, sizeof(p), "%s", s ? "/" : ".");
+            break;
+        }
+        if (s[-1] == ':') /* a drive */
+        {
+            s[1] = 0;
+            break;
+        }
+        *s = 0;
+    }
+    k->free = ngt_free_space(p);
+    k->cluster = ngt_cluster(p);
+}
+
+int64_t ngt_on_disk(const ngt_disk_t *k, uint64_t size)
+{
+    return (int64_t)((size + k->cluster - 1) / k->cluster * k->cluster);
+}
+
+int64_t ngt_game_room(const ngt_dest_t *d, const ngt_game_t *g, const ngt_disk_t *k)
+{
+    char dir[NGT_PATH], path[NGT_PATH], xml[512];
+    ngo_header_t h;
+    ngt_stat_t st;
+    ngo_layout(&h, g->set, g->size, g->stamp);
+    int64_t room = ngt_on_disk(k, h.total);
+    ngt_join(dir, sizeof(dir), d->dir, g->set);
+    if (ngt_stat(dir, &st) != 0)
+        room += k->cluster;
+    ngt_dest_copy(d, g, path, sizeof(path));
+    if (ngt_stat(path, &st) == 0 && !st.dir)
+        room -= ngt_on_disk(k, st.size);
+    ngt_join(path, sizeof(path), dir, "romset.xml");
+    if (ngt_names_xml(g, xml, sizeof(xml)) && ngt_stat(path, &st) != 0)
+        room += k->cluster;
+    return room;
+}
+
+void ngt_need_add(ngt_need_t *s, int64_t room)
+{
+    s->now += room;
+    if (s->now > s->most)
+        s->most = s->now;
+    s->n++;
+}
+
+uint64_t ngt_need_total(const ngt_need_t *s, const ngt_disk_t *k)
+{
+    return (uint64_t)s->most + 2 * k->cluster + (1u << 20);
+}
+
+int ngt_enough(const ngt_need_t *s, const ngt_disk_t *k, const char *what, char *line, size_t n)
+{
+    const uint64_t need = ngt_need_total(s, k);
+    line[0] = 0;
+    if (s->most <= 0 || k->free == UINT64_MAX || k->free >= need)
+        return 1; /* also when they only replace files as large */
+    char these[64];
+    if (s->n > 1)
+        snprintf(these, sizeof(these), "these %d %ss", s->n, what);
+    else
+        snprintf(these, sizeof(these), "this %s", what);
+    snprintf(line, n, "Not enough free space for %s: %u MB needed, %u MB free.", these,
+             (unsigned)((need + (1u << 20) - 1) >> 20), (unsigned)(k->free >> 20));
+    return 0;
+}
+
 int ngt_make_copy(const ngt_dest_t *d, const ngt_game_t *g, int (*progress)(void *ctx, uint32_t done, uint32_t total),
                   void *pctx, ngt_log_fn log, void *ctx)
 {

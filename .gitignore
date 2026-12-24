@@ -36,6 +36,7 @@ fpga
 hosttest/ng_host
 hosttest/ng_host_*
 hosttest/pagesim
+hosttest/listsim
 hosttest/obj*/
 hosttest/out*/
 hosttest/**/*.ppm

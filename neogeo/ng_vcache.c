@@ -9,6 +9,7 @@
  * user's hands (pin[]) and not being read.
  */
 #include "ng_vcache.h"
+#include "ng_port.h"
 
 #include <string.h>
 
@@ -125,7 +126,8 @@ static void ask_sample(uint32_t base, uint32_t nblocks, uint32_t start, uint32_t
         ask(base + b + k, 0);
 }
 
-void ng_vcache_scan(const ng_ym_log_t *log)
+/* (in SRAM: core 1 runs it each frame, see ng_fm.c's ssg_buf) */
+void NG_HOT(ng_vcache_scan)(const ng_ym_log_t *log)
 {
     if (!vc.mem)
         return;

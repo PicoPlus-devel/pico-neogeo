@@ -1,0 +1,28 @@
+# The IGDB games of the sets and discs that tools/mkinfo.py does not match by their title, checked by hand:
+# kind (cart: a MAME parent set; disc: a Redump name), TAB, the name, TAB, IGDB's game id ("-": none), TAB, IGDB's name
+# or why there is none. Clones take their parent set's game.
+cart	2020bb	46193	Super Baseball 2020
+cart	neocup98	39529	Neo Geo Cup '98: The Road to the Victory
+cart	crswd2bl	47588	Crossed Swords II
+cart	bakatono	47575	Bakatonosama Mahjong Manyuki
+cart	marukodq	47574	Chibi Maruko-chan Deluxe Quiz
+cart	bbb2	40189	Bang 2 Busters
+cart	etyphoon	279834	The Eye of Typhoon: Tsunami Edition/Saiki
+cart	totc	47591	Treasure of the Caribbean
+cart	kof2003ps2	15433	The King of Fighters 2003
+cart	cpbarrel	320453	Captain Barrel (IGDB lists it for the Switch only)
+cart	cybforce	310147	Cyborg Force (IGDB lists it for Windows and the Switch only)
+cart	gladmort	320021	GladMort (IGDB lists it for other consoles only)
+cart	sbp	-	IGDB's Super Bubble Pop is the 2002 game of other consoles
+cart	goldnaxe	-	a homebrew port; IGDB has Sega's game only
+cart	columnsn	-	a homebrew port; IGDB has Sega's game only
+cart	tetrismn	-	a homebrew port; IGDB has others only
+cart	dragonsh	-	a development board
+cart	mvstemp	-	a development board
+cart	MonitorTest	-	a test program
+cart	badapple	-	a demo
+disc	2020 Super Baseball (Japan) (En,Ja)	46193	Super Baseball 2020
+disc	Next Thing, The - King of the Monsters 2 (World) (En,Ja)	39466	King of the Monsters 2
+disc	Mahjong-kyou Retsuden - Nishi Nihon-hen (Japan)	75450	Mahjong Kyo Retsuden
+disc	Ryuuko no Ken 2 ~ Art of Fighting 2 (World) (En,Ja,Es)	6556	Art of Fighting 2 (IGDB's Ryuuko no Ken 2 is the Super Famicom version)
+disc	OverTop (Japan) (En,Ja)	-	IGDB's Overtop is another game

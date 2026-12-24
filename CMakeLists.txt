@@ -104,6 +104,7 @@ message("PIO USB support: ${ENABLE_PIO_USB}, using PIO: ${PIO_USB_USE_PIO}")
 # they are checked in, so the build needs no Python.
 set(NG_CORE_SRC
     neogeo/ng.c
+    neogeo/ng_cd.c
     neogeo/ng_rtc.c
     neogeo/ng_prot.c
     neogeo/ng_video.c
@@ -124,11 +125,12 @@ set(NG_M68K_SRC
 
 add_executable(${projectname}
     main.cpp
+    ngcd_disc.c
+    nglist.cpp
     ngo.c
     ngmame.c
     sdstream.c
     splash.cpp
-    pico_shared/carousel.cpp
     ${NG_CORE_SRC}
     ${NG_M68K_SRC}
     DefaultSS444.c
@@ -179,6 +181,52 @@ endif()
 # at once, whatever was played last.
 if(NG_FORCE_SET)
     target_compile_definitions(${projectname} PRIVATE NG_FORCE_SET="${NG_FORCE_SET}")
+endif()
+# -DNG_FORCE_DISC='word|word|=set' starts the first Neo Geo CD disc whose
+# title holds the first word (=set: that cartridge game); with NG_AUTOPLAY and
+# NG_FPS_LOG the board then plays each in turn, a measuring tour.
+# -DNG_CD_LOAD_SPEED=2 loads the CDZ's and the UniBIOS's discs twice as fast
+# (1: as the drive; with NG_AUTOPLAY the first load at 1, the second at 2).
+if(NG_FORCE_DISC)
+    target_compile_definitions(${projectname} PRIVATE NG_FORCE_DISC="${NG_FORCE_DISC}")
+endif()
+if(NG_CD_LOAD_SPEED)
+    target_compile_definitions(${projectname} PRIVATE NG_CD_LOAD_SPEED=${NG_CD_LOAD_SPEED})
+endif()
+# With NG_FPS_LOG: -DNG_CD_READ_AHEAD=bytes (0: each sector read as asked), and
+# -DNG_FB_CHECK=frame counts stripes in the picture after each frame and sends
+# the picture of that frame, and the first ones with a stripe, over the UART.
+if(DEFINED NG_CD_READ_AHEAD)
+    target_compile_definitions(${projectname} PRIVATE NG_CD_READ_AHEAD=${NG_CD_READ_AHEAD})
+endif()
+if(NG_FB_CHECK)
+    target_compile_definitions(${projectname} PRIVATE NG_FB_CHECK=${NG_FB_CHECK})
+endif()
+# -DNG_AUTOPLAY_CYCLE=1: a disc's autoplay turns the machine off and on every
+# 9000 frames after the first 9000 and presses the same again (a long run)
+if(NG_AUTOPLAY_CYCLE)
+    target_compile_definitions(${projectname} PRIVATE NG_AUTOPLAY_CYCLE=1)
+endif()
+# -DNG_TOUR_FRAMES=frames: each disc of an NG_FORCE_DISC tour this long (13500)
+if(NG_TOUR_FRAMES)
+    target_compile_definitions(${projectname} PRIVATE NG_TOUR_FRAMES=${NG_TOUR_FRAMES})
+endif()
+# -DNG_AUTOPLAY_X1=1: the autoplay's power cycle keeps the loads at the
+# drive's speed (without it they are then twice as fast)
+if(NG_AUTOPLAY_X1)
+    target_compile_definitions(${projectname} PRIVATE NG_AUTOPLAY_X1=1)
+endif()
+# -DNG_SRAM_HEAP_KEEP=bytes: the SRAM heap kept free in a measuring build (4 KB)
+if(NG_SRAM_HEAP_KEEP)
+    target_compile_definitions(${projectname} PRIVATE NG_SRAM_HEAP_KEEP=${NG_SRAM_HEAP_KEEP})
+endif()
+# -DNG_FORCE_RESYNC=frames: the display's output rebuilt that often (HDMI)
+if(NG_FORCE_RESYNC)
+    target_compile_definitions(${projectname} PRIVATE NG_FORCE_RESYNC=${NG_FORCE_RESYNC})
+endif()
+# -DNG_FORCE_OVERCLOCK=1: a measuring build at 504 MHz without touching the settings
+if(NG_FORCE_OVERCLOCK)
+    target_compile_definitions(${projectname} PRIVATE NG_FORCE_OVERCLOCK=1)
 endif()
 # With NG_FRAME_STATS, -DNG_AUTOPLAY=1 presses buttons as hosttest/ng_host
 # --start 1800 --play 1900 does (coin and start, then play), for a run
