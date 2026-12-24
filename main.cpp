@@ -339,7 +339,7 @@ enum GameSrc : uint8_t
     SRC_ZIP,      // a MAME zip: its own, or for a merged set's clone its parent's
 };
 
-#define MAX_GAMES 256
+#define MAX_GAMES NGL_MAX_GAMES // cartridges and discs together
 struct Game
 {
     int16_t id;              // ng_games[], -1: a folder the table does not know
@@ -359,8 +359,9 @@ struct Game
     bool cd;                  // a Neo Geo CD disc (scanDiscs()): discPath[disc]; folder a hash of it
     uint8_t disc;
 };
-static Game *games = nullptr; // MAX_GAMES of them, in PSRAM
+static Game *games = nullptr; // in PSRAM: ngames of them and one more, once the scans are done
 static int ngames = 0;
+static bool gamesChanged; // the scan did not find them all as in its index
 
 static const char *gameTitle(int g)
 {
@@ -820,6 +821,7 @@ static bool probeMame(Game *g, char *err, size_t errLen, ngm_t **keep = nullptr)
 // neogeo.xml or its files' names, and in a merged set's zip its clones too.
 // neogeo.zip and the BIOS zips are not games.
 static void addGame();
+static int recheckFor = -1; // recheckGame()'s game
 static uint32_t zipsProbed, zipProbeUs; // the scan's (its summary line)
 // A name as MAME names its sets: letters, digits and _, 15 at most (the
 // copy's header holds 15)
@@ -873,7 +875,8 @@ static void probeZip(const FILINFO *fno)
     const int parent = g.id;
     addGame();
     // a merged zip: the clones it holds
-    for (int c = 0; parent >= 0 && c < NG_GAME_COUNT && ngames < MAX_GAMES; c++)
+    // (a game looked at again is compared, not listed: also when the list is full)
+    for (int c = 0; parent >= 0 && c < NG_GAME_COUNT && (ngames < MAX_GAMES || recheckFor >= 0); c++)
     {
         const ng_game_t &e = ng_games[c];
         if (e.parent != parent || !e.mame_count || !ngm_holds(m, e.mame_first, e.mame_count))
@@ -985,7 +988,6 @@ static ScanIndex idxOld, idxNew; // the card's (valid or none), the one being ma
 static bool idxFull;             // more records than INDEX_MAX_RECS: not written
 static int idxCur = -1;          // idxNew's key being probed
 static bool scanReplay;          // games from the index: their messages not again
-static int recheckFor = -1;      // recheckGame()'s game
 static bool recheckFound, recheckChanged;
 
 static void indexFree(ScanIndex &x)
@@ -1242,6 +1244,41 @@ static void drawScanScreen(int done, int total, bool first)
     screenText(-1, 21, line, SCR_FG, SCR_BG);
 }
 
+// The list by title, A to Z: the order sorted, then the games moved once
+static void sortGames()
+{
+    uint16_t *order = (uint16_t *)Frens::f_malloc(sizeof(uint16_t) * (ngames ? ngames : 1));
+    Game *moved = order ? (Game *)Frens::f_malloc(sizeof(Game) * (ngames ? ngames : 1)) : nullptr;
+    if (moved)
+    {
+        for (int i = 0; i < ngames; i++)
+            order[i] = (uint16_t)i;
+        for (int i = 1; i < ngames; i++)
+            for (int j = i; j > 0 && strcasecmp(gameTitle(order[j - 1]), gameTitle(order[j])) > 0; j--)
+            {
+                const uint16_t t = order[j];
+                order[j] = order[j - 1];
+                order[j - 1] = t;
+            }
+        for (int i = 0; i < ngames; i++)
+            moved[i] = games[order[i]];
+        memcpy(games, moved, sizeof(Game) * ngames);
+    }
+    else
+    {
+        Game &t = games[MAX_GAMES];
+        for (int i = 1; i < ngames; i++)
+            for (int j = i; j > 0 && strcasecmp(gameTitle(j - 1), gameTitle(j)) > 0; j--)
+            {
+                t = games[j];
+                games[j] = games[j - 1];
+                games[j - 1] = t;
+            }
+    }
+    Frens::f_free(moved);
+    Frens::f_free(order);
+}
+
 static void scanGames()
 {
     const uint64_t t0 = Frens::time_us();
@@ -1367,39 +1404,7 @@ static void scanGames()
     romsetsTried = false;
     Frens::f_free(fno);
     Frens::f_free(d);
-    // by title, A to Z: the order sorted, then the games moved once
-    {
-        uint16_t *order = (uint16_t *)Frens::f_malloc(sizeof(uint16_t) * (ngames ? ngames : 1));
-        Game *moved = order ? (Game *)Frens::f_malloc(sizeof(Game) * (ngames ? ngames : 1)) : nullptr;
-        if (moved)
-        {
-            for (int i = 0; i < ngames; i++)
-                order[i] = (uint16_t)i;
-            for (int i = 1; i < ngames; i++)
-                for (int j = i; j > 0 && strcasecmp(gameTitle(order[j - 1]), gameTitle(order[j])) > 0; j--)
-                {
-                    const uint16_t t = order[j];
-                    order[j] = order[j - 1];
-                    order[j - 1] = t;
-                }
-            for (int i = 0; i < ngames; i++)
-                moved[i] = games[order[i]];
-            memcpy(games, moved, sizeof(Game) * ngames);
-        }
-        else
-        {
-            Game &t = games[MAX_GAMES];
-            for (int i = 1; i < ngames; i++)
-                for (int j = i; j > 0 && strcasecmp(gameTitle(j - 1), gameTitle(j)) > 0; j--)
-                {
-                    t = games[j];
-                    games[j] = games[j - 1];
-                    games[j - 1] = t;
-                }
-        }
-        Frens::f_free(moved);
-        Frens::f_free(order);
-    }
+    sortGames();
     const uint64_t t5 = Frens::time_us();
     // a hash of the list as it is shown and started (the same from the index
     // as from looking into each entry)
@@ -1427,6 +1432,7 @@ static void scanGames()
     // the list when it is new (over the serial port each line takes some
     // milliseconds)
     static const char *const srcName[] = {"Darksoft", "MAME folder", ".neo", "zip"};
+    gamesChanged = changed;
     if (changed)
         for (int i = 0; i < ngames; i++)
             printf("%-10s %-40s %6lu KB  %s\n", gameSet(i), gameTitle(i), (unsigned long)(gameBytes(i) / 1024),
@@ -3236,6 +3242,19 @@ static uint32_t psramLargest()
     return lo;
 }
 
+// What goes into flash depends on the PSRAM that is free, and is worked out
+// again after the restart that follows the copy: were that another plan, the
+// game would be copied a second time. So a game whose copy is missing, or
+// that does not fit, is started by a restart first when PSRAM is not as it
+// was when the board started.
+static uint32_t freshRoom; // psramLargest() then; 0: just restarted for a game, ~0: the system changed since
+
+static void restartIfUsed(int g)
+{
+    if (psramLargest() < freshRoom)
+        restartToStart(g);
+}
+
 // The regions that go into flash: those that do not fit PSRAM in
 // regionOrder, tried and given back.
 static uint32_t planFlash(int g)
@@ -3720,11 +3739,11 @@ static void __not_in_flash_func(cpagerHold)()
 // which mixes it into that frame's sound (ng_cd_mix()).
 // ---------------------------------------------------------------------------
 #define CDROOT "/roms/neogeocd"
-#define MAX_DISCS 64
+#define MAX_DISCS 256 // (Game::disc is 8 bits)
 #ifndef NG_CD_LOAD_SPEED
 #define NG_CD_LOAD_SPEED 1 // the CDZ's and the UniBIOS's loads this many times as fast (ng_cd_set_load_speed())
 #endif
-static char *discPath[MAX_DISCS]; // the discs' .cue sheets, in PSRAM
+static char **discPath = nullptr; // the discs' .cue sheets, in PSRAM as they are
 static int ndiscs = 0;
 
 // FNV-1a, case ignored
@@ -3742,14 +3761,15 @@ static bool isCue(const char *name)
     return n >= 5 && strcasecmp(name + n - 4, ".cue") == 0;
 }
 
-// a disc into the list: its title the folder's name, or the sheet's
-static void addDisc(const char *path, const char *title, int titleLen)
+// a disc into the list: its title the folder's name, or the sheet's. false:
+// no room for it
+static bool addDisc(const char *path, const char *title, int titleLen)
 {
     if (ngames >= MAX_GAMES || ndiscs >= MAX_DISCS)
-        return;
+        return false;
     char *p = (char *)psramAlloc((uint32_t)strlen(path) + 1);
     if (!p)
-        return;
+        return false;
     strcpy(p, path);
     Game &g = games[ngames];
     memset(&g, 0, sizeof(g));
@@ -3761,10 +3781,12 @@ static void addDisc(const char *path, const char *title, int titleLen)
     snprintf(g.title, sizeof(g.title), "%.*s", titleLen, title);
     discPath[ndiscs++] = p;
     ngames++;
+    return true;
 }
 
 // The discs in CDROOT, after the cartridges' scan: a .cue sheet there, or
-// the first one in each of its folders; then the whole list sorted by title.
+// the first one in each of its folders; then the whole list sorted by title,
+// and its memory cut to what it holds.
 static void scanDiscs()
 {
     if (!games)
@@ -3777,7 +3799,9 @@ static void scanDiscs()
     const uint32_t pathMax = 2 * (FF_MAX_LFN + 1) + sizeof(CDROOT) + 2;
     char *path = (char *)Frens::f_malloc(pathMax);
     const int first = ngames;
-    if (d && sub && fno && f2 && path && f_opendir(d, CDROOT) == FR_OK)
+    int left = 0; // no room for them
+    discPath = (char **)Frens::f_malloc(sizeof(char *) * MAX_DISCS);
+    if (d && sub && fno && f2 && path && discPath && f_opendir(d, CDROOT) == FR_OK)
     {
         while (f_readdir(d, fno) == FR_OK && fno->fname[0])
         {
@@ -3798,12 +3822,12 @@ static void scanDiscs()
                     f_closedir(sub);
                 }
                 if (found)
-                    addDisc(path, fno->fname, (int)strlen(fno->fname));
+                    left += !addDisc(path, fno->fname, (int)strlen(fno->fname));
             }
             else if (isCue(fno->fname))
             {
                 snprintf(path, pathMax, CDROOT "/%s", fno->fname);
-                addDisc(path, fno->fname, (int)strlen(fno->fname) - 4);
+                left += !addDisc(path, fno->fname, (int)strlen(fno->fname) - 4);
             }
         }
         f_closedir(d);
@@ -3814,20 +3838,36 @@ static void scanDiscs()
     Frens::f_free(sub);
     Frens::f_free(d);
     if (ngames > first)
+        sortGames();
+    // one more than listed stays: recheckGame() probes into it
+    if (Game *cut = (Game *)Frens::f_realloc(games, sizeof(Game) * (ngames + 1)))
+        games = cut;
+    // the paths into one block, in the room that leaves: PSRAM's free part
+    // stays in one piece for the games' data
+    uint32_t len = sizeof(char *) * ndiscs;
+    for (int i = 0; i < ndiscs; i++)
+        len += (uint32_t)strlen(discPath[i]) + 1;
+    char **all = ndiscs ? (char **)psramAlloc(len) : nullptr;
+    if (all || !ndiscs)
     {
-        Game &t = games[MAX_GAMES];
-        for (int i = 1; i < ngames; i++)
-            for (int j = i; j > 0 && strcasecmp(gameTitle(j - 1), gameTitle(j)) > 0; j--)
-            {
-                t = games[j];
-                games[j] = games[j - 1];
-                games[j - 1] = t;
-            }
+        char *to = (char *)(all + ndiscs);
+        for (int i = 0; i < ndiscs; i++)
+        {
+            strcpy(to, discPath[i]);
+            psramFree(discPath[i]);
+            all[i] = to;
+            to += strlen(to) + 1;
+        }
+        Frens::f_free(discPath);
+        discPath = all;
     }
     printf("%d Neo Geo CD discs in " CDROOT " (%lu ms)\n", ngames - first,
            (unsigned long)((Frens::time_us() - t0) / 1000));
+    if (left)
+        printf("  %d more discs have no room in the list (%d games, of which %d discs)\n", left, MAX_GAMES, MAX_DISCS);
     setSystemRows();
-    for (int i = 0; i < ngames; i++)
+    // (a line takes some 10 ms over the serial port)
+    for (int i = 0; gamesChanged && i < ngames; i++)
         if (games[i].cd)
             printf("  %s  %s\n", games[i].folder, discPath[games[i].disc]);
 }
@@ -4590,6 +4630,9 @@ static void cdFree()
     psramFree(cdm.data);
     psramFree(cdm.bram);
     memset(&cdm, 0, sizeof(cdm));
+    // (left there it would split PSRAM's free part)
+    psramFree(cdSlotAudio);
+    cdSlotAudio = nullptr;
 }
 
 // a frame of the disc's: its loads and the reads' times
@@ -4679,13 +4722,14 @@ static void startDisc(int g)
     cdm.audio = (int16_t *)psramAlloc(NG_CD_AUDIO_BYTES);
     cdm.data = (uint8_t *)psramAlloc(NG_CD_DATA_BYTES);
     cdm.bram = (uint8_t *)psramAlloc(NG_CD_BRAM_BYTES);
-    if (!cdSlotAudio)
-        cdSlotAudio = (int16_t(*)[2 * NG_CD_AUDIO_FRAME_MAX])psramAlloc(sizeof(*cdSlotAudio) * CD_SLOTS);
+    cdSlotAudio = (int16_t(*)[2 * NG_CD_AUDIO_FRAME_MAX])psramAlloc(sizeof(*cdSlotAudio) * CD_SLOTS);
     const uint32_t left = psramLargest();
     if (!cdm.spr || !cdm.prg || !cdm.pcm || !cdm.fix || !cdm.z80 || !cdm.sectors || !cdm.audio || !cdm.data || !cdm.bram ||
         !cdSlotAudio)
     {
         printf("Neo Geo CD: its RAM does not fit PSRAM (%lu KB in one piece left)\n", (unsigned long)(left / 1024));
+        cdFree();
+        restartIfUsed(g);
         fail("It does not fit this board's PSRAM.");
         return;
     }
@@ -4770,6 +4814,7 @@ static void startGame(int g)
     Plan pl;
     if (!planGame(g, &pl))
     {
+        restartIfUsed(g);
         printf("%s: does not fit (%lu KB of flash for the games' data)\n", gameTitle(g),
                (unsigned long)(flashRoom / 1024));
         drawFailedScreen(g, flashBase ? "It is too large for this board yet." : "It does not fit this board's PSRAM.");
@@ -4799,6 +4844,7 @@ static void startGame(int g)
         }
         if (!flashPartValid(g, pl.flash))
         {
+            restartIfUsed(g);
             if (const char *why = writeFlashPart(g, pl.flash))
             {
                 drawFailedScreen(g, why);
@@ -7494,6 +7540,7 @@ static void processPerFrame()
             }
             ngListClose();
             biosOk = loadBios();
+            freshRoom = ~0u;
             if (g >= 0 && biosOk)
                 startGame(g);
             else
@@ -7758,9 +7805,11 @@ int main()
         tourAt = (int)(watchdog_hw->scratch[2] & 0xffu);
     watchdog_hw->scratch[2] = 0;
 #endif
+    const uint32_t room = psramLargest();
     if (restartGame >= 0 && biosOk)
-        startGame(restartGame);
-    else
+        startGame(restartGame); // (freshRoom 0: no second restart)
+    freshRoom = room;
+    if (restartGame < 0 || !biosOk)
         enterGames();
 
     lastFrameUs = Frens::time_us();

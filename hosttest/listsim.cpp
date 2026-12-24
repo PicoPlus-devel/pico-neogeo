@@ -113,13 +113,13 @@ int main(int argc, char **argv)
     for (char *w = strtok(argv[3], "|"); w; w = strtok(nullptr, "|"))
     {
         if (!strcmp(w, "all"))
-            for (int i = 0; i < NG_GAME_COUNT && games.size() < 256; i++)
+            for (int i = 0; i < NG_GAME_COUNT && games.size() < NGL_MAX_GAMES; i++)
                 addCart(i);
         else if (!strcmp(w, "discs"))
         {
             FILE *f = fopen((std::string(listRoot) + "/metadata/neogeocd/info.tsv").c_str(), "r");
             char l[8192];
-            while (f && fgets(l, sizeof(l), f) && games.size() < 256)
+            while (f && fgets(l, sizeof(l), f) && games.size() < NGL_MAX_GAMES)
                 if (l[0] != '#')
                 {
                     const std::string s(l, strcspn(l, "\t"));

@@ -885,8 +885,21 @@ void ngt_disc_count(const char *dest, char *note, size_t n)
         discs += sheet;
     }
     ngt_free_list(names);
-    if (discs > NGT_MAX_DISCS)
-        snprintf(note, n, "the card holds %d discs: the board lists %d of them", discs, NGT_MAX_DISCS);
+    if (!discs)
+        return;
+    /* the cartridge games come first, the discs get what is left of the list */
+    char roms[NGT_PATH], carts[NGT_PATH];
+    ngt_join(roms, sizeof(roms), dest, "..");
+    ngt_join(carts, sizeof(carts), roms, "neogeo");
+    ngt_list_t list = {0};
+    ngt_scan(carts, &list, 0, NULL, NULL);
+    const int games = list.n;
+    ngt_list_free(&list);
+    int room = games < NGT_MAX_GAMES ? NGT_MAX_GAMES - games : 0;
+    if (room > NGT_MAX_DISCS)
+        room = NGT_MAX_DISCS;
+    if (discs > room)
+        snprintf(note, n, "the card holds %d games and %d discs: the board lists %d of the discs", games, discs, room);
 }
 
 void ngt_disc_banner(const char *dest, char *line, size_t n)

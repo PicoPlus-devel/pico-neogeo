@@ -261,7 +261,7 @@ On the MVS hardware:
 
 ## Game list
 
-The games are listed in a carousel: a picture of each game, and beside it its title, year and maker, genres and rating. "Neo Geo CD" is added for a disc, and the name of the set for another version of a game.
+The games are listed in a carousel: a picture of each game, and beside it its title, year and maker, genres and rating. "Neo Geo CD" is added for a disc, and the name of the set for another version of a game. The list holds up to 512 games, of which up to 256 discs.
 
 In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT three games at a time; held for 1.5 seconds, they scroll on quickly until they are released. A or Start starts the selected game.
 
