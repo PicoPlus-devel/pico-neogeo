@@ -361,6 +361,18 @@ def _copy_file(d, i, z, out, done, progress):
     return result, why, done + d.size[i]
 
 
+def room(dest_dir, d, disk):
+    """ngt_disc_room(): what d's copy in dest_dir takes of the disk"""
+    folder = os.path.join(dest_dir, d.name)
+    need = 0 if plat.stat(folder) is not None else disk.cluster
+    for name, size in zip(d.file, d.size):
+        need += disk.on_disk(size)
+        st = plat.stat(os.path.join(folder, _base(name)))
+        if st is not None and not st.dir:
+            need -= disk.on_disk(st.size)
+    return need
+
+
 def copy(dest_dir, d, progress=None, log=None):
     """d into dest_dir/<name>/: its tracks first, its sheet last. progress(done,
     total) returns True to stop. 1: copied, 0: failed, -1: stopped."""
@@ -372,15 +384,15 @@ def copy(dest_dir, d, progress=None, log=None):
     if not plat.mkdirs(folder):
         say('%s: failed: %s cannot be made' % (d.name, folder))
         return 0
-    have = 0  # room for it, with the space of what it replaces
-    for name in d.file:
-        fs = plat.stat(os.path.join(folder, _base(name)))
-        if fs is not None and not fs.dir:
-            have += fs.size
-    room = plat.free_space(folder)
-    if room is not None and room + have < d.total:
-        say('%s: failed: it needs %.1f MB, the disk has %.1f MB free' % (d.name, d.total / 1048576.0,
-                                                                           (room + have) / 1048576.0))
+    disk = plat.Disk(folder)  # room for it, with the space of what it replaces
+    need = room(dest_dir, d, disk)
+    if disk.free is not None and disk.free < need:
+        say('%s: failed: it needs %.1f MB, the disk has %.1f MB free' % (d.name, need / 1048576.0,
+                                                                           disk.free / 1048576.0))
+        try:
+            os.rmdir(folder)  # when nothing is in it
+        except OSError:
+            pass
         return 0
     try:  # the sheet away first: the board lists the folder only once it is back
         os.remove(os.path.join(folder, _base(d.file[0])))

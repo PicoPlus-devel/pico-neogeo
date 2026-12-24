@@ -153,6 +153,23 @@ static int convert(const cli_t *c, const ngt_list_t *list, const char *card, con
     say(c, "%s", line);
     if (card)
         card_bios(c, card, get_bios);
+    /* room for all of them, or none is made */
+    ngt_disk_t k;
+    ngt_need_t need = {0};
+    ngt_disk(d.dir, &k);
+    for (int i = 0; i < list->n; i++)
+    {
+        const ngt_game_t *g = &list->g[i];
+        const int state = in_sets(sets, g) ? ngt_dest_state(&d, g, NULL, 0) : NGT_LEFT_OUT;
+        if (state == NGT_MISSING || state == NGT_OLD || (state == NGT_CURRENT && force))
+            ngt_need_add(&need, ngt_game_room(&d, g, &k));
+    }
+    if (!ngt_enough(&need, &k, "game", line, sizeof(line)))
+    {
+        say(c, "%s Nothing is converted.", line);
+        ngt_dest_close(&d);
+        return 1;
+    }
     int made = 0, current = 0, failed = 0, skipped = 0;
     for (int i = 0; i < list->n; i++)
     {
@@ -421,6 +438,22 @@ static int discs(const cli_t *c, int argc, char **argv)
         say(c, "%s", line);
         if (card)
             card_bios(c, card, get_bios);
+        /* room for all of them, or none is copied */
+        ngt_disk_t k;
+        ngt_need_t need = {0};
+        ngt_disk(dest, &k);
+        for (int i = 0; i < list.n; i++)
+        {
+            const int state = ngt_disc_state(dest, &list.d[i]);
+            if (state == NGT_MISSING || state == NGT_OLD || (state == NGT_CURRENT && force))
+                ngt_need_add(&need, ngt_disc_room(dest, &list.d[i], &k));
+        }
+        if (!ngt_enough(&need, &k, "disc", line, sizeof(line)))
+        {
+            say(c, "%s Nothing is copied.", line);
+            ngt_disc_list_free(&list);
+            return 1;
+        }
         int copied = 0, current = 0, failed = 0, skipped = 0;
         for (int i = 0; i < list.n; i++)
         {

@@ -55,6 +55,35 @@ extern const char *const ngt_state_name[];
 /* What g's copy in d is. note (may be NULL) gets a line for the log, or "". */
 int ngt_dest_state(const ngt_dest_t *d, const ngt_game_t *g, char *note, size_t n);
 
+/* Room on the disk. Each file is counted in whole clusters, with the folders
+ * made for it and less what it replaces. */
+typedef struct
+{
+    uint64_t free; /* UINT64_MAX: not known */
+    uint32_t cluster;
+} ngt_disk_t;
+
+/* path's disk; path need not be there yet */
+void ngt_disk(const char *path, ngt_disk_t *k);
+/* what a file of size bytes takes of it */
+int64_t ngt_on_disk(const ngt_disk_t *k, uint64_t size);
+/* what g's copy in d takes (less than 0: it is smaller than the one there) */
+int64_t ngt_game_room(const ngt_dest_t *d, const ngt_game_t *g, const ngt_disk_t *k);
+
+/* Files written one after another: the most they take together at any time */
+typedef struct
+{
+    int64_t now, most;
+    int n;
+} ngt_need_t;
+
+void ngt_need_add(ngt_need_t *s, int64_t room);
+/* what they need free, with something to spare (the folders' own lists, a BIOS file) */
+uint64_t ngt_need_total(const ngt_need_t *s, const ngt_disk_t *k);
+/* 1: k has room for them, or that is not known; 0: not, and line says so.
+ * what: "game", "disc" */
+int ngt_enough(const ngt_need_t *s, const ngt_disk_t *k, const char *what, char *line, size_t n);
+
 /* Makes g's copy in d: its folder, the copy, and its lines for the log
  * ("made from ...", "failed: ...", and a warning when it lies in many pieces
  * on the disk). progress as ngt_make() takes it. 1: made, 0: failed, -1:

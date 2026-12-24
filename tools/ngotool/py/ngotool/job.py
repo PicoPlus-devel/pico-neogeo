@@ -111,6 +111,19 @@ class Dest:
             return CURRENT, note
         return (OLD if plat.stat(out) is not None else MISSING), note
 
+    def room(self, g, disk):
+        """ngt_game_room(): what g's copy here takes of the disk"""
+        d, out = os.path.join(self.dir, g.set), self.copy_path(g)
+        room = disk.on_disk(ngo.layout(g.set, g.size, g.stamp).total)
+        if plat.stat(d) is None:
+            room += disk.cluster
+        st = plat.stat(out)
+        if st is not None and not st.dir:
+            room -= disk.on_disk(st.size)
+        if convert.names_xml(g) and plat.stat(os.path.join(d, 'romset.xml')) is None:
+            room += disk.cluster
+        return room
+
     def make_copy(self, g, progress=None, log=None):
         """g's copy: its folder, the copy, its lines for the log. 1: made, 0:
         failed, -1: stopped."""

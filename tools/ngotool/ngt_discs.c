@@ -588,6 +588,22 @@ int ngt_disc_state(const char *dest, const ngt_disc_t *d)
     return NGT_CURRENT;
 }
 
+int64_t ngt_disc_room(const char *dest, const ngt_disc_t *d, const ngt_disk_t *k)
+{
+    char dir[NGT_PATH], path[NGT_PATH];
+    ngt_stat_t st;
+    ngt_join(dir, sizeof(dir), dest, d->name);
+    int64_t room = ngt_stat(dir, &st) == 0 ? 0 : k->cluster;
+    for (int i = 0; i < d->nfiles; i++)
+    {
+        room += ngt_on_disk(k, d->size[i]);
+        ngt_join(path, sizeof(path), dir, base_name(d->file[i]));
+        if (ngt_stat(path, &st) == 0 && !st.dir)
+            room -= ngt_on_disk(k, st.size);
+    }
+    return room;
+}
+
 typedef struct
 {
     FILE *out;
@@ -698,19 +714,14 @@ int ngt_disc_copy(const char *dest, const ngt_disc_t *d, int (*progress)(void *c
         return 0;
     }
     /* room for it, with the space of what it replaces */
-    uint64_t have = 0;
-    for (int i = 0; i < d->nfiles; i++)
+    ngt_disk_t k;
+    ngt_disk(dir, &k);
+    const int64_t need = ngt_disc_room(dest, d, &k);
+    if (k.free != UINT64_MAX && need > 0 && k.free < (uint64_t)need)
     {
-        ngt_stat_t st;
-        ngt_join(out, sizeof(out), dir, base_name(d->file[i]));
-        if (ngt_stat(out, &st) == 0 && !st.dir)
-            have += st.size;
-    }
-    const uint64_t room = ngt_free_space(dir);
-    if (room != UINT64_MAX && room + have < d->total)
-    {
-        say(log, ctx, "%s: failed: it needs %.1f MB, the disk has %.1f MB free", d->name, d->total / 1048576.0,
-            (room + have) / 1048576.0);
+        say(log, ctx, "%s: failed: it needs %.1f MB, the disk has %.1f MB free", d->name, need / 1048576.0,
+            k.free / 1048576.0);
+        ngt_rmdir(dir); /* when nothing is in it */
         return 0;
     }
     /* the sheet away first: the board lists the folder only once it is back */

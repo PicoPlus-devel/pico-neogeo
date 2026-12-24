@@ -666,6 +666,77 @@ static int write_records(const char *dir, const entry_t *e, int n, const records
     return ok ? 0 : -1;
 }
 
+/* The room files take that are written one after another, sorted by path */
+typedef struct
+{
+    ngt_disk_t disk;
+    ngt_need_t need;
+    char parent[NGT_PATH]; /* the last file's folder */
+    int64_t extra;         /* the largest file, for a moment there beside the one it replaces */
+    int64_t records;       /* ngoTool's own files */
+} room_t;
+
+/* dir: the folder path is in; 0: path has none */
+static int folder_of(char *dir, size_t n, const char *path)
+{
+    snprintf(dir, n, "%s", path);
+    char *s = strrchr(dir, '/'), *b = strrchr(dir, NGT_SEP);
+    if (b > s)
+        s = b;
+    if (!s)
+        return 0;
+    *s = 0;
+    return dir[0] != 0;
+}
+
+static void add_room(room_t *r, const char *path, uint64_t size)
+{
+    ngt_stat_t st;
+    char dir[NGT_PATH], up[NGT_PATH];
+    int64_t room = ngt_on_disk(&r->disk, size);
+    if (room > r->extra)
+        r->extra = room;
+    if (ngt_stat(path, &st) == 0 && !st.dir)
+        room -= ngt_on_disk(&r->disk, st.size);
+    /* the folders not there yet; those the last file is in too are counted already */
+    int more = folder_of(dir, sizeof(dir), path);
+    if (more && strcmp(dir, r->parent))
+    {
+        snprintf(up, sizeof(up), "%s", dir);
+        while (more)
+        {
+            const size_t l = strlen(up);
+            if ((!strncmp(r->parent, up, l) && (!r->parent[l] || r->parent[l] == '/' || r->parent[l] == NGT_SEP)) ||
+                ngt_stat(up, &st) == 0)
+                break;
+            room += r->disk.cluster;
+            char at[NGT_PATH];
+            snprintf(at, sizeof(at), "%s", up);
+            more = folder_of(up, sizeof(up), at);
+        }
+        snprintf(r->parent, sizeof(r->parent), "%s", dir);
+    }
+    ngt_need_add(&r->need, room);
+}
+
+/* a set's records: one of this many bytes, two small ones */
+static void add_records(room_t *r, uint64_t bytes)
+{
+    r->records += ngt_on_disk(&r->disk, bytes + 256) + 2 * (int64_t)r->disk.cluster;
+}
+
+/* 0: there is room, or that is not known; -1: not (err) */
+static int check_room(const room_t *r, char *err, size_t errlen)
+{
+    if (!r->need.n || r->disk.free == UINT64_MAX)
+        return 0;
+    const uint64_t all = ngt_need_total(&r->need, &r->disk) + (uint64_t)(r->extra + r->records);
+    if (r->disk.free >= all)
+        return 0;
+    return fail(err, errlen, "not enough free space: %u MB needed, %u MB free", (unsigned)((all + (1u << 20) - 1) >> 20),
+                (unsigned)(r->disk.free >> 20));
+}
+
 int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const char *tag, int replace_mine,
                          ngt_pic_report_t *rep, ngt_log_fn log, void *ctx, char *err, size_t errlen)
 {
@@ -749,7 +820,9 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
     }
     rep->disc_files = first[DISC_SET + 1] - first[DISC_SET];
     /* what the card has; a set the zip does not hold is left as it is */
-    uint64_t need = 64 * 1024;
+    room_t room;
+    memset(&room, 0, sizeof(room));
+    ngt_disk(card, &room.disk);
     for (int s = 0; s < SETS; s++)
     {
         entry_t *es = e + first[s];
@@ -764,6 +837,10 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
         find_ci(dir[s], "online.txt", path, sizeof(path));
         read_lines(path, online_line, &online[s]);
         place_entries(dir[s], es, ns);
+        uint64_t record = 0;
+        for (int i = 0; i < ns; i++)
+            record += strlen(es[i].rel) + 10;
+        add_records(&room, record);
         for (int i = 0; i < ns; i++)
         {
             uint32_t crc;
@@ -785,16 +862,11 @@ int ngt_pictures_install(const char *card, const uint8_t *zip, size_t len, const
             if (pick && replace_mine) /* also when it is the standard one already */
                 pick->seen = picked_changed[s] = 1; /* the standard one from now on */
             if (es[i].action == ADD || es[i].action == UPDATE)
-                need += es[i].size;
+                add_room(&room, es[i].path, es[i].size);
         }
     }
-    const uint64_t room = ngt_free_space(card);
-    if (room != UINT64_MAX && room < need)
-    {
-        fail(err, errlen, "not enough free space (%u KB needed, %u KB free)", (unsigned)(need >> 10),
-             (unsigned)(room >> 10));
+    if (check_room(&room, err, errlen) != 0)
         goto done;
-    }
     /* the files */
     for (int i = 0; i < n; i++)
     {
@@ -1257,6 +1329,27 @@ int ngt_pictures_online(const char *root, int in_folder, int kind, int all, int 
         for (int i = a; i < b; i++)
             e[i].action = all || ngt_stat(e[i].path, &st) != 0 ? O_WRITE : O_HAS;
         a = b;
+    }
+
+    /* room for those there are */
+    room_t room;
+    uint64_t record[SETS] = {0};
+    memset(&room, 0, sizeof(room));
+    ngt_disk(root, &room.disk);
+    for (int i = 0; i < ne; i++)
+    {
+        const online_item_t *o = &it[e[i].index];
+        record[e[i].set] += strlen(e[i].rel) + 20;
+        if (e[i].action == O_WRITE && (o->disc ? ngt_online_disc(o->name, kind) : ngt_online_name(o->name, kind)))
+            add_room(&room, e[i].path, NGT_PIC_FILE);
+    }
+    for (int s = 0; s < SETS; s++)
+        if (record[s])
+            add_records(&room, record[s]);
+    if (check_room(&room, err, errlen) != 0)
+    {
+        ret = -1;
+        goto done;
     }
 
     for (int k = 0; k < ni; k++)

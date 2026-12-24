@@ -75,6 +75,9 @@ void ngt_disc_dest(char *out, size_t n, const char *card, const char *folder);
  * (d has a problem). */
 int ngt_disc_state(const char *dest, const ngt_disc_t *d);
 
+/* What d's copy in dest takes of the disk (ngt_job.h) */
+int64_t ngt_disc_room(const char *dest, const ngt_disc_t *d, const ngt_disk_t *k);
+
 /* Copies d into dest/<name>/: its tracks first, its sheet last, so that the
  * board never lists a disc whose copy is not whole. progress (may be NULL)
  * gets the bytes done and returns non-zero to stop. Its lines for the log.

@@ -347,6 +347,17 @@ uint64_t ngt_free_space(const char *path)
     return ok ? avail.QuadPart : UINT64_MAX;
 }
 
+uint32_t ngt_cluster(const char *path)
+{
+    wchar_t root[1024];
+    DWORD sectors, bytes, free_clusters, clusters;
+    wchar_t *w = wpath(path);
+    const BOOL ok = GetVolumePathNameW(w, root, 1024) &&
+                    GetDiskFreeSpaceW(root, &sectors, &bytes, &free_clusters, &clusters) && sectors && bytes;
+    free(w);
+    return ok ? sectors * bytes : 32768;
+}
+
 double ngt_now(void)
 {
     LARGE_INTEGER f, t;

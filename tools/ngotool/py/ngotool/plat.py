@@ -57,6 +57,67 @@ def free_space(path):
         return None
 
 
+def _cluster(path):
+    """ngt_cluster(): the bytes of a cluster of path's disk, which a file takes whole"""
+    try:
+        if hasattr(os, 'statvfs'):
+            return os.statvfs(path).f_frsize or 32768
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        root = ctypes.create_unicode_buffer(1024)
+        sectors, size, free, total = (ctypes.c_ulong() for _ in range(4))
+        if (k32.GetVolumePathNameW(ctypes.c_wchar_p(os.path.abspath(path)), root, 1024) and
+                k32.GetDiskFreeSpaceW(root, ctypes.byref(sectors), ctypes.byref(size), ctypes.byref(free),
+                                      ctypes.byref(total))):
+            return sectors.value * size.value or 32768
+    except (OSError, ImportError, AttributeError, ValueError):
+        pass
+    return 32768
+
+
+class Disk:
+    """ngt_disk_t: the room on path's disk, which need not be there yet; each
+    file is counted in whole clusters. free None: not known"""
+
+    def __init__(self, path):
+        while stat(path) is None:  # the folder above
+            up = os.path.dirname(path)
+            if up == path or not up:
+                path = up or '.'
+                break
+            path = up
+        self.free, self.cluster = free_space(path), _cluster(path)
+
+    def on_disk(self, size):
+        return (size + self.cluster - 1) // self.cluster * self.cluster
+
+
+class Need:
+    """ngt_need_t: files written one after another, the most they take together"""
+
+    def __init__(self):
+        self.now = self.most = self.n = 0
+
+    def add(self, room):
+        self.now += room
+        self.most = max(self.most, self.now)
+        self.n += 1
+
+    def total(self, disk):
+        """with something to spare (the folders' own lists, a BIOS file)"""
+        return self.most + 2 * disk.cluster + (1 << 20)
+
+    def short(self, disk, what):
+        """'' when disk has room for them or that is not known, else a line
+        that says so; what: 'game', 'disc'"""
+        need = self.total(disk)
+        if self.most <= 0 or disk.free is None or disk.free >= need:
+            return ''  # also when they only replace files as large
+        return 'Not enough free space for %s: %d MB needed, %d MB free.' % (
+            'these %d %ss' % (self.n, what) if self.n > 1 else 'this ' + what, (need + (1 << 20) - 1) >> 20,
+            disk.free >> 20)
+
+
 def now():
     return time.monotonic()
 

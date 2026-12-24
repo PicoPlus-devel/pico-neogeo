@@ -150,6 +150,12 @@ uint64_t ngt_free_space(const char *path)
     return statvfs(path, &s) == 0 ? (uint64_t)s.f_bavail * s.f_frsize : UINT64_MAX;
 }
 
+uint32_t ngt_cluster(const char *path)
+{
+    struct statvfs s;
+    return statvfs(path, &s) == 0 && s.f_frsize ? (uint32_t)s.f_frsize : 32768;
+}
+
 double ngt_now(void)
 {
     struct timespec t;

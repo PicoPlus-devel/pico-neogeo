@@ -91,6 +91,15 @@ def _convert(say, games, card, outdir, sets, force, get_bios):
     say(d.banner())
     if card is not None:
         _card_bios(say, card, get_bios)
+    disk, need = plat.Disk(d.dir), plat.Need()  # room for all of them, or none is made
+    for g in games:
+        state = d.state(g)[0] if _in_sets(sets, g) else job.LEFT_OUT
+        if state in (job.MISSING, job.OLD) or (state == job.CURRENT and force):
+            need.add(d.room(g, disk))
+    short = need.short(disk, 'game')
+    if short:
+        say('%s Nothing is converted.' % short)
+        return 1
     made = current = failed = skipped = 0
     for g in games:
         if not _in_sets(sets, g):
@@ -199,6 +208,15 @@ def _discs(say, argv):
     say(discs.banner(dest))
     if card is not None:
         _card_bios(say, card, get_bios)
+    disk, need = plat.Disk(dest), plat.Need()  # room for all of them, or none is copied
+    for d in found:
+        state = discs.state(dest, d)
+        if state in (job.MISSING, job.OLD) or (state == job.CURRENT and force):
+            need.add(discs.room(dest, d, disk))
+    short = need.short(disk, 'disc')
+    if short:
+        say('%s Nothing is copied.' % short)
+        return 1
     copied = current = failed = skipped = 0
     for d in found:
         state = discs.state(dest, d)

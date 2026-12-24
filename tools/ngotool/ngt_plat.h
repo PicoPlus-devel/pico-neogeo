@@ -54,6 +54,8 @@ int ngt_reserve(FILE *f, uint64_t size);
 int ngt_extents(const char *path);
 /* The bytes free on path's disk, UINT64_MAX: not known */
 uint64_t ngt_free_space(const char *path);
+/* The bytes of a cluster of path's disk, which a file takes whole (an SD card: up to 32 KB, or more) */
+uint32_t ngt_cluster(const char *path);
 /* seconds, from any start */
 double ngt_now(void);
 /* GET of an http or https URL, following redirects: the body to sink in

@@ -102,6 +102,8 @@ typedef struct
     ngt_list_t list;      /* the games */
     ngt_disc_list_t discs; /* the discs */
     int *state;           /* each one's enum ngt_state, -1: no destination */
+    int64_t *room;        /* what each one's copy takes of the disk, */
+    ngt_disk_t disk;      /* and that disk */
 } scan_t;
 
 /* A conversion: the games and where their copies go */
@@ -230,6 +232,8 @@ static struct
     int *tick[TABS];              /* each tab's ticks, by row (the shown tab's: as the list had them last) */
     ngt_disc_list_t discs;        /* the discs, in their rows' order */
     int *dstate, *dresult;        /* as state and result, of the discs */
+    int64_t *room[TABS];          /* what each row's copy takes of the disk (ngt_game_room(), ngt_disc_room()) */
+    ngt_disk_t disk[TABS];        /* that disk, as the tab's last scan found it */
     int discs_shown;              /* the discs' tab was shown once */
     wchar_t cd_asked[NGT_PATH];   /* the card last asked about the CD BIOS */
     wchar_t scanned_dest[TABS][NGT_PATH + 2]; /* dest_key() of each tab's last scan */
@@ -275,6 +279,7 @@ static void scan_free(scan_t *s)
     ngt_list_free(&s->list);
     ngt_disc_list_free(&s->discs);
     free(s->state);
+    free(s->room);
     free(s);
 }
 
@@ -291,13 +296,19 @@ static void scan_discs(scan_t *s)
     if (s->src)
         ngt_disc_scan(s->src, &s->discs, s->log_games ? post_log : NULL, NULL);
     s->state = (int *)malloc(sizeof(int) * (size_t)(s->discs.n ? s->discs.n : 1));
+    s->room = (int64_t *)calloc((size_t)s->discs.n + 1, sizeof(int64_t));
     char dest[NGT_PATH] = "";
     if (s->card || s->folder)
+    {
         ngt_disc_dest(dest, sizeof(dest), s->card, s->folder);
+        ngt_disk(dest, &s->disk);
+    }
     for (int i = 0; s->state && i < s->discs.n; i++)
     {
         const ngt_disc_t *d = &s->discs.d[i];
         s->state[i] = dest[0] ? ngt_disc_state(dest, d) : -1;
+        if (s->room && dest[0] && s->state[i] != NGT_LEFT_OUT)
+            s->room[i] = ngt_disc_room(dest, d, &s->disk);
         if (s->log_games && d->problem[0])
         {
             char line[NGT_PATH];
@@ -326,12 +337,17 @@ static unsigned __stdcall scan_worker(void *arg)
             qsort(s->list.g, (size_t)s->list.n, sizeof(ngt_game_t), by_title);
     }
     s->state = (int *)malloc(sizeof(int) * (size_t)(s->list.n ? s->list.n : 1));
+    s->room = (int64_t *)calloc((size_t)s->list.n + 1, sizeof(int64_t));
     ngt_dest_t d;
     const int dest = (s->card || s->folder) && ngt_dest_open(&d, s->card, s->folder, 0) == 0;
+    if (dest)
+        ngt_disk(d.dir, &s->disk);
     for (int i = 0; s->state && i < s->list.n; i++)
     {
         char note[NGT_PATH + 256];
         s->state[i] = dest ? ngt_dest_state(&d, &s->list.g[i], note, sizeof(note)) : -1;
+        if (s->room && dest && s->state[i] != NGT_LEFT_OUT && s->state[i] != NGT_ONLY_COPY)
+            s->room[i] = ngt_game_room(&d, &s->list.g[i], &s->disk);
         if (dest && note[0] && s->log_games)
             post_log(NULL, note);
     }
@@ -841,6 +857,17 @@ static int can_tick(int r)
     return app.has_dest[app.tab] && row_state(r) != NGT_LEFT_OUT && row_state(r) != NGT_ONLY_COPY;
 }
 
+static void set_notice(void);
+
+/* the rows ticked: what their copies take of the disk */
+static void selected_room(ngt_need_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    for (int r = 0; app.room[app.tab] && r < rows(); r++)
+        if (ticked(r))
+            ngt_need_add(s, app.room[app.tab][r]);
+}
+
 static void update_buttons(void)
 {
     const int working = busy();
@@ -875,6 +902,8 @@ static void update_buttons(void)
             on += ticked(r);
         }
     CheckDlgButton(app.dlg, IDC_SELECT_ALL, !on ? BST_UNCHECKED : on == all ? BST_CHECKED : BST_INDETERMINATE);
+    if (!working)
+        set_notice();
 }
 
 static void set_notice(void)
@@ -884,7 +913,7 @@ static void set_notice(void)
     for (int r = 0; r < n; r++)
         if (row_state(r) >= 0)
             count[row_state(r)]++;
-    wchar_t text[256];
+    wchar_t text[256], was[256];
     const wchar_t *what = discs ? (n == 1 ? L"disc" : L"discs") : n == 1 ? L"game" : L"games";
     if (!n)
         text[0] = 0;
@@ -897,9 +926,19 @@ static void set_notice(void)
         if (count[NGT_LEFT_OUT])
             at += swprintf(text + at, 256 - (size_t)at, L", %d left out", count[NGT_LEFT_OUT]);
         if (count[NGT_ONLY_COPY])
-            swprintf(text + at, 256 - (size_t)at, L", %d only a copy", count[NGT_ONLY_COPY]);
+            at += swprintf(text + at, 256 - (size_t)at, L", %d only a copy", count[NGT_ONLY_COPY]);
+        /* the ones ticked, and the room for them */
+        ngt_need_t s;
+        selected_room(&s);
+        const ngt_disk_t *k = &app.disk[app.tab];
+        if (s.n && k->free != UINT64_MAX)
+            swprintf(text + at, 256 - (size_t)at, L"  \u2022  %d selected: %u MB, %ls%u MB free", s.n,
+                     (unsigned)((s.most + (1 << 20) - 1) >> 20),
+                     s.most > 0 && k->free < ngt_need_total(&s, k) ? L"only " : L"", (unsigned)(k->free >> 20));
     }
-    SetDlgItemTextW(app.dlg, IDC_NOTICE, text);
+    GetDlgItemTextW(app.dlg, IDC_NOTICE, was, 256);
+    if (wcscmp(was, text))
+        SetDlgItemTextW(app.dlg, IDC_NOTICE, text);
 }
 
 static const wchar_t *copy_text(int r)
@@ -984,6 +1023,36 @@ static void fill_list(void)
     app.setting = 0;
     set_notice();
     update_buttons();
+}
+
+/* The disk has room for the rows ticked; else a message says how much is
+ * missing, and nothing is started */
+static int room_for_selected(const char *card, const char *folder)
+{
+    const int discs = app.tab == TAB_DISCS;
+    char dest[NGT_PATH], line[256];
+    ngt_disk_t k;
+    ngt_need_t s;
+    selected_room(&s);
+    ngt_disc_dest(dest, sizeof(dest), card, folder); /* on the same disk as the cartridges' folder */
+    ngt_disk(dest, &k);
+    if (ngt_enough(&s, &k, discs ? "disc" : "game", line, sizeof(line)))
+        return 1;
+    app.disk[app.tab] = k;
+    set_notice();
+    wchar_t *w = ngt_widen(line);
+    log_line(L"");
+    log_line(w);
+    SetDlgItemTextW(app.dlg, IDC_STATUS, discs ? L"Not enough free space: nothing is copied."
+                                               : L"Not enough free space: nothing is converted.");
+    wchar_t *text = wformat(L"%ls\n\n%ls", w,
+                            s.n == 1 ? (card ? L"Make room on the SD card first." : L"Make room on the disk first.")
+                            : card   ? L"Select fewer, or make room on the SD card first."
+                                     : L"Select fewer, or make room on the disk first.");
+    MessageBoxW(app.dlg, text, L"ngoTool", MB_OK | MB_ICONWARNING);
+    free(text);
+    free(w);
+    return 0;
 }
 
 static void start_scan(void)
@@ -1097,6 +1166,10 @@ static void scanned(scan_t *s)
     }
     free(app.tick[tab]);
     app.tick[tab] = tick;
+    free(app.room[tab]);
+    app.room[tab] = s->room;
+    s->room = NULL;
+    app.disk[tab] = s->disk;
     app.has_dest[tab] = s->card || s->folder;
     const int after_convert = app.after_convert;
     app.after_convert = 0;
@@ -1405,6 +1478,11 @@ static void copy_discs(void)
         free(c->index), free(c->card), free(c->folder), free(c);
         return;
     }
+    if (!room_for_selected(c->card, c->folder))
+    {
+        free(c->index), free(c->card), free(c->folder), free(c);
+        return;
+    }
     for (int r = 0; r < app.discs.n && c->n < n; r++)
         if (ticked(r))
             c->index[c->n++] = r;
@@ -1457,6 +1535,11 @@ static void convert(void)
     c->index = (int *)malloc(sizeof(int) * (size_t)n);
     destination(&c->card, &c->folder);
     if (!c->g || !c->index || (!c->card && !c->folder))
+    {
+        free(c->g), free(c->index), free(c->card), free(c->folder), free(c);
+        return;
+    }
+    if (!room_for_selected(c->card, c->folder))
     {
         free(c->g), free(c->index), free(c->card), free(c->folder), free(c);
         return;
@@ -3097,6 +3180,10 @@ static const wchar_t help_text[] =
     L"     \u2022  left out: the card's folder of that name holds the game's own files, and the board makes the "
     L"copy there itself.\r\n"
     L"     \u2022  only a copy: a folder that holds only a copy, with nothing to make it from.\r\n"
+    L"\r\n"
+    L"THE FREE SPACE\r\n"
+    L"Above the list, ngoTool shows how much space the games or discs you ticked take, and how much is free. When "
+    L"they do not all fit, it says so before it starts, and copies nothing.\r\n"
     L"\r\n"
     L"THE SD CARD\r\n"
     L"Use a card formatted as FAT32. A card can become fragmented over time: after files have been added and "

@@ -352,6 +352,45 @@ def _write_records(d, entries, picked, picked_changed, tag):
     return _write_whole(_find_ci(d, 'release.txt'), (tag + '\n').encode('utf-8', 'surrogateescape'))
 
 
+class _Room:
+    """the room files take that are written one after another, sorted by path
+    (ngt_pictures.c room_t)"""
+
+    def __init__(self, path):
+        self.disk, self.need = plat.Disk(path), plat.Need()
+        self.parent = ''  # the last file's folder
+        self.extra = 0    # the largest file, for a moment there beside the one it replaces
+        self.records = 0  # ngoTool's own files
+
+    def add(self, path, size):
+        room = self.disk.on_disk(size)
+        self.extra = max(self.extra, room)
+        st = plat.stat(path)
+        if st is not None and not st.dir:
+            room -= self.disk.on_disk(st.size)
+        # the folders not there yet; those the last file is in too are counted already
+        up = os.path.dirname(path)
+        while up and not (self.parent + os.sep).startswith(up + os.sep) and plat.stat(up) is None:
+            room += self.disk.cluster
+            up = os.path.dirname(up)
+        self.parent = os.path.dirname(path)
+        self.need.add(room)
+
+    def add_records(self, size):
+        """a set's records: one of size bytes, two small ones"""
+        self.records += self.disk.on_disk(size + 256) + 2 * self.disk.cluster
+
+    def short(self):
+        """'' when there is room, else what is missing"""
+        if not self.need.n or self.disk.free is None:
+            return ''
+        every = self.need.total(self.disk) + self.extra + self.records
+        if self.disk.free >= every:
+            return ''
+        return 'not enough free space: %d MB needed, %d MB free' % ((every + (1 << 20) - 1) >> 20,
+                                                                    self.disk.free >> 20)
+
+
 def install(card, data, tag, replace_mine, log):
     """the set in data onto the card; tag: its release, or LOCAL_TAG.
     replace_mine: the user's pictures are replaced too. (None, report) when
@@ -399,10 +438,11 @@ def install(card, data, tag, replace_mine, log):
             sets.append((s, d, es, _installed(_find_ci(d, 'installed.txt')), _picked(_find_ci(d, 'picked.txt')),
                          [False]))
             web.append([r for r in map(_online_line, _read_lines(_find_ci(d, 'online.txt'))) if r])
-    need = 64 * 1024
+    room = _Room(card)
     for (s, d, es, installed, picked, picked_changed), online in zip(sets, web):
         for e, path in zip(es, _place(d, [e['rel'] for e in es])):
             e['path'] = path
+        room.add_records(sum(len(e['rel'].encode('utf-8', 'surrogateescape')) + 10 for e in es))
         for e in es:
             was, pick = _find_record(installed, e['rel']), _find_record(picked, e['rel'])
             fetched = _find_record(online, e['rel'])
@@ -424,10 +464,9 @@ def install(card, data, tag, replace_mine, log):
             if pick and replace_mine:  # also when it is the standard one already
                 pick[1] = picked_changed[0] = True  # the standard one from now on
             if e['action'] in (ADD, UPDATE):
-                need += e['size']
-    room = plat.free_space(card)
-    if room is not None and room < need:
-        return 'not enough free space (%u KB needed, %u KB free)' % (need >> 10, room >> 10), rep
+                room.add(e['path'], e['size'])
+    if room.short():
+        return room.short(), rep
     # the files
     for e in entries:
         if e['action'] in (KEEP_PICKED, KEEP_MINE):
@@ -652,6 +691,19 @@ def online_update(root, in_folder, kind, all_, log, progress=None):
         for e, path in zip(mine, _place(d, [e[1] for e in mine])):
             e[3] = path
             e[4] = _O_WRITE if all_ or plat.stat(path) is None else _O_HAS
+
+    # room for those there are
+    room = _Room(root)
+    for e in sorted(entries, key=lambda e: (e[0], e[1].encode('utf-8', 'surrogateescape'))):
+        label, is_disc = items[e[2]]
+        if e[4] == _O_WRITE and (online.disc(label, kind) if is_disc else online.name(label, kind)) is not None:
+            room.add(e[3], online.PIC_FILE)
+    for s in range(len(SETS)):
+        size = sum(len(e[1].encode('utf-8', 'surrogateescape')) + 20 for e in entries if e[0] == s)
+        if size:
+            room.add_records(size)
+    if room.short():
+        return -1, rep, room.short()
 
     status, err, cache = 0, '', {}
     for k, (label, is_disc) in enumerate(items):
