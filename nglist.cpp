@@ -83,7 +83,7 @@
 #define PATH_LEN (NAME_LEN + 64)
 
 #define COLS 40
-#define MAX_LIST 256 // games on the card, at most
+#define MAX_LIST NGL_MAX_GAMES // games on the card, at most
 
 // info.tsv's and the pictures' folders: the cartridges', the discs'
 static const char *const baseDir[2] = {"/metadata/neogeo", "/metadata/neogeocd"};

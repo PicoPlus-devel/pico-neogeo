@@ -25,6 +25,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define NGL_MAX_GAMES 512 // the games ngListOpen() takes, at most
+
 // ngListFrame()'s buttons
 #define NGL_UP 0x01
 #define NGL_DOWN 0x02

@@ -36,7 +36,7 @@ enum ngt_disc_form
 };
 extern const char *const ngt_disc_form_name[NGT_DISC_FORMS];
 
-#define NGT_MAX_DISCS 64   /* the board lists this many (main.cpp MAX_DISCS) */
+#define NGT_MAX_DISCS 256  /* the board lists this many (main.cpp MAX_DISCS) */
 #define NGT_CUE_MAX 65536  /* the board reads a sheet up to this size (ngcd_disc.c) */
 #define NGT_DISC_TRACKS 99 /* and this many tracks */
 
@@ -98,8 +98,9 @@ int ngt_disc_open(const char *dest, const ngt_disc_t *d, char *cue, size_t cuele
                   int (*progress)(void *ctx, uint64_t done, uint64_t total), void *pctx, char *err, size_t errlen);
 void ngt_disc_close(const ngt_disc_t *d, const char *temp);
 
-/* The discs the board lists from dest (the card's): a line for the log when
- * that is more than it shows, else "" */
+/* The discs in dest (the card's /roms/neogeocd): a line for the log when the
+ * board has no room for all of them in its list, after the games of the
+ * /roms/neogeo beside it, else "" */
 void ngt_disc_count(const char *dest, char *note, size_t n);
 
 /* The first line of a copy */

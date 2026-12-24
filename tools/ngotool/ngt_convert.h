@@ -44,7 +44,7 @@ enum ngt_form
 extern const char *const ngt_form_name[NGT_FORMS];
 
 #define NGT_PATH 1024
-#define NGT_MAX_GAMES 256 /* the board lists this many (main.cpp MAX_GAMES) */
+#define NGT_MAX_GAMES 512 /* the board lists this many, discs included (nglist.h NGL_MAX_GAMES) */
 
 typedef struct
 {

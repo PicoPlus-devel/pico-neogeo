@@ -6,12 +6,12 @@ it is copied. A disc goes to <dest>/<sheet>/."""
 import os
 import zipfile
 
-from . import VERSION, job, plat
+from . import VERSION, convert, job, plat
 from .mame import _ieq, _low
 
 FOLDER, CUE, ZIP = range(3)
 FORM_NAME = ('folder', 'cue sheet', 'zip')
-MAX_DISCS = 64  # the board lists this many (main.cpp MAX_DISCS)
+MAX_DISCS = 256  # the board lists this many (main.cpp MAX_DISCS)
 CUE_MAX = 65536  # the board reads a sheet up to this size (ngcd_disc.c)
 TRACKS = 99  # and this many tracks
 _CHUNK = 1 << 20
@@ -432,7 +432,8 @@ def copy(dest_dir, d, progress=None, log=None):
 
 
 def count_note(dest_dir):
-    """a line when dest_dir holds more discs than the board lists, else ''"""
+    """a line when the board has no room in its list for all discs of dest_dir,
+    after the games of the neogeo folder beside it, else ''"""
     names = plat.listdir(dest_dir)
     if names is None:
         return ''
@@ -449,8 +450,13 @@ def count_note(dest_dir):
             continue
         sub = plat.listdir(path) or []
         discs += any(not s.startswith('.') and _ends(s, '.cue') for s in sub)
-    if discs > MAX_DISCS:
-        return 'the card holds %d discs: the board lists %d of them' % (discs, MAX_DISCS)
+    if not discs:
+        return ''
+    # the cartridge games come first, the discs get what is left of the list
+    games = len(convert.scan(os.path.join(dest_dir, '..', 'neogeo')) or [])
+    room = min(max(convert.MAX_GAMES - games, 0), MAX_DISCS)
+    if discs > room:
+        return 'the card holds %d games and %d discs: the board lists %d of the discs' % (games, discs, room)
     return ''
 
 

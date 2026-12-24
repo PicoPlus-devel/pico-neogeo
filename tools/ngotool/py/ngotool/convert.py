@@ -11,7 +11,7 @@ from .mame import MameError, _ieq, _low
 
 DARKSOFT, MAMEDIR, NEO, ZIP = range(4)  # enum ngt_form: of a set found twice the lower one is taken
 FORM_NAME = ('Darksoft folder', 'MAME folder', '.neo file', 'MAME zip')
-MAX_GAMES = 256  # the board lists this many (main.cpp MAX_GAMES)
+MAX_GAMES = 512  # the board lists this many, discs included (nglist.h NGL_MAX_GAMES)
 
 # ng_protection() of the machines whose Darksoft folders keep the program's rest in prom1
 _SMA_PVC = {'kof99', 'garou', 'garouh', 'mslug3', 'mslug3a', 'kof2000', 'mslug5', 'svc', 'kof2003', 'kof2003h'}

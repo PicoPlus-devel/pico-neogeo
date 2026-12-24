@@ -1,6 +1,6 @@
 # pico-neogeo
 
-**v0.2** adds the Neo Geo CD, whose discs are played from the SD card, and a list of games with genres, ratings, descriptions and a choice of pictures.
+**v0.2.1** shows up to 512 games in the list, so that a large set of Neo Geo CD discs is listed beside the cartridge games.
 
 An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system or the Neo Geo CD, for RP2350 boards with HDMI output, and for LCD screens, starting with the Fruit Jam Touch Deck.
 
@@ -17,6 +17,12 @@ An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system o
 
 # Changelog
 
+## v0.2.1
+
+- **Game list.** The list now holds up to 512 games, of which up to 256 Neo Geo CD discs. It held 256 games together, with the cartridge games first, so on an SD card with many cartridge games most discs were missing.
+- **Large games.** After a Neo Geo CD disc had been played, a large cartridge game could be copied into flash twice in a row before it started. It is now copied once.
+- **ngoTool.** After copying discs, ngoTool now reports correctly how many of them the board can list.
+
 ## v0.2
 
 - **Neo Geo CD.** Discs in `/roms/neogeocd`, as a `.cue` sheet with its `.bin` or `.wav` files (Redump's sets, for example), are listed together with the cartridge games and played from the SD card. They need a Neo Geo CD BIOS in `/bios`: the UniBIOS CD, or the BIOS of the CDZ, the top loader or the front loader. The games load at the speed of the console's drive, play their music from the disc's audio tracks, and keep their saves in `/SAVES/NEOCD`, in the format of RetroArch's Geolith core. The settings menu has a new *CD BIOS* entry; the *Region* entry applies to the discs as well. The discs tested play at full speed, except The King of Fighters '98, which drops some frames in its fights. Tested on the Fruit Jam, also with the Touch Deck, and on the Murmulator M2. See [Neo Geo CD](https://github.com/PicoPlus-devel/pico-neogeo#neo-geo-cd) in the readme.
@@ -30,14 +36,6 @@ An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system o
 - **ngoTool: new versions.** When it starts, `ngoTool.exe` now looks for a newer version of itself, and asks whether to update.
 - **ngoTool: CD BIOS.** On an SD card with `/roms/neogeocd`, ngoTool also checks for a Neo Geo CD BIOS and offers to download the UniBIOS CD.
 - **pico-bootLoader.** updateAll also downloads the UniBIOS CD when BIOS files are selected.
-
-## v0.1.2
-
-- **Volume.** *Fruit Jam Volume Control* in the settings menu is now called *Volume* and also sets the level of the audio jack of the Olimex RP2040-PICO-PC. A short tune plays while it is selected, so you can hear the level.
-- **ngoTool: carousel pictures.** The buttons are now called *Install carousel pictures...* and *Pick carousel picture...*, and every button shows a short explanation when the mouse pointer rests on it. *Install carousel pictures...* can be used as soon as an SD card or a folder is chosen, also while ngoTool is still looking for games. With *Copies to a folder*, the pictures go to a `Metadata` folder there, which is then copied to the root of the SD card. An SD card chosen with *Browse...* is now read right away.
-- **ngoTool: picking a picture.** In *Pick carousel picture...*, the frame you click is shown larger beside the others, and resting the mouse pointer on a frame shows it larger still.
-- **ngoTool: BIOS.** When an SD card that lacks the BIOS files is chosen, ngoTool now offers right away to download them, as it does at startup.
-- **pico-bootLoader.** On a board without PSRAM, [pico-bootLoader](https://github.com/PicoPlus-devel/pico-bootLoader) leaves the emulator out of its menu.
 
 ## previous changes
 
