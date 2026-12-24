@@ -24,4 +24,5 @@ cart	badapple	-	a demo
 disc	2020 Super Baseball (Japan) (En,Ja)	46193	Super Baseball 2020
 disc	Next Thing, The - King of the Monsters 2 (World) (En,Ja)	39466	King of the Monsters 2
 disc	Mahjong-kyou Retsuden - Nishi Nihon-hen (Japan)	75450	Mahjong Kyo Retsuden
+disc	Ryuuko no Ken 2 ~ Art of Fighting 2 (World) (En,Ja,Es)	6556	Art of Fighting 2 (IGDB's Ryuuko no Ken 2 is the Super Famicom version)
 disc	OverTop (Japan) (En,Ja)	-	IGDB's Overtop is another game
