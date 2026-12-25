@@ -8,6 +8,8 @@ pico-neogeo emulates the 68000 main CPU, the Z80 sound CPU with the NEO-ZMC bank
 
 The PC converter [ngoTool](#pc-converter-ngotool), for Windows, Linux and macOS, prepares the SD card on a computer: it makes the optimized copies of the games, installs the carousel pictures, and downloads the BIOS files the card lacks.
 
+The emulator can also be started from [pico-bootLoader](https://github.com/PicoPlus-devel/pico-bootLoader), which keeps several emulators, arcade games and ports on one SD card and starts the one chosen from an on-screen menu; pico-neogeo appears there in the Arcade category. The SD card archive on its [Releases](https://github.com/PicoPlus-devel/pico-bootLoader/releases) page contains this emulator, and its *updateAll* program installs the BIOS files, the carousel pictures and the game info. Cartridge games and Neo Geo CD discs go in the same folders as with the standalone version.
+
 ## Quick start
 
 1. **Flash the emulator.** Download the `.uf2` for your board from the [Releases](https://github.com/PicoPlus-devel/pico-neogeo/releases) page; the table under [Supported hardware](#supported-hardware) gives the file name for each board. Hold BOOTSEL, connect the board over USB, and copy the `.uf2` onto the `RP2350` drive that appears.
@@ -74,7 +76,7 @@ The pictures were captured on a PC with the [host test programs](hosttest/README
 - A game runs when its program and graphics fit in the flash memory left by the firmware and in the 8 MB of PSRAM. The first start of a game copies its graphics into flash, which takes up to about a minute and a half; the board then restarts. ADPCM sample data that does not fit is read from the SD card while the game plays.
 - Games with larger graphics, such as Metal Slug 2, Blazing Star and The King of Fighters '98, keep part of their graphics in flash and read the rest from the SD card in 2 KB pages, as the pictures need them, into a cache in PSRAM. When a picture needs a page that has not been read yet, the game waits until it has; the previous picture stays on the screen meanwhile. This needs the card to be connected over SPI, as on the Fruit Jam. It has been tested on the board with Metal Slug, Metal Slug 2 and The King of Fighters '98.
 - Known issue: on the title screen of Super Sidekicks, dark or torn lines appear now and then at 384 MHz. The screen shows many sprites on each line and changes the video memory while the picture is drawn, and the drawing does not always finish a line in time. At 504 MHz (Overclock) the lines do not appear.
-- Neo Geo CD discs load at the speed of the console's drive and play at full speed, except The King of Fighters '98, which draws about 95% of the frames in its fights. They have been tested on the Fruit Jam, also with the Touch Deck, and on the Murmulator M2. See [Neo Geo CD](#neo-geo-cd).
+- Neo Geo CD discs load at the speed of the console's drive and play at full speed, except The King of Fighters '98, which draws about 95% of the frames in its fights. They have been tested on the Fruit Jam, also with the Touch Deck, on the Pimoroni Pico Plus 2 (configuration 2) and on the Murmulator M2. See [Neo Geo CD](#neo-geo-cd).
 - Not supported yet: Jockey Grand Prix, whose cartridge has 8 KB of battery-backed RAM that is not emulated (the screen stays black), and V-Liner, whose MAME set has no sound ROMs.
 
 ## Supported hardware
@@ -172,7 +174,7 @@ Neo Geo CD discs are listed together with the cartridge games, with "Neo Geo CD"
 - **Saves:** each disc has its own backup RAM, `/SAVES/NEOCD/<name of its .cue sheet>.SRM` (8 KB). It is the format of the `.srm` files of RetroArch's Geolith core, so saves can be copied between the two. It is saved about a second after the game last wrote to it, when the settings menu is opened, and when another game is started. Some games create their save only when they first start a game, or after asking whether they may.
 - **Region:** the Region entry of the settings menu applies to the discs as well. The UniBIOS CD keeps its region in the disc's backup RAM, where the board writes it when the disc starts; a region chosen in the UniBIOS CD's own menu becomes that of the settings menu. Changing Region or CD BIOS while a disc runs starts the disc again.
 - **Speed:** the discs tested play at full speed, except The King of Fighters '98, which draws about 95% of the frames in its fights, against 99.5% for the cartridge version. The disc's music is read from the SD card while the game plays, and in the fights' busiest frames this leaves too little time.
-- **Tested** on the Fruit Jam with Metal Slug, The King of Fighters '98, Art of Fighting, Andro Dunos, Pulstar, Galaxy Fight, League Bowling and Puzzle Bobble, Andro Dunos also started from pico-bootLoader; on the Fruit Jam with the Touch Deck with Metal Slug and The King of Fighters '98; on the Murmulator M2 with Metal Slug, standalone and from pico-bootLoader; and on a PC with these and Crossed Swords II, Double Dragon, Fighter's History Dynamite, Windjammers, Last Resort, Samurai Spirits RPG, Super Sidekicks and Top Hunter.
+- **Tested** on the Fruit Jam with Metal Slug, The King of Fighters '98, Art of Fighting, Andro Dunos, Pulstar, Galaxy Fight, League Bowling and Puzzle Bobble, Andro Dunos also started from pico-bootLoader; on the Fruit Jam with the Touch Deck with Metal Slug and The King of Fighters '98; on the Pimoroni Pico Plus 2 (configuration 2); on the Murmulator M2 with Metal Slug, standalone and from pico-bootLoader; and on a PC with these and Crossed Swords II, Double Dragon, Fighter's History Dynamite, Windjammers, Last Resort, Samurai Spirits RPG, Super Sidekicks and Top Hunter.
 
 ## PC converter (ngoTool)
 
@@ -303,6 +305,7 @@ The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: fo
 ```sh
 ./bld.sh -c 8 -2         # Fruit Jam -> releases/picoNeoGeo_AdafruitFruitJam_arm_piousb.uf2
 ./bld.sh -c 19 -2        # Fruit Jam with the Touch Deck
+./bld.sh -b -c 8 -2      # Fruit Jam, built for pico-bootLoader (releases_bl/)
 ./buildAll.sh            # every released configuration (2, 8, 13, 15, 17, 18 and 19)
 ```
 
@@ -328,4 +331,26 @@ tools/ngotool/hosttest/build.sh       # -> ngt_host: the converter of ngoTool.ex
 
 ## Licence
 
-pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence), Geolith (BSD-3-Clause; the Neo Geo CD's chips in `neogeo/ng_cd.c`) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). [ngoTool](#pc-converter-ngotool) also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference. The game info in `NeoGeoMetadata.zip` (`info.tsv`) comes from IGDB.com, and most of its pictures from [libretro-thumbnails](https://github.com/libretro-thumbnails); the games' artwork is copyright of its owners.
+pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence), Geolith (BSD-3-Clause; the Neo Geo CD's chips in `neogeo/ng_cd.c`), ymfm (BSD-3-Clause; the SSG sound in `neogeo/ym_ssg.c`) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). [ngoTool](#pc-converter-ngotool) also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference. The game info in `NeoGeoMetadata.zip` (`info.tsv`) comes from IGDB.com, and most of its pictures from [libretro-thumbnails](https://github.com/libretro-thumbnails); the games' artwork is copyright of its owners.
+
+## Credits
+
+- pico-neogeo, and the [pico_shared](https://github.com/PicoPlus-devel/pico_shared) framework it is built on: [Frank Hoedemakers](https://github.com/fhoedemakers). The project started from [pico-cps1](https://github.com/PicoPlus-devel/pico-cps1), from which the 68000 bus and the fetching of the graphics come.
+- neogeo driver and video: the [MAME](https://www.mamedev.org/) project, by Bryan McPhail, Ernesto Corvi, Andrew Prime and Zsolt Vasvari. Cartridge protection: S. Smith, David Haywood and Fabio Priuli, with Razoola and Mr. K for the SMA chip and cam900 for the PRO-CT0. Calendar clock: Curt Coder and hap. Memory card: Miodrag Milanovic.
+- 68000 CPU core: [Musashi](https://github.com/kstenerud/Musashi), by Karl Stenerud.
+- Z80 CPU core: MAME, by Juergen Buchmueller, with the generator by Andre I. Holub.
+- YM2610 emulation: MAME 0.229, by Jarek Burczynski and Tatsuyuki Satoh. The SSG part and the behaviour of the timers and status flags: [ymfm](https://github.com/aaronsgiles/ymfm), by Aaron Giles.
+- Neo Geo CD: [Geolith](https://github.com/libretro/geolith-libretro), by Rupert Carmichael, with the CD emulation by Romain Tisserand.
+- Vertical shrink table: generated in the same way as in [ares](https://github.com/ares-emulator/ares), by Near and the ares team.
+- The program patches for The King of Fighters '98 and Metal Slug X follow Darksoft's versions of these games and MAME.
+- UniBIOS and UniBIOS CD: Razoola. They are not part of this project.
+- miniz: Rich Geldreich and others. cJSON: Dave Gamble and contributors.
+- Carousel pictures: [libretro-thumbnails](https://github.com/libretro-thumbnails). Game info: [IGDB](https://www.igdb.com/).
+- HSTX video driver and I2S audio in pico_shared: [@fliperama86](https://github.com/fliperama86) and [@frenskefrens](https://github.com/fhoedemakers). NES, SNES and Wii controller support: [@PaintYourDragon](https://github.com/PaintYourDragon) and [Adafruit](https://www.adafruit.com).
+- Olimex RP2040-PICO-PC support: [DnCraptor](https://github.com/DnCraptor). Pico Computer 3 support: [javavi](https://github.com/javavi). PCB for the Waveshare RP2350-PiZero: Liu Szuping ([szuping](https://github.com/szuping)). PicoNES PCB: [John Edgar Park](https://twitter.com/johnedgarpark).
+
+See [Licence](#licence) for the licences of the code included.
+
+### Use of AI
+
+The emulation core (the memory maps of the AES, the MVS and the Neo Geo CD, the protection chips, the video and the sound), the reading of graphics and samples from the SD card during play, the game list, the board glue, ngoTool, the host programs and the documentation were developed by Frank Hoedemakers with the help of [Anthropic Claude](https://www.anthropic.com/claude) (Opus 5.5 and Opus 5.6).
