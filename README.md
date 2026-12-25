@@ -331,4 +331,26 @@ tools/ngotool/hosttest/build.sh       # -> ngt_host: the converter of ngoTool.ex
 
 ## Licence
 
-pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence), Geolith (BSD-3-Clause; the Neo Geo CD's chips in `neogeo/ng_cd.c`) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). [ngoTool](#pc-converter-ngotool) also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference. The game info in `NeoGeoMetadata.zip` (`info.tsv`) comes from IGDB.com, and most of its pictures from [libretro-thumbnails](https://github.com/libretro-thumbnails); the games' artwork is copyright of its owners.
+pico-neogeo is licensed under the GNU General Public License version 3; see [LICENSE](LICENSE). It contains code from MAME (BSD-3-Clause; the YM2610 emulation in `neogeo/ng_fm.c` is GPL-2.0-or-later), Musashi (MIT-style licence), Geolith (BSD-3-Clause; the Neo Geo CD's chips in `neogeo/ng_cd.c`), ymfm (BSD-3-Clause; the SSG sound in `neogeo/ym_ssg.c`) and miniz (public domain, the Unlicense). `neogeo/ng_mame.h` is generated from MAME's software list `hash/neogeo.xml` (CC0-1.0). [ngoTool](#pc-converter-ngotool) also uses cJSON (MIT, `third_party/cJSON`). The host harness also uses ymfm (BSD-3-Clause) as a reference. The game info in `NeoGeoMetadata.zip` (`info.tsv`) comes from IGDB.com, and most of its pictures from [libretro-thumbnails](https://github.com/libretro-thumbnails); the games' artwork is copyright of its owners.
+
+## Credits
+
+- pico-neogeo, and the [pico_shared](https://github.com/PicoPlus-devel/pico_shared) framework it is built on: [Frank Hoedemakers](https://github.com/fhoedemakers). The project started from [pico-cps1](https://github.com/PicoPlus-devel/pico-cps1), from which the 68000 bus and the fetching of the graphics come.
+- neogeo driver and video: the [MAME](https://www.mamedev.org/) project, by Bryan McPhail, Ernesto Corvi, Andrew Prime and Zsolt Vasvari. Cartridge protection: S. Smith, David Haywood and Fabio Priuli, with Razoola and Mr. K for the SMA chip and cam900 for the PRO-CT0. Calendar clock: Curt Coder and hap. Memory card: Miodrag Milanovic.
+- 68000 CPU core: [Musashi](https://github.com/kstenerud/Musashi), by Karl Stenerud.
+- Z80 CPU core: MAME, by Juergen Buchmueller, with the generator by Andre I. Holub.
+- YM2610 emulation: MAME 0.229, by Jarek Burczynski and Tatsuyuki Satoh. The SSG part and the behaviour of the timers and status flags: [ymfm](https://github.com/aaronsgiles/ymfm), by Aaron Giles.
+- Neo Geo CD: [Geolith](https://github.com/libretro/geolith-libretro), by Rupert Carmichael, with the CD emulation by Romain Tisserand.
+- Vertical shrink table: generated in the same way as in [ares](https://github.com/ares-emulator/ares), by Near and the ares team.
+- The program patches for The King of Fighters '98 and Metal Slug X follow Darksoft's versions of these games and MAME.
+- UniBIOS and UniBIOS CD: Razoola. They are not part of this project.
+- miniz: Rich Geldreich and others. cJSON: Dave Gamble and contributors.
+- Carousel pictures: [libretro-thumbnails](https://github.com/libretro-thumbnails). Game info: [IGDB](https://www.igdb.com/).
+- HSTX video driver and I2S audio in pico_shared: [@fliperama86](https://github.com/fliperama86) and [@frenskefrens](https://github.com/fhoedemakers). NES, SNES and Wii controller support: [@PaintYourDragon](https://github.com/PaintYourDragon) and [Adafruit](https://www.adafruit.com).
+- Olimex RP2040-PICO-PC support: [DnCraptor](https://github.com/DnCraptor). Pico Computer 3 support: [javavi](https://github.com/javavi). PCB for the Waveshare RP2350-PiZero: Liu Szuping ([szuping](https://github.com/szuping)). PicoNES PCB: [John Edgar Park](https://twitter.com/johnedgarpark).
+
+See [Licence](#licence) for the licences of the code included.
+
+### Use of AI
+
+The emulation core (the memory maps of the AES, the MVS and the Neo Geo CD, the protection chips, the video and the sound), the reading of graphics and samples from the SD card during play, the game list, the board glue, ngoTool, the host programs and the documentation were developed by Frank Hoedemakers with the help of [Anthropic Claude](https://www.anthropic.com/claude) (Opus 5.5 and Opus 5.6).
