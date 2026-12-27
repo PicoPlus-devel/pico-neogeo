@@ -83,6 +83,7 @@ bi_decl(bi_program_feature("requires:psram"));
 #include "ng_vcache.h"
 #include "ngcd_disc.h"
 #include "nglist.h"
+#include "metadata_code.h"
 #include "diskio.h" // disk_read(): the disc's files by their map (cdMap)
 #include "ngmame.h"
 #include "ngo.h"
@@ -234,6 +235,11 @@ static uint64_t lastFrameUs = 0;
         [MOPT_BUTTON_LAYOUT] = 0, /* NES */                                               \
         [MOPT_TATE_MODE] = 0,     /* no vertical games */                                 \
         [MOPT_DISABLE_PSRAM] = 0, /* the games need PSRAM */                              \
+        [MOPT_DATE_TIME] = 0,                                                             \
+        [MOPT_TEAR_FREE] = 0,                                                             \
+        [MOPT_REBOOT] = 0, /* shown regardless: only -1 hides it */                       \
+        [MOPT_BOX_ART] = 0, /* the list's own panel */                                    \
+        [MOPT_MENU_TUNE] = 1, /* no ROM browser that has it */                            \
     }
 
 int8_t g_settings_visibility_tm_quit[MOPT_COUNT] = NG_VISIBILITY(1);
@@ -1222,6 +1228,7 @@ static void probeEntry(FILINFO *fno)
         printf("%s: neither Darksoft's files nor a MAME set (%s)\n", fno->fname, err);
 }
 
+static void drawProgress(const char *title, const char *name, const char *note, bool count = false);
 static void drawLoadBar(uint32_t done, uint32_t total);
 
 // The scan looking into the entries (the first start of a firmware, or with
@@ -1231,17 +1238,8 @@ static void drawLoadBar(uint32_t done, uint32_t total);
 static void drawScanScreen(int done, int total, bool first)
 {
     if (first)
-    {
-        screenClear(SCR_BG);
-        screenText(-1, 11, "Looking for games", SCR_FILE, SCR_BG);
-        screenText(-1, 18, "Making the list of games (the first", SCR_FG, SCR_BG); // below the bar
-        screenText(-1, 19, "start only, and when games change)...", SCR_FG, SCR_BG);
-    }
+        drawProgress("Looking for games", "Making the list of games (the first start only, and when games change)", nullptr, true);
     drawLoadBar((uint32_t)done, (uint32_t)total);
-    char line[41];
-    snprintf(line, sizeof(line), "%d of %d", done, total);
-    screenText(-1, 21, "                    ", SCR_FG, SCR_BG);
-    screenText(-1, 21, line, SCR_FG, SCR_BG);
 }
 
 // The list by title, A to Z: the order sorted, then the games moved once
@@ -1808,91 +1806,98 @@ static bool loadUniBios()
 // ---------------------------------------------------------------------------
 // Screens
 // ---------------------------------------------------------------------------
+// The line pico_shared's graphical menu draws with, for one screen: the list
+// and the settings menu keep one of their own while they are shown. Without
+// memory for it (a game may have taken PSRAM) the screen stays as it is.
+static bool gfxOpen()
+{
+    if (MenuGfx::isOpen())
+        return false;
+    const size_t size = SCREENWIDTH * sizeof(frens_pixel_t);
+    frens_pixel_t *line = (frens_pixel_t *)psramAlloc(size);
+    if (!line && !(line = (frens_pixel_t *)malloc(size)))
+        return false;
+    MenuGfx::begin(fbLine, settings.lcd.menuTheme, 0, 0, line);
+    return true;
+}
+
+static void gfxClose()
+{
+    frens_pixel_t *line = MenuGfx::lineBuffer();
+    MenuGfx::end();
+    if ((uintptr_t)line >= SRAM_BASE)
+        free(line);
+    else
+        psramFree(line);
+}
+
+static void drawMessage(const MenuGfx::Message &m)
+{
+    if (!gfxOpen())
+        return;
+    MenuGfx::clear();
+    MenuGfx::drawMessage(m, MenuGfx::Paint::OPAQUE);
+    gfxClose();
+}
+
 static void drawNoGamesScreen()
 {
-    int row = 1;
-    screenClear(SCR_BG);
-    screenText(-1, row++, "picoNeoGeo", SCR_HI, SCR_BG);
-    row++;
+    MenuGfx::Message m = {};
     if (!Frens::isPsramEnabled())
-    {
-        screenText(1, row++, "This board has no PSRAM.", SCR_HI, SCR_BG);
-        row++;
-        screenText(1, row++, "The games need a board with", SCR_FG, SCR_BG);
-        screenText(1, row++, "PSRAM, such as the Adafruit Fruit", SCR_FG, SCR_BG);
-        screenText(1, row++, "Jam or the Pimoroni Pico Plus 2.", SCR_FG, SCR_BG);
-    }
+        m = {"No PSRAM", {"The games need a board with PSRAM, such as the Adafruit Fruit Jam or the Pimoroni Pico Plus 2."}, 1};
     else if (!sdOk)
-    {
-        screenText(1, row++, "No SD card found.", SCR_HI, SCR_BG);
-    }
+        m = {"No SD card found", {}, 0};
     else if (!biosOk)
-    {
-        screenText(1, row++, "No BIOS found.", SCR_HI, SCR_BG);
-        row++;
-        screenText(1, row++, "Copy the UniBIOS, uni-bios.rom or", SCR_FG, SCR_BG);
-        screenText(1, row++, "its zip as released, to", SCR_FG, SCR_BG);
-        screenText(3, row++, BIOSDIR, SCR_FILE, SCR_BG);
-    }
+        m = {"No BIOS found", {"Copy the UniBIOS, uni-bios.rom or its zip as released, to", BIOSDIR}, 2};
     else
-    {
-        screenText(1, row++, "No game found.", SCR_HI, SCR_BG);
-        row++;
-        screenText(1, row++, "Copy each game's Darksoft folder", SCR_FG, SCR_BG);
-        screenText(1, row++, "(prom, crom0, srom, m1rom, vroma0)", SCR_FG, SCR_BG);
-        screenText(1, row++, "to " ROMROOT ", named after its", SCR_FG, SCR_BG);
-        screenText(1, row++, "MAME set, such as", SCR_FG, SCR_BG);
-        screenText(3, row++, ROMROOT "/mslug", SCR_FILE, SCR_BG);
-        row++;
-        screenText(1, row++, "or its NeoSD .neo file, such as", SCR_FG, SCR_BG);
-        screenText(3, row++, ROMROOT "/Metal Slug (mslug).neo", SCR_FILE, SCR_BG);
-        row++;
-        screenText(1, row++, "or its MAME zip, such as", SCR_FG, SCR_BG);
-        screenText(3, row++, ROMROOT "/mslug.zip", SCR_FILE, SCR_BG);
-    }
-    screenText(1, 26, "SELECT+START opens settings, which", SCR_HI, SCR_BG);
-    screenText(1, 27, "can enter USB drive mode.", SCR_HI, SCR_BG);
+        m = {"No game found",
+             {"Copy the games to " ROMROOT ":", "a MAME zip (mslug.zip),", "a .neo file (mslug.neo)", "or a Darksoft folder (mslug)"},
+             4};
+    m.warn = true;
+    m.keys = "SELECT+START settings, USB drive";
+    drawMessage(m);
 }
 
 // A game whose files looked complete could not be started.
 static void drawFailedScreen(int g, const char *why)
 {
-    screenClear(SCR_BG);
-    screenText(1, 2, gameTitle(g), SCR_HI, SCR_BG);
-    screenText(1, 4, "could not be started:", SCR_FG, SCR_BG);
-    screenText(1, 6, why, SCR_FILE, SCR_BG);
-    screenText(1, 27, "Press START to continue.", SCR_HI, SCR_BG);
+    MenuGfx::Message m = {"Not started", {gameTitle(g), why}, 2};
+    m.warn = true;
+    m.keys = "START continue";
+    drawMessage(m);
 }
 
-// The screen while a game loads from the SD card (a few seconds): its title
-// and a bar.
-#define LOAD_BAR_X0 60
-#define LOAD_BAR_X1 260
-#define LOAD_BAR_Y0 124
-#define LOAD_BAR_Y1 134
+// The screen while a game loads from the SD card (a few seconds), or while
+// its files are prepared: its title and a bar.
+static bool barCount;          // the bar's numbers are not bytes
+static uint32_t barUs;         // when it was drawn last
+
+static void drawProgress(const char *title, const char *name, const char *note, bool count)
+{
+    barCount = count;
+    barUs = 0;
+    if (!gfxOpen())
+        return;
+    MenuGfx::Progress p = {title, name, 0, 0, false, note, count};
+    MenuGfx::drawProgress(p, true);
+    gfxClose();
+}
 
 static void drawLoadBar(uint32_t done, uint32_t total)
 {
-    const int inner = LOAD_BAR_X1 - LOAD_BAR_X0 - 4;
-    const int fill = LOAD_BAR_X0 + 2 + (total ? (int)((uint64_t)inner * (done < total ? done : total) / total) : 0);
-    for (int y = LOAD_BAR_Y0; y < LOAD_BAR_Y1; y++)
-    {
-        uint16_t *d = fbLine(y);
-        for (int x = LOAD_BAR_X0; x < LOAD_BAR_X1; x++)
-        {
-            const bool edge = y == LOAD_BAR_Y0 || y == LOAD_BAR_Y1 - 1 || x == LOAD_BAR_X0 || x == LOAD_BAR_X1 - 1;
-            const bool gap = y == LOAD_BAR_Y0 + 1 || y == LOAD_BAR_Y1 - 2 || x == LOAD_BAR_X0 + 1 || x == LOAD_BAR_X1 - 2;
-            d[x] = edge ? SCR_FG : (!gap && x < fill) ? SCR_HI : SCR_BG;
-        }
-    }
+    // 25 times a second is enough, so that drawing does not slow the loading
+    const uint32_t now = time_us_32() | 1;
+    if ((barUs && now - barUs < 40000 && done < total) || !gfxOpen())
+        return;
+    barUs = now;
+    MenuGfx::Progress p = {nullptr, nullptr, done, total, false, nullptr, barCount};
+    MenuGfx::drawProgress(p, false);
+    gfxClose();
 }
 
 static void drawLoadingScreen(int g)
 {
-    screenClear(SCR_BG);
-    screenText(-1, 11, gameTitle(g), SCR_FILE, SCR_BG);
-    drawLoadBar(0, 1);
-    screenText(-1, 18, "Loading...", SCR_FG, SCR_BG);
+    drawProgress("Loading", gameTitle(g), nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -2693,7 +2698,6 @@ struct NgoMake
     int g;
     FIL *src, *out;
     int srcRegion; // the region src is open for, or -1
-    uint32_t shownKB;
     ngm_t *mame;   // a MAME set's files (ngmame.h), else nullptr
     int patchKind; // a .neo file's program to be patched (ngm_patch_program()), else 0
     uint8_t *pfix; // its first NGM_PATCH_BYTES, patched (PSRAM), once read
@@ -2772,16 +2776,8 @@ static int ngoWrite(void *ctx, uint32_t ofs, const void *buf, uint32_t n)
 static void ngoProgress(void *ctx, uint32_t done, uint32_t total)
 {
     NgoMake *m = (NgoMake *)ctx;
+    (void)m;
     drawLoadBar(done, total);
-    const uint32_t kb = done / 1024;
-    if (kb / 1024 != m->shownKB / 1024)
-    {
-        char line[41];
-        snprintf(line, sizeof(line), "%lu of %lu MB", (unsigned long)(kb / 1024), (unsigned long)(total >> 20));
-        screenText(-1, 21, "                    ", SCR_FG, SCR_BG);
-        screenText(-1, 21, line, SCR_FG, SCR_BG);
-    }
-    m->shownKB = kb;
     tuh_task();
 }
 
@@ -2815,18 +2811,10 @@ static const char *ensureNgo(int g)
                (unsigned long)(room / 1024));
         return "The SD card has no room for its copy.";
     }
-    screenClear(SCR_BG);
-    screenText(-1, 11, gameTitle(g), SCR_FILE, SCR_BG);
-    drawLoadBar(0, 1);
-    screenText(-1, 18, "Preparing the game for this board", SCR_FG, SCR_BG); // below the bar (lines 124-133)
-    screenText(-1, 19, "(the first time only)...", SCR_FG, SCR_BG);
-    // ngoTool (tools/ngotool) makes the same copies on a PC; below the
-    // progress line (ngoProgress(), line 21)
-    screenText(-1, 23, "Tip: prepare all your games at once", SCR_TIP, SCR_BG);
-    screenText(-1, 24, "on a PC with ngoTool, from the", SCR_TIP, SCR_BG);
-    screenText(-1, 25, "picoNeoGeo releases on GitHub.", SCR_TIP, SCR_BG);
+    // ngoTool (tools/ngotool) makes the same copies on a PC
+    drawProgress("Preparing, the first time only", gameTitle(g), "Faster on a PC: ngoTool");
     printf("Making %s: %lu KB\n", path, (unsigned long)(h.total / 1024));
-    NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, ~0u, nullptr, 0, nullptr};
+    NgoMake m = {g, (FIL *)Frens::f_malloc(sizeof(FIL)), (FIL *)Frens::f_malloc(sizeof(FIL)), -1, nullptr, 0, nullptr};
     if (games[g].src == SRC_NEO && games[g].id >= 0 && games[g].size[R_P] >= NGM_PATCH_BYTES &&
         ngm_patch_needed(ng_games[games[g].id].mame))
         m.patchKind = ng_games[games[g].id].mame;
@@ -5085,7 +5073,11 @@ static const char *listVersion(int g)
     return !x.cd && (clone || same(g - 1) || same(g + 1)) ? x.folder : nullptr;
 }
 
-static const NgListPort listPort = {gameTitle, listCd, listName, listBy, listVersion, fbLine, psramAlloc, psramFree};
+static int listTheme()
+{
+    return settings.lcd.menuTheme;
+}
+static const NgListPort listPort = {gameTitle, listCd, listName, listBy, listVersion, fbLine, listTheme, &metadataCode, psramAlloc, psramFree};
 
 // The pad as the list's buttons. START with SELECT is the settings menu;
 // SELECT pressed and let go alone is mapPads()'s NG_IN_SELECT for a few frames.
@@ -5110,10 +5102,13 @@ static uint32_t listButtons(uint32_t a, uint32_t in)
     return b;
 }
 
+static bool fromSplash = false; // the splash screen is still shown
+
 static void enterChooser()
 {
     running = -1;
-    screenClear(SCR_BG);
+    if (!fromSplash)
+        screenClear(SCR_BG);
     const int g = readLastGame();
     if (!ngListOpen(listPort, ngames, g, &listChoice))
     {
@@ -5121,6 +5116,9 @@ static void enterChooser()
         state = State::Failed;
         return;
     }
+    if (fromSplash)
+        ngListReveal();
+    fromSplash = false;
     state = State::Chooser;
 }
 
@@ -7315,7 +7313,13 @@ static void wiipadPoll()
 static void chooserFrame(uint32_t a, uint32_t in)
 {
     bool changed;
-    const int g = ngListFrame(listButtons(a, in), &changed);
+    static uint32_t before = ~0u;
+    const uint32_t b = listButtons(a, in), pressed = b & ~before;
+    constexpr uint32_t DIRECTIONS = NGL_UP | NGL_DOWN | NGL_LEFT | NGL_RIGHT;
+    before = b;
+    // (not the button that left the settings menu)
+    menuClicks(!padsWaitRelease && (pressed & DIRECTIONS), !padsWaitRelease && (pressed & ~DIRECTIONS));
+    const int g = ngListFrame(b, &changed);
     if (changed)
         writeConfig();
     if (g >= 0)
@@ -7810,7 +7814,18 @@ int main()
         startGame(restartGame); // (freshRoom 0: no second restart)
     freshRoom = room;
     if (restartGame < 0 || !biosOk)
+    {
+#if !BOOTLOADER_BUILD
+        // as in the other emulators: not after a restart, nor from pico-bootLoader
+        if (!watchdog_enable_caused_reboot())
+        {
+            printf("Showing splash screen\n");
+            showSplashScreen();
+            fromSplash = true;
+        }
+#endif
         enterGames();
+    }
 
     lastFrameUs = Frens::time_us();
     while (true)

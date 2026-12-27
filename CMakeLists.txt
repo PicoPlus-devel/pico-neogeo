@@ -131,6 +131,7 @@ add_executable(${projectname}
     ngmame.c
     sdstream.c
     splash.cpp
+    splash_gfx.cpp # the splash of the graphical menu
     ${NG_CORE_SRC}
     ${NG_M68K_SRC}
     DefaultSS444.c
@@ -447,6 +448,7 @@ target_include_directories(${projectname} PRIVATE
 
 add_subdirectory(pico_lib/dvi)
 add_subdirectory(pico_lib/util)
+set(FRENS_GFX_MENU 1) # the graphical menu (pico_shared/menu_gfx.h)
 add_subdirectory(pico_shared)
 add_subdirectory(tusb_xinput xinput_host)
 

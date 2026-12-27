@@ -19,8 +19,9 @@ ROMS=/path/to/roms/neogeo        # holds uni-bios-40.zip and one folder per game
 hosttest/build.sh                                   # -> hosttest/ng_host
 OPT="-O2" OUT=hosttest/ng_host_o2 hosttest/build.sh  # -> hosttest/ng_host_o2
 gcc -O2 -o hosttest/pagesim hosttest/pagesim.c      # -> hosttest/pagesim
-g++ -O1 -g -fsanitize=address,undefined -Wno-narrowing -std=c++17 -DNGLIST_HOST -I . -I hosttest -I neogeo -I pico_shared \
-    nglist.cpp hosttest/listsim.cpp pico_shared/FrensFonts.cpp -o hosttest/listsim   # -> hosttest/listsim
+g++ -O1 -g -fsanitize=address,undefined -Wno-narrowing -std=c++17 -DNGLIST_HOST -DMENU_GFX_HOST -DFRENS_GFX_MENU=1 -DHSTX=1 \
+    -I . -I hosttest -I neogeo -I pico_shared -I pico_shared/tools/menusim nglist.cpp hosttest/listsim.cpp \
+    pico_shared/FrensFonts.cpp pico_shared/menu_gfx.cpp -o hosttest/listsim          # -> hosttest/listsim
 ```
 
 - **`ng_host`:** built with AddressSanitizer and UndefinedBehaviorSanitizer. It reports memory errors and undefined behaviour, and runs about four times slower.

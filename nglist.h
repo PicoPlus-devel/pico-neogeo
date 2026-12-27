@@ -15,6 +15,9 @@
  *   /metadata/neogeo/info.tsv                       a line a game
  *   /metadata/neogeo/images/<kind>/<c>/<name>.555   128, ingame or boxart
  *
+ * It is drawn with pico_shared's graphical menu (menu_gfx.h), in the theme of
+ * the settings.
+ *
  * All it needs while it is shown is in one block of PSRAM: ngListOpen() takes
  * it, ngListClose() gives it back before a game takes PSRAM. In SRAM it keeps
  * a pointer.
@@ -22,6 +25,7 @@
 #ifndef NGLIST_H
 #define NGLIST_H
 
+#include "menu_gfx.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -79,6 +83,8 @@ struct NgListPort
     int (*by)(int g, const char **maker);
     const char *(*version)(int g); // which version of a title it is, or nullptr
     uint16_t *(*line)(int y);      // row y of the 320x240 screen, RGB555
+    int (*theme)(void);            // the menu's colors (MenuGfx::themes)
+    const MenuGfx::Code *code;     // where the metadata pack is, shown without one
     void *(*alloc)(uint32_t size); // PSRAM; nullptr: none left
     void (*free)(void *p);
 };
@@ -101,5 +107,8 @@ void ngListRender();
 
 // The next ngListRender() draws the whole screen (after the settings menu).
 void ngListRedraw();
+
+// The splash screen is still shown: the list appears in a growing circle.
+void ngListReveal();
 
 #endif

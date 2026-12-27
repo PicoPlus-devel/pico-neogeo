@@ -1,0 +1,13 @@
+# Genres and descriptions of our own, for the games IGDB has none of (tools/mkinfo.py uses them only then):
+# IGDB's game id, TAB, genres, TAB, description.
+39631	Puzzle	
+75463	Sports	A sports game for one or two players, seen from above. Each player guards one side of the court, returns a flying disc and tries to get it past the opponent.
+75458	Card & board	A Japanese mahjong game for one player, with a series of opponents to beat at the table. The game is in Japanese.
+75450	Card & board	A Japanese mahjong game for one player, against a series of opponents. The game is in Japanese.
+47574	Quiz	A quiz game with the characters of the Japanese comic and television series Chibi Maruko-chan. The questions are in Japanese.
+95471		A shooter for one or two players, set in the Vietnam War in 1975. The soldiers are seen from behind: they move along the bottom of the screen, aim at the enemies in the distance, and run and roll out of their fire.
+39961		A motorcycle racing game, seen from behind the rider, on race tracks around the world.
+47591	Puzzle	A puzzle game with falling pieces, for one or two players, with pirates and treasure as its theme.
+75464	Sports	An indoor football game with five players in each team.
+282519	Puzzle	
+75514	Racing	A rally racing game, seen from above: each stage must be finished within its time.

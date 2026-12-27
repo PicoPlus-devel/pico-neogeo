@@ -41,6 +41,10 @@ The pictures were captured on a PC with the [host test programs](hosttest/README
     <td><img width="320" alt="The options of the game list: Show, Genre, Sort and Picture, with Picture set to In-game" src="docs/screenshots/carousel-options.png" /></td>
     <td><img width="320" alt="The info screen of Metal Slug: a picture of the game being played, the year, maker, genres and rating, and the description" src="docs/screenshots/carousel-info.png" /></td>
   </tr>
+  <tr>
+    <td><img width="320" alt="The splash screen: the title and the credits, beside a drawing of an arcade cabinet" src="docs/screenshots/splash.png" /></td>
+    <td></td>
+  </tr>
 </table>
 
 **Cartridge games:** Metal Slug, Metal Slug X, Blazing Star and The King of Fighters '98.
@@ -263,7 +267,7 @@ On the MVS hardware:
 
 ## Game list
 
-The games are listed in a carousel: a picture of each game, and beside it its title, year and maker, genres and rating. "Neo Geo CD" is added for a disc, and the name of the set for another version of a game. The list holds up to 512 games, of which up to 256 discs.
+The games are listed in a carousel: a picture of each game, and beside it its title, year and maker, genres and rating, as one to five stars. "Neo Geo CD" is added for a disc, and the name of the set for another version of a game. The list holds up to 512 games, of which up to 256 discs.
 
 In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT three games at a time; held for 1.5 seconds, they scroll on quickly until they are released. A or Start starts the selected game.
 
@@ -276,7 +280,7 @@ In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT t
 
 **B opens the game's info screen**, with its year, maker, genres, rating and description. UP and DOWN scroll the description, LEFT and RIGHT show the other pictures of the game, A or Start starts it, and B returns to the list.
 
-The pictures and the game info are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`, where the other emulators keep their artwork as well. [ngoTool](#pc-converter-ngotool) can install and update them too. Without them the list shows titles, and the year and maker of the cartridge games.
+The pictures and the game info are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`, where the other emulators keep their artwork as well. [ngoTool](#pc-converter-ngotool) can install and update them too. Without them the list shows titles, the year and maker of the cartridge games, and a QR code with the download link of the zip.
 
 | In each of the two folders | Contents |
 |:--|:--|
@@ -287,7 +291,7 @@ The pictures and the game info are a download of each release: [NeoGeoMetadata.z
 
 `<name>` is the name of the set, or of the disc's `.cue` sheet, and `<c>` its first character. A picture is 128 x 96 pixels. Discs are found when they are named as Redump names them. Another version of a game uses the info of its parent set, and its pictures when it has none of its own.
 
-The pictures come from [libretro-thumbnails](https://github.com/libretro-thumbnails), except the title screens of a few sets it lacks, which were made from the games. The game info comes from [IGDB](https://www.igdb.com/). The zip is made with `tools/mkmetadata.py`, and `info.tsv` with `tools/mkinfo.py`, which needs an IGDB account; the board and ngoTool need none.
+The pictures come from [libretro-thumbnails](https://github.com/libretro-thumbnails), except the title screens of a few sets it lacks, which were made from the games. The game info comes from [IGDB](https://www.igdb.com/), except the genres and descriptions of a few games it has none of, which are in `tools/info_texts.txt`. The zip is made with `tools/mkmetadata.py`, and `info.tsv` with `tools/mkinfo.py`, which needs an IGDB account; the board and ngoTool need none.
 
 On Windows, [ngoTool](#pc-converter-ngotool) picks a game's picture from its demo. The pictures can also be made from your own games on a Linux host, for example for a game the set lacks:
 
@@ -299,6 +303,13 @@ tools/mkpictures.py /path/to/roms/neogeo /path/to/roms/neogeo/uni-bios-40.zip ne
 Copy the resulting `neogeo` folder to `/metadata/neogeo` on the SD card. For Neo Geo CD discs, `tools/mkpictures.py --cd /path/to/roms/neogeocd /path/to/uni-bioscd-33.zip neogeocd` does the same with the frames listed in `tools/pictures_cd.txt`; the resulting `neogeocd` folder goes to `/metadata/neogeocd` on the card. A disc's picture is named after its `.cue` sheet. `tools/mkpictures.py` runs each game's attract mode on the host up to the frame listed for it in `tools/pictures.txt`, usually its title screen, and stores that frame at 128 x 96 pixels. It takes Darksoft folders, `.neo` files and MAME zips; `--sheet FILE.ppm` also writes all pictures to one image for checking. A game whose frame shows nothing, because part of its cartridge is not emulated yet, gets no picture. `tools/art_frames.sh` keeps a game's frames of its first 50 seconds, from which the frame for `tools/pictures.txt` is chosen.
 
 The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: for each file and folder there, by its name, size and date, the games it holds. At the next start, entries that are unchanged are taken from this index instead of being read again, so a card with many games is listed quickly. A folder's date does not change when the files in it do, so a game listed from the index is checked again when it is started; if its files have changed, the new ones are used and the index is made anew at the next start. The index is also made anew after a firmware update. Deleting the file makes the board read every entry again. While it reads the entries, which on a card with many games can take half a minute, the board shows a progress bar.
+
+## Graphical menu
+
+- The game list, the settings and the messages have the same look, with the colors selected with **Theme** in the settings menu: *Dark*, *Light* or *NES grey*. The settings open in a panel; during a game, the game remains visible around and through it.
+- A short tune is played with the splash screen, and the line under the title ends in a firework on its last chord. The game list then opens as a circle from the firework. The tune starts 4 seconds after the video signal, because a monitor needs a few seconds before it shows a picture. Any button closes the splash screen and ends the tune. The tune can be turned off with **Startup tune** in the settings menu. The splash screen is not shown when the emulator is started from pico-bootLoader.
+- With **Button clicks** in the settings menu, a short click is heard when a button is pressed in the game list or the settings. It is off by default.
+- **System info** in the settings menu shows the version, the board the program was built for, a QR code that links to this repository, and the available space and size of the SD card, the flash memory and PSRAM.
 
 ## Building
 
@@ -353,4 +364,4 @@ See [Licence](#licence) for the licences of the code included.
 
 ### Use of AI
 
-The emulation core (the memory maps of the AES, the MVS and the Neo Geo CD, the protection chips, the video and the sound), the reading of graphics and samples from the SD card during play, the game list, the board glue, ngoTool, the host programs and the documentation were developed by Frank Hoedemakers with the help of [Anthropic Claude](https://www.anthropic.com/claude) (Opus 5.5 and Opus 5.6).
+The emulation core (the memory maps of the AES, the MVS and the Neo Geo CD, the protection chips, the video and the sound), the reading of graphics and samples from the SD card during play, the game list and the graphical menu with its splash picture and tune, the board glue, ngoTool, the host programs and the documentation were developed by Frank Hoedemakers with the help of [Anthropic Claude](https://www.anthropic.com/claude) (Opus 5.5 and Opus 5.6).
