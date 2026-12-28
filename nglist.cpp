@@ -169,6 +169,8 @@ struct NgList
     uint32_t prev;     // last frame's buttons
     int hold;          // frames a direction is held since its press, 0: none pressed
     uint8_t dirty;     // DIRTY_*
+    char nameA[2], nameB[2]; // the buttons, as the controller names them
+    const char *nameSelect;
     bool panel, info;  // shown
     uint8_t reveal;    // the circle: 1 to be started, 2 growing
     uint32_t revealAt; // us
@@ -792,14 +794,14 @@ static int nextKind(int g, int kind, int d)
 
 static int infoFrame(uint32_t pressed, uint32_t again)
 {
-    if (pressed & NGL_INFO)
+    if (pressed & NGL_B)
     {
         L->info = false;
         L->nwant = 0;
         L->dirty = DIRTY_ALL;
         return -1;
     }
-    if (pressed & NGL_PLAY)
+    if (pressed & (NGL_A | NGL_START))
         return L->infoGame;
     int top = L->infoTop, kind = L->infoKind;
     if (again & NGL_UP)
@@ -837,7 +839,7 @@ static bool rowOn(int row)
 
 static void panelFrame(uint32_t pressed, uint32_t again)
 {
-    if (pressed & (NGL_PLAY | NGL_INFO | NGL_SELECT))
+    if (pressed & (NGL_A | NGL_B | NGL_START | NGL_SELECT))
     {
         L->panel = false;
         L->dirty = DIRTY_ALL;
@@ -1048,7 +1050,7 @@ static int carouselFrame(uint32_t held, uint32_t pressed)
             L->dirty |= DIRTY_WINDOW;
         }
     }
-    return pressed & NGL_PLAY ? L->list[L->sel] : -1;
+    return pressed & NGL_A ? L->list[L->sel] : -1;
 }
 
 int ngListFrame(uint32_t buttons, bool *changed)
@@ -1083,6 +1085,8 @@ int ngListFrame(uint32_t buttons, bool *changed)
         }
     }
     else if (pressed & NGL_SELECT)
+        g = NGL_SETTINGS;
+    else if (pressed & NGL_B)
     {
         L->row = 0;
         while (L->row < ROWS && !rowOn(L->row))
@@ -1095,7 +1099,7 @@ int ngListFrame(uint32_t buttons, bool *changed)
             L->dirty = DIRTY_ALL;
         }
     }
-    else if (pressed & NGL_INFO)
+    else if (pressed & NGL_START)
         infoOpen(L->list[L->sel]);
     else
         g = carouselFrame(buttons, pressed);
@@ -1332,9 +1336,12 @@ static void infoRender()
     uint16_t start[2];
     uint8_t len[2];
     bool large;
-    const int tl = titleLines(title, INFO_X1 - INFO_X, 2, start, len, &large);
-    const int bandH = 8 + TITLE_PITCH * tl;
-    const int picY = bandH + 7, capY = picY + PIC_H + 5, textY = capY + 13;
+    // twice as wide only when that is one line: a second one costs two lines of the description
+    int tl = titleLines(title, INFO_X1 - INFO_X, 1, start, len, &large);
+    if (!large)
+        tl = MenuGfx::wrapText(title, INFO_X1 - INFO_X, start, len, 2);
+    const int bandH = 4 + TITLE_PITCH * tl;
+    const int picY = bandH + 5, capY = picY + PIC_H + 4, textY = capY + 13;
     L->infoShown = (FOOT_Y - textY) / INFO_PITCH;
     const int last = L->infoLines > L->infoShown ? L->infoLines - L->infoShown : 0;
     if (L->infoTop > last)
@@ -1347,7 +1354,7 @@ static void infoRender()
         C::fill(0, 0, SCR_W, bandH, MenuGfx::BAND);
         C::fill(0, bandH, SCR_W, 1, MenuGfx::ACCENT);
         for (int i = 0; i < tl; i++)
-            centred(INFO_X, 5 + i * TITLE_PITCH, INFO_X1, title + start[i], len[i], MenuGfx::BAND_TEXT,
+            centred(INFO_X, 3 + i * TITLE_PITCH, INFO_X1, title + start[i], len[i], MenuGfx::BAND_TEXT,
                     large ? C::Size::LARGE : C::Size::TALL);
         const int py = y - picY;
         if (L->noPack)
@@ -1368,7 +1375,9 @@ static void infoRender()
         C::scrollBar(312, textY, L->infoShown * INFO_PITCH - 2, L->infoTop, L->infoShown, L->infoLines);
         C::show();
     }
-    footer(last ? "A play   B back   UP/DOWN scroll" : "A play   B back");
+    char keys[40];
+    snprintf(keys, sizeof(keys), "%s Play  %s Back%s", L->nameA, L->nameB, last ? "  UP/DOWN Scroll" : "");
+    footer(keys);
 }
 
 static void carouselRender(uint8_t dirty)
@@ -1394,12 +1403,32 @@ static void carouselRender(uint8_t dirty)
             }
     }
     if (dirty & DIRTY_FOOTER)
-        footer(L->panel ? "UP/DOWN and LEFT/RIGHT choose   B close" : "A play   B info   SELECT view   +START settings");
+    {
+        char keys[56];
+        if (L->panel)
+            snprintf(keys, sizeof(keys), "UP/DOWN and LEFT/RIGHT Choose  %s Close", L->nameB);
+        else
+            snprintf(keys, sizeof(keys), "%s Play  %s Filter  START Info  %s Settings", L->nameA, L->nameB, L->nameSelect);
+        footer(keys);
+    }
 }
 
 void ngListRender()
 {
-    if (!L || !L->n || (!L->dirty && !L->reveal))
+    if (!L || !L->n)
+        return;
+    // Another controller: its names in the footer
+    char a[2], b[2];
+    const char *select;
+    L->port->names(a, b, &select);
+    if (a[0] != L->nameA[0] || b[0] != L->nameB[0] || select != L->nameSelect)
+    {
+        memcpy(L->nameA, a, sizeof(a));
+        memcpy(L->nameB, b, sizeof(b));
+        L->nameSelect = select;
+        L->dirty |= DIRTY_FOOTER;
+    }
+    if (!L->dirty && !L->reveal)
         return;
     // An SPI LCD (FRENS_LCD) still sending the last frame: drawn next time, not torn while it
     // scrolls. Elsewhere always true.
@@ -1436,6 +1465,10 @@ const char *ngListHeader() // listsim's check
 bool ngListOpened() // the panel or the info screen
 {
     return L->panel || L->info;
+}
+int ngListInfoRows() // lines of the description on the info screen
+{
+    return L->info ? L->infoShown : 0;
 }
 int ngListSelected()
 {

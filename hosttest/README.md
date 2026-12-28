@@ -341,6 +341,6 @@ With `NG_DRYCHECK=1` in the environment, a paged run also checks each frame's pa
 `listsim` runs the board's list of games on a folder that holds `metadata/`, the unpacked `NeoGeoMetadata.zip` renamed to lower case, and writes the screen to PPM files. The last argument is the keys to press; they are listed at the top of `hosttest/listsim.cpp`.
 
 ```sh
-# three games: the list, the options, and the info screen of the second game
-./hosttest/listsim card out 'mslug|kof98|garou' '-=list;s-=options;b-d-b-=info;'
+# three games: the list, its filter, and the info screen of the second game
+./hosttest/listsim card out 'mslug|kof98|garou' '-=list;b-=filter;b-d-t-=info;'
 ```

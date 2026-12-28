@@ -1840,6 +1840,7 @@ static void drawMessage(const MenuGfx::Message &m)
     gfxClose();
 }
 
+static const char *noGamesSelect; // the controller's name for SELECT on it
 static void drawNoGamesScreen()
 {
     MenuGfx::Message m = {};
@@ -1854,7 +1855,10 @@ static void drawNoGamesScreen()
              {"Copy the games to " ROMROOT ":", "a MAME zip (mslug.zip),", "a .neo file (mslug.neo)", "or a Darksoft folder (mslug)"},
              4};
     m.warn = true;
-    m.keys = "SELECT+START settings, USB drive";
+    char keys[48];
+    noGamesSelect = getSelectLabel();
+    snprintf(keys, sizeof(keys), "%s Settings, with USB drive mode", noGamesSelect);
+    m.keys = keys;
     drawMessage(m);
 }
 
@@ -1863,7 +1867,7 @@ static void drawFailedScreen(int g, const char *why)
 {
     MenuGfx::Message m = {"Not started", {gameTitle(g), why}, 2};
     m.warn = true;
-    m.keys = "START continue";
+    m.keys = "START Continue";
     drawMessage(m);
 }
 
@@ -5077,9 +5081,14 @@ static int listTheme()
 {
     return settings.lcd.menuTheme;
 }
-static const NgListPort listPort = {gameTitle, listCd, listName, listBy, listVersion, fbLine, listTheme, &metadataCode, psramAlloc, psramFree};
+static void listNames(char *a, char *b, const char **select)
+{
+    getButtonLabels(a, b);
+    *select = getSelectLabel();
+}
+static const NgListPort listPort = {gameTitle, listCd, listName, listBy, listVersion, fbLine, listTheme, listNames, &metadataCode, psramAlloc, psramFree};
 
-// The pad as the list's buttons. START with SELECT is the settings menu;
+// The pad as the list's buttons. Nothing of a combination with SELECT counts;
 // SELECT pressed and let go alone is mapPads()'s NG_IN_SELECT for a few frames.
 static uint32_t listButtons(uint32_t a, uint32_t in)
 {
@@ -5093,10 +5102,12 @@ static uint32_t listButtons(uint32_t a, uint32_t in)
         b |= NGL_LEFT;
     if (a & B::RIGHT)
         b |= NGL_RIGHT;
-    if ((a & (B::A | B::START)) && !(a & B::SELECT))
-        b |= NGL_PLAY;
+    if ((a & B::A) && !(a & B::SELECT))
+        b |= NGL_A;
     if ((a & B::B) && !(a & B::SELECT))
-        b |= NGL_INFO;
+        b |= NGL_B;
+    if ((a & B::START) && !(a & B::SELECT))
+        b |= NGL_START;
     if (in & (NG_IN_SELECT1 | NG_IN_SELECT2))
         b |= NGL_SELECT;
     return b;
@@ -7322,6 +7333,8 @@ static void chooserFrame(uint32_t a, uint32_t in)
     const int g = ngListFrame(b, &changed);
     if (changed)
         writeConfig();
+    if (g == NGL_SETTINGS)
+        showSettings = true; // from the next frame
     if (g >= 0)
     {
         ngListClose(); // the game's data takes PSRAM
@@ -7693,6 +7706,10 @@ static void processPerFrame()
             enterGames();
         break;
     case State::NoGames:
+        if (in & (NG_IN_SELECT1 | NG_IN_SELECT2)) // as in the list
+            showSettings = true;
+        else if (getSelectLabel() != noGamesSelect) // another controller
+            drawNoGamesScreen();
         break;
     }
 }
