@@ -23,7 +23,8 @@ An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system o
 - **Buttons in the game list.** They are now the same as in the other emulators: A plays, Start shows the game info and Select opens the settings. B opens the filter (Show, Genre, Sort and Picture). During a game, Select+Start still opens the settings. The screen shows the buttons with the names on your controller, such as O and X on a DualShock 4.
 - **Settings.** The settings open in a panel; during a game, the game stays visible behind it. The controller test and USB drive mode have a new look as well, and *System info* shows the version, the board and the free space.
 - **Themes.** Choose Dark, Light or NES grey with *Theme* in the settings menu.
-- **Splash screen.** A new splash screen, with a short 8-bit tune and a small firework. *Startup tune* in the settings menu turns it off.
+- **Compact game list.** Turn off *Pictures in list* in the settings menu to see only the names.
+- **Splash screen.** A new splash screen, with a game playing on the arcade cabinet, a short 8-bit tune and a small firework. *Startup tune* in the settings menu turns it off.
 - **Button clicks.** With *Button clicks* in the settings menu, a short click is heard when a button is pressed in the menu. It is off by default.
 - **Loading.** The screens shown while a game is loaded, prepared or copied into flash have a new look.
 - **Carousel pictures.** Without `NeoGeoMetadata.zip` on the SD card, the list shows a QR code with its download link. The zip now has a description of every game in it.

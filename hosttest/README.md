@@ -343,4 +343,6 @@ With `NG_DRYCHECK=1` in the environment, a paged run also checks each frame's pa
 ```sh
 # three games: the list, its filter, and the info screen of the second game
 ./hosttest/listsim card out 'mslug|kof98|garou' '-=list;b-=filter;b-d-t-=info;'
+# every cartridge game of the table, without the pictures
+LIST_NAMES=1 ./hosttest/listsim card out all '-=names;D=scrolling;'
 ```

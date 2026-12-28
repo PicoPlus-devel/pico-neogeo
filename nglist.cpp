@@ -11,6 +11,10 @@
  * or, when it is too long for that, twice as high, and up to four lines below
  * it. The panel covers that text and leaves the pictures in sight.
  *
+ * Without the pictures (NgListPort::namesOnly) the slots are rows of text, 17
+ * on the screen: the title and at the right its version. Games that fit all at
+ * once stand still. As pico_shared's carousel.cpp does it.
+ *
  * Nothing is kept of the drawing: a changed window is drawn again in full.
  */
 #ifdef NGLIST_HOST
@@ -47,15 +51,15 @@
 #define SUB_LINES 4
 #define SUB_PITCH 10
 #define SUB_GAP 6
-#define CENTRE ((WIN_H - SLOT_H) / 2) // window row of the selected slot's top
+#define ROW_H 12  // without the pictures: a game's row, as in the emulators' list
+#define ROWS_Y 2  // the window row of the first of 17
 
 // A direction held this long after its press scrolls on fast, the selection
 // the game in the middle: UP/DOWN a game, LEFT/RIGHT a page of three, in
 // FAST_FRAMES frames
 #define HOLD_FRAMES 90 // 1.5 s
 #define FAST_FRAMES 4
-#define FAST_GAME ((SLOT_H + FAST_FRAMES - 1) / FAST_FRAMES) // pixels a frame
-#define FAST_PAGE (3 * FAST_GAME)
+#define ROW_HOLD_FRAMES 30 // rows of text: sooner, 0.5 s
 // In the panel and on the info screen: again every 4 frames
 #define REPEAT_FRAMES 24
 #define REPEAT_EVERY 4
@@ -226,6 +230,7 @@ namespace C = MenuGfx::Canvas;
 using MenuGfx::Ink;
 
 static_assert(sizeof(ng_placeholder) == PIC_BYTES, "the placeholder is a picture");
+static_assert((WIN_H - 2 * ROWS_Y) % ROW_H == 0 && (WIN_H - ROW_H) / 2 % ROW_H == ROWS_Y, "whole rows, with one in the middle");
 
 // ---------------------------------------------------------------------------
 // Text
@@ -519,7 +524,7 @@ static void makeList(int g)
             L->sel = i;
     if (L->sel < 0)
         L->sel = L->n ? L->n - 1 : 0;
-    L->offset = L->n > 2 ? offsetOf(L->sel) : 0;
+    L->offset = L->n ? offsetOf(L->sel) : 0;
     const char *kind = bothKinds() ? names[c.show] : "";
     const char *genre = k >= 0 ? L->genre[L->order[k]] : "";
     snprintf(L->header, sizeof(L->header), "%s%s%s", kind[0] || genre[0] ? kind : "Neo Geo",
@@ -661,31 +666,57 @@ static void picturesRead()
 // Position
 // ---------------------------------------------------------------------------
 
+static bool compact()
+{
+    return L->port->namesOnly();
+}
+
+static int slotH()
+{
+    return compact() ? ROW_H : SLOT_H;
+}
+
+// The games that LEFT and RIGHT move
+static int page()
+{
+    return compact() ? 10 : 3;
+}
+
 static int listLen()
 {
-    return L->n * SLOT_H;
+    return L->n * slotH();
+}
+
+// All games are on the screen at once: they stand still, else the list scrolls round
+static bool still()
+{
+    return listLen() <= WIN_H;
 }
 
 // The scroll position with game k in the middle
 static int offsetOf(int k)
 {
-    return (k * SLOT_H - CENTRE + listLen()) % listLen();
+    const int h = slotH(), len = listLen();
+    return still() ? 0 : ((k * h - (WIN_H - h) / 2) % len + len) % len;
 }
 
 // The game on window row wy, as an index (-1: none), and its row in the slot
 static int slotAt(int wy, int *r)
 {
+    const int h = slotH(), len = listLen();
     int pos;
-    if (L->n <= 2)
+    if (compact() && (wy < ROWS_Y || wy >= WIN_H - ROWS_Y)) // whole rows only
+        return -1;
+    if (still())
     {
-        pos = wy - (WIN_H - L->n * SLOT_H) / 2;
-        if (pos < 0 || pos >= L->n * SLOT_H)
+        pos = wy - (compact() ? ROWS_Y : (WIN_H - len) / 2);
+        if (pos < 0 || pos >= len)
             return -1;
     }
     else
-        pos = (wy + L->offset) % listLen();
-    *r = pos % SLOT_H;
-    return pos / SLOT_H;
+        pos = (wy + L->offset) % len;
+    *r = pos % h;
+    return pos / h;
 }
 
 // ---------------------------------------------------------------------------
@@ -834,7 +865,7 @@ static bool rowOn(int row)
     return row == ROW_SHOW    ? bothKinds()
            : row == ROW_GENRE ? L->ngenres > 0
            : row == ROW_SORT  ? L->nrated > 0
-                              : L->pix != nullptr;
+                              : L->pix != nullptr && !compact();
 }
 
 static void panelFrame(uint32_t pressed, uint32_t again)
@@ -978,6 +1009,7 @@ void ngListRedraw()
     // The button that left the settings menu, often still held, is not for the list
     L->prev = ~0u;
     L->hold = 0;
+    L->offset = L->n ? offsetOf(L->sel) : 0; // namesOnly() may have changed
     L->dirty = DIRTY_ALL;
 }
 
@@ -988,22 +1020,23 @@ void ngListReveal()
 }
 
 // The carousel's own input. Returns the game to start, or -1.
-static int carouselFrame(uint32_t held, uint32_t pressed)
+static int carouselFrame(uint32_t held, uint32_t pressed, uint32_t again)
 {
     const int n = L->n;
-    if (n > 2 && L->hold >= HOLD_FRAMES)
+    if (!still() && L->hold >= (compact() ? ROW_HOLD_FRAMES : HOLD_FRAMES))
     {
         // the list runs on, the game in the middle selected; when the button
         // is let go the scroll below settles on it
+        const int game = (slotH() + FAST_FRAMES - 1) / FAST_FRAMES; // pixels a frame
         int v = 0;
         if (held & NGL_DOWN)
-            v += FAST_GAME;
+            v += game;
         if (held & NGL_UP)
-            v -= FAST_GAME;
+            v -= game;
         if (held & NGL_RIGHT)
-            v += FAST_PAGE;
+            v += page() * game;
         if (held & NGL_LEFT)
-            v -= FAST_PAGE;
+            v -= page() * game;
         if (v)
         {
             const int len = listLen();
@@ -1016,17 +1049,20 @@ static int carouselFrame(uint32_t held, uint32_t pressed)
     }
 
     int sel = L->sel;
-    if (pressed & NGL_UP)
+    // rows of text that stand still: the selection runs on while a direction is held
+    const uint32_t step = compact() && still() ? again : pressed;
+    if (step & NGL_UP)
         sel--;
-    if (pressed & NGL_DOWN)
+    if (step & NGL_DOWN)
         sel++;
     if (n > 2)
     {
         // a page: no further than the first or last game
+        const int by = page();
         if (pressed & NGL_LEFT)
-            sel = (sel == 0) ? n - 1 : (sel < 3 ? 0 : sel - 3);
+            sel = (sel == 0) ? n - 1 : (sel < by ? 0 : sel - by);
         if (pressed & NGL_RIGHT)
-            sel = (sel == n - 1) ? 0 : (sel + 3 >= n ? n - 1 : sel + 3);
+            sel = (sel == n - 1) ? 0 : (sel + by >= n ? n - 1 : sel + by);
     }
     sel = (sel + n) % n;
     if (sel != L->sel)
@@ -1034,18 +1070,18 @@ static int carouselFrame(uint32_t held, uint32_t pressed)
         L->sel = sel;
         L->dirty |= DIRTY_WINDOW | DIRTY_HEADER;
     }
-    if (n > 2)
+    if (!still())
     {
-        // scroll 8 pixels a frame towards the selection, the short way round,
-        // three times as fast when it is more than a game away
+        // scroll 8 pixels a frame (rows of text: 3) towards the selection, the short
+        // way round, faster when it is more than a game away
         const int len = listLen(), target = offsetOf(L->sel);
         if (L->offset != target)
         {
             const int diff = ((target - L->offset) % len + len) % len;
             const bool fwd = diff < len / 2;
             const int dist = fwd ? diff : len - diff;
-            const int step = dist > SLOT_H ? 24 : 8;
-            const int move = dist < step ? dist : step;
+            const int most = dist > slotH() ? (compact() ? 12 : 24) : (compact() ? 3 : 8);
+            const int move = dist < most ? dist : most;
             L->offset = fwd ? (L->offset + move) % len : (L->offset - move + len) % len;
             L->dirty |= DIRTY_WINDOW;
         }
@@ -1102,7 +1138,7 @@ int ngListFrame(uint32_t buttons, bool *changed)
     else if (pressed & NGL_START)
         infoOpen(L->list[L->sel]);
     else
-        g = carouselFrame(buttons, pressed);
+        g = carouselFrame(buttons, pressed, again);
     if (g < 0)
         picturesRead();
     return g;
@@ -1380,11 +1416,62 @@ static void infoRender()
     footer(keys);
 }
 
+// The window without the pictures: a game a row, the title and at the right its version
+static void rowsRender()
+{
+    constexpr int X0 = 3, X1 = SCR_W - 3, TITLE_X = X0 + 6, SUB_X1 = X1 - 6, GAP = 10;
+    int shown = -1, titleX1 = SUB_X1;
+    const char *title = nullptr, *sub = nullptr;
+    L->nwant = 0;
+    if (L->panel)
+        makePanel(L->panelText);
+    for (int wy = 0; wy < WIN_H; wy++)
+    {
+        const int y = WIN_Y + wy;
+        int r = 0;
+        const int k = slotAt(wy, &r);
+        C::line(y, MenuGfx::BG);
+        if (k >= 0)
+        {
+            if (k != shown)
+            {
+                shown = k;
+                const int g = L->list[k];
+                title = L->port->title(g);
+                sub = L->port->version(g);
+                if (!sub && L->port->cd(g))
+                    sub = "CD";
+                // the title is the more important one: what is left is for the version
+                titleX1 = SUB_X1;
+                if (sub)
+                {
+                    const int end = TITLE_X + MenuGfx::textWidth(title) + GAP, room = SUB_X1 - 60;
+                    titleX1 = end < room ? end : room;
+                }
+            }
+            const int top = y - r;
+            const bool on = k == L->sel;
+            if (on)
+                C::box(X0, top, L->panel ? PANEL_X1 : X1, ROW_H, 2, MenuGfx::ACCENT); // not past the panel
+            else if (r == 0 && k == 0 && !still())
+                C::fill(X0, top, X1, 1, MenuGfx::LINE); // where the list begins again
+            C::text(TITLE_X, top + 2, titleX1, title, on ? MenuGfx::ON_ACCENT : MenuGfx::TEXT);
+            if (sub)
+                C::textRight(titleX1, top + 2, SUB_X1, sub, on ? MenuGfx::ON_ACCENT : MenuGfx::SOFT);
+        }
+        if (L->panel)
+            panelRow(L->panelText, y);
+        C::show(L->circle);
+    }
+}
+
 static void carouselRender(uint8_t dirty)
 {
     if (dirty & DIRTY_HEADER)
         header();
-    if (dirty & DIRTY_WINDOW)
+    if ((dirty & DIRTY_WINDOW) && compact())
+        rowsRender();
+    else if (dirty & DIRTY_WINDOW)
     {
         L->nwant = 0; // only what is in sight now
         picture(L->list[L->sel], L->choice->picture); // the selected one first

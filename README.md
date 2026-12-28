@@ -269,6 +269,8 @@ On the MVS hardware:
 
 The games are listed in a carousel: a picture of each game, and beside it its title, year and maker, genres and rating, as one to five stars. "Neo Geo CD" is added for a disc, and the name of the set for another version of a game. The list holds up to 512 games, of which up to 256 discs.
 
+With **Pictures in list** turned off in the settings menu, the list shows only the titles, 17 on the screen, with "CD" or the name of the set at the right. LEFT and RIGHT then move ten games at a time, and a direction held for half a second scrolls on quickly. The info screen keeps its pictures.
+
 In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT three games at a time; held for 1.5 seconds, they scroll on quickly until they are released. A starts the selected game, and Select opens the settings menu. The buttons are the same as in the file browser of the other emulators, and the bottom line of the screen shows them with the names they have on the connected controller, such as O and X on a DualShock 4.
 
 **B opens the filter of the list**, which also sets the order and the picture shown. UP and DOWN choose a row, LEFT and RIGHT change it; the list behind it follows at once. B, A, Start or Select closes the filter. The choices are kept in `/SAVES/NEOGEO/NEOGEO.CFG`.
@@ -276,7 +278,7 @@ In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT t
 - *Show*: all games, the cartridge games or the Neo Geo CD discs. This row is there only when the card holds both.
 - *Genre*: all, or one of the genres of the games on the card, with its number of games.
 - *Sort*: by title, from A to Z, or by rating, the highest first. Games with the same rating are in the order of their titles, and games without a rating come last. Changing the order selects its first game. This row is there only when the card holds the game info.
-- *Picture*: the title screen, a picture of the game being played (*In-game*), or the box art. A game without the picture chosen shows its title screen, and a game without any picture a placeholder.
+- *Picture*: the title screen, a picture of the game being played (*In-game*), or the box art. A game without the picture chosen shows its title screen, and a game without any picture a placeholder. This row is there only when the list shows pictures.
 
 **Start opens the game's info screen**, with its year, maker, genres, rating and description. UP and DOWN scroll the description, LEFT and RIGHT show the other pictures of the game, A or Start starts it, and B returns to the list.
 
@@ -307,9 +309,11 @@ The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: fo
 ## Graphical menu
 
 - The game list, the settings and the messages have the same look, with the colors selected with **Theme** in the settings menu: *Dark*, *Light* or *NES grey*. The settings open in a panel; during a game, the game remains visible around and through it.
+- The picture of the splash screen shows a game playing on the arcade cabinet: a title screen and a few seconds of the game, repeated for as long as the splash screen is shown.
 - A short tune is played with the splash screen, and the line under the title ends in a firework on its last chord. The game list then opens as a circle from the firework. The tune starts 4 seconds after the video signal, because a monitor needs a few seconds before it shows a picture. Any button closes the splash screen and ends the tune. The tune can be turned off with **Startup tune** in the settings menu. The splash screen is not shown when the emulator is started from pico-bootLoader.
+- With **Pictures in list** in the settings menu, opened from the game list, the pictures in the list are turned on or off.
 - With **Button clicks** in the settings menu, a short click is heard when a button is pressed in the game list or the settings. It is off by default.
-- **System info** in the settings menu shows the version, the board the program was built for, a QR code that links to this repository, and the available space and size of the SD card, the flash memory and PSRAM.
+- **System info** in the settings menu shows the version, the board the program was built for, a QR code that links to this repository, and the available space and size of the SD card, the flash memory, the internal SRAM and PSRAM.
 
 ## Building
 

@@ -18,6 +18,7 @@ void splashPage(MenuGfx::Splash &page)
         {nullptr, "@adafruit"},
     };
     page.picture = &splashPicture;
+    page.clip = &splashPictureClip;
     page.title = "Pico-NeoGeo";
     page.subtitle = "AES, MVS and CD";
     page.credits = credits;

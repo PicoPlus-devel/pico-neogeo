@@ -17,7 +17,8 @@
  *   /metadata/neogeo/images/<kind>/<c>/<name>.555   128, ingame or boxart
  *
  * It is drawn with pico_shared's graphical menu (menu_gfx.h), in the theme of
- * the settings.
+ * the settings. With "Pictures in list" off in the settings menu the list is
+ * rows of text, 17 on the screen; the info screen keeps its pictures.
  *
  * All it needs while it is shown is in one block of PSRAM: ngListOpen() takes
  * it, ngListClose() gives it back before a game takes PSRAM. In SRAM it keeps
@@ -88,6 +89,7 @@ struct NgListPort
     const char *(*version)(int g); // which version of a title it is, or nullptr
     uint16_t *(*line)(int y);      // row y of the 320x240 screen, RGB555
     int (*theme)(void);            // the menu's colors (MenuGfx::themes)
+    bool (*namesOnly)(void);       // rows of text, without the pictures
     // The connected controller's names for A and B, a letter each, and for
     // SELECT: asked for every frame
     void (*names)(char *a, char *b, const char **select);
@@ -112,7 +114,8 @@ int ngListFrame(uint32_t buttons, bool *changed);
 // frame's pace, so that it stays ahead of the scan-out.
 void ngListRender();
 
-// The next ngListRender() draws the whole screen (after the settings menu).
+// The next ngListRender() draws the whole screen (after the settings menu,
+// where namesOnly() may have changed).
 void ngListRedraw();
 
 // The splash screen is still shown: the list appears in a growing circle.

@@ -15,6 +15,7 @@
  *   m         the settings menu left with each button still held: nothing may happen
  *   i         the info screen of every game: a description of 8 lines, 6 when the title takes two
  *   p         another controller connected (NES, DualShock, Xbox, Genesis Mini 2, NES)
+ *   n         "Pictures in list" turned on or off, as in the settings menu (LIST_NAMES=1: off from the start)
  *   ?         the games shown, printed in their order
  */
 #include "../nglist.h"
@@ -94,7 +95,9 @@ static void names(char *a, char *b, const char **select)
     a[1] = b[1] = 0;
     *select = pad == 3 ? "MODE" : "SELECT";
 }
-static const NgListPort port = {title, isCd, name, by, version, line, theme, names, &metadataCode, take, free};
+static bool onlyNames;
+static bool namesOnly() { return onlyNames; }
+static const NgListPort port = {title, isCd, name, by, version, line, theme, namesOnly, names, &metadataCode, take, free};
 namespace Frens // for menu_gfx.cpp
 {
     void *f_malloc(size_t n) { return malloc(n); }
@@ -166,6 +169,7 @@ int main(int argc, char **argv)
     std::stable_sort(games.begin(), games.end(),
                      [](const Game &a, const Game &b) { return strcasecmp(a.title.c_str(), b.title.c_str()) < 0; });
     NgListChoice choice = {};
+    onlyNames = getenv("LIST_NAMES") != nullptr;
     if (getenv("LIST_GENRE"))
         snprintf(choice.genre, sizeof(choice.genre), "%s", getenv("LIST_GENRE"));
     if (getenv("LIST_SORT"))
@@ -253,6 +257,12 @@ int main(int argc, char **argv)
         else if (*k == 'p')
         {
             pad = (pad + 1) % 4;
+            frame(0);
+        }
+        else if (*k == 'n')
+        {
+            onlyNames = !onlyNames;
+            ngListRedraw();
             frame(0);
         }
         else if (*k == '?')

@@ -238,7 +238,7 @@ static uint64_t lastFrameUs = 0;
         [MOPT_DATE_TIME] = 0,                                                             \
         [MOPT_TEAR_FREE] = 0,                                                             \
         [MOPT_REBOOT] = 0, /* shown regardless: only -1 hides it */                       \
-        [MOPT_BOX_ART] = 0, /* the list's own panel */                                    \
+        [MOPT_BOX_ART] = !(canQuit), /* pictures in the list of games */                  \
         [MOPT_MENU_TUNE] = 1, /* no ROM browser that has it */                            \
     }
 
@@ -5081,12 +5081,16 @@ static int listTheme()
 {
     return settings.lcd.menuTheme;
 }
+static bool listNamesOnly()
+{
+    return settings.lcd.menuHideArt;
+}
 static void listNames(char *a, char *b, const char **select)
 {
     getButtonLabels(a, b);
     *select = getSelectLabel();
 }
-static const NgListPort listPort = {gameTitle, listCd, listName, listBy, listVersion, fbLine, listTheme, listNames, &metadataCode, psramAlloc, psramFree};
+static const NgListPort listPort = {gameTitle, listCd, listName, listBy, listVersion, fbLine, listTheme, listNamesOnly, listNames, &metadataCode, psramAlloc, psramFree};
 
 // The pad as the list's buttons. Nothing of a combination with SELECT counts;
 // SELECT pressed and let go alone is mapPads()'s NG_IN_SELECT for a few frames.
