@@ -4029,12 +4029,14 @@ static const MenuEmulatorOption discRows[] = {
 static void setSystemRows()
 {
     const int cd = ndiscs > 0;
+    // a change of the first two rows restarts the game, when one runs
+    const uint32_t restartRows = state == State::Game ? 3 : 0;
     if (cdOn)
-        menuSetEmulatorOptions(discRows, 2);
+        menuSetEmulatorOptions(discRows, 2, restartRows);
     else if (mvsLoaded)
-        menuSetEmulatorOptions(mvsRows, 3 + cd);
+        menuSetEmulatorOptions(mvsRows, 3 + cd, restartRows);
     else
-        menuSetEmulatorOptions(aesRows, 2 + cd);
+        menuSetEmulatorOptions(aesRows, 2 + cd, restartRows);
 }
 
 // --- The BIOS, in flash -----------------------------------------------------
@@ -7532,6 +7534,7 @@ static void processPerFrame()
         }
         g_settings_visibility = (state == State::Game && ngames > 1) ? g_settings_visibility_tm_quit
                                                                       : g_settings_visibility_tm;
+        setSystemRows(); // whether a game runs now
         int rval = showSettingsMenu(true);
 
         // menu.cpp saves only down the SAVE path; `settings` only ever holds
