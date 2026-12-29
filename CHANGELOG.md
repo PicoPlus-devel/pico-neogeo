@@ -28,6 +28,7 @@ An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system o
 - **Button clicks.** With *Button clicks* in the settings menu, a short click is heard when a button is pressed in the menu. It is off by default.
 - **Loading.** The screens shown while a game is loaded, prepared or copied into flash have a new look.
 - **Carousel pictures.** Without `NeoGeoMetadata.zip` on the SD card, the list shows a QR code with its download link. The zip now has a description of every game in it.
+- **SD card.** When the board was reset while it read the SD card, the card was sometimes not found until the next reset.
 
 See [Graphical menu](https://github.com/PicoPlus-devel/pico-neogeo/blob/main/README.md#graphical-menu).
 
