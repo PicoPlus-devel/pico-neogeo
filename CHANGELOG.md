@@ -19,6 +19,17 @@ An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system o
 
 ## v0.3
 
+<table>
+  <tr>
+    <td><img width="320" alt="The game list: the title screen of Metal Slug with its title, year, maker, genres and rating, between two other games in grey" src="https://github.com/PicoPlus-devel/pico-neogeo/raw/main/docs/screenshots/carousel-list.png" /></td>
+    <td><img width="320" alt="The info screen of Metal Slug: a picture of the game being played, the year, maker, genres and rating, and the description" src="https://github.com/PicoPlus-devel/pico-neogeo/raw/main/docs/screenshots/carousel-info.png" /></td>
+  </tr>
+  <tr>
+    <td><img width="320" alt="The filter of the game list: Show, Genre, Sort and Picture, with Picture set to In-game" src="https://github.com/PicoPlus-devel/pico-neogeo/raw/main/docs/screenshots/carousel-options.png" /></td>
+    <td><img width="320" alt="The splash screen: the title and the credits, beside a drawing of an arcade cabinet" src="https://github.com/PicoPlus-devel/pico-neogeo/raw/main/docs/screenshots/splash.png" /></td>
+  </tr>
+</table>
+
 - **Game list.** The list has a new look, with larger titles, the rating as stars and the number of the selected game.
 - **Buttons in the game list.** They are now the same as in the other emulators: A plays, Start shows the game info and Select opens the settings. B opens the filter (Show, Genre, Sort and Picture). During a game, Select+Start still opens the settings. The screen shows the buttons with the names on your controller, such as O and X on a DualShock 4.
 - **Settings.** The settings open in a panel; during a game, the game stays visible behind it. The controller test and USB drive mode have a new look as well, and *System info* shows the version, the board and the free space. Changes are saved when the settings are closed, and the menu asks first when a change restarts the game.
