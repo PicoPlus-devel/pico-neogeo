@@ -1,6 +1,6 @@
 # pico-neogeo
 
-**v0.3** adds a graphical menu, with a new look for the game list, settings that open over the running game, three color themes and a splash screen with a tune.
+**v1.0** adds a graphical menu, with a new look for the game list, settings that open over the running game, three color themes and a splash screen with a tune.
 
 An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system or the Neo Geo CD, for RP2350 boards with HDMI output, and for LCD screens, starting with the Fruit Jam Touch Deck.
 
@@ -17,7 +17,7 @@ An emulator of the SNK Neo-Geo, as the AES home console, the MVS arcade system o
 
 # Changelog
 
-## v0.3
+## v1.0
 
 <table>
   <tr>
