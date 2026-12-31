@@ -19,7 +19,8 @@ and lists the sets and discs without a game on IGDB.
 A set or disc is looked for on IGDB by its title on the Neo Geo platforms,
 and taken only when IGDB's name of the game, or one of its other names, is
 that title; tools/igdb_matches.txt gives the ones that are not, and those
-that have none.
+that have none. tools/info_texts.txt has the genres and descriptions of the
+games IGDB has none of.
 
 info.tsv: three "#" lines, then a line a game, in strcmp() order: name TAB
 IGDB id TAB year TAB maker TAB rating (0-100, or empty) TAB genres (", "
@@ -278,6 +279,18 @@ def read_cd_names():
     return out
 
 
+def read_texts():
+    """{IGDB id: (genres, description)}, for what IGDB does not have"""
+    out = {}
+    with open(os.path.join(HERE, 'info_texts.txt'), encoding='ascii') as f:
+        for line in f:
+            line = line.rstrip('\n')
+            if line and not line.startswith('#'):
+                gid, genres, text = line.split('\t')
+                out[int(gid)] = (genres, text)
+    return out
+
+
 def tsv_name(s):
     return s.replace('\t', ' ').replace('\n', ' ')
 
@@ -331,6 +344,8 @@ def main():
     for name, gid in found['cart'].items():
         maker_of_id.setdefault(gid, ascii_text(tables.GAMES[set_of[name]][2]))
 
+    texts = read_texts()
+
     def row(name, gid, year, maker):
         g = games.get(gid)
         if g is None:
@@ -338,7 +353,8 @@ def main():
         r = g.get('total_rating')
         rating = int(r + 0.5) if isinstance(r, (int, float)) else ''
         text = description(g['summary']) if isinstance(g.get('summary'), str) else ''
-        return (tsv_name(name), gid, year or '', maker, rating, igdb_genres(g), text)
+        genres, own = texts.get(gid, ('', ''))
+        return (tsv_name(name), gid, year or '', maker, rating, igdb_genres(g) or genres, text or own)
 
     carts = [row(n, gid, tables.GAMES[set_of[n]][3], ascii_text(tables.GAMES[set_of[n]][2]))
              for n, gid in found['cart'].items()]

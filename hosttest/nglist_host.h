@@ -72,7 +72,8 @@ static inline FRESULT f_stat(const char *path, FILINFO *fno)
     return FR_OK;
 }
 
-static inline uint32_t time_us_32(void) { return 0; }
+inline uint32_t hostUs = 0; // a frame further each frame (listsim.cpp)
+static inline uint32_t time_us_32(void) { return hostUs; }
 static inline bool display_frame_begin(void) { return true; }
 static inline void display_frame_end(void) {}
 

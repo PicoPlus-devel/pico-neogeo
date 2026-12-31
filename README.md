@@ -12,7 +12,7 @@ The emulator can also be started from [pico-bootLoader](https://github.com/PicoP
 
 ## Quick start
 
-1. **Flash the emulator.** Download the `.uf2` for your board from the [Releases](https://github.com/PicoPlus-devel/pico-neogeo/releases) page; the table under [Supported hardware](#supported-hardware) gives the file name for each board. Hold BOOTSEL, connect the board over USB, and copy the `.uf2` onto the `RP2350` drive that appears.
+1. **Flash the emulator.** Download the `.uf2` for your board from the [Releases](https://github.com/PicoPlus-devel/pico-neogeo/releases) page; the possible configurations are listed under [Supported hardware](#supported-hardware), with the file name for each board and a link to the wiring instructions. Hold BOOTSEL, connect the board over USB, and copy the `.uf2` onto the `RP2350` drive that appears.
 2. **Prepare the SD card.** Format a microSD card as FAT32, insert it into the computer, and use [ngoTool](#pc-converter-ngotool), from the same Releases page, to put the games on it. It creates the folders and offers to download the BIOS files the card lacks: cartridge games need the UniBIOS, and Neo Geo CD discs a CD BIOS.
    - **Windows:** download and start [`ngoTool.exe`](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngoTool.exe) and select the card. Choose the folder with your games in the *Cartridges* tab and click *Convert*; for Neo Geo CD discs, use the *Neo Geo CD discs* tab and *Copy*. Then click *Install carousel pictures...* for the pictures and game info shown in the game list.
    - **Linux and macOS:** download [`ngotool.pyz`](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/ngotool.pyz), which needs Python 3.8 or later, and run these commands, with the folders of your own games, discs and card:
@@ -24,13 +24,13 @@ The emulator can also be started from [pico-bootLoader](https://github.com/PicoP
      ```
 
    The card can also be prepared by hand: see [Game data](#game-data), [Neo Geo CD](#neo-geo-cd) and [Game list](#game-list). Games and BIOS files are not part of this project, and holding the rights to them is the user's responsibility.
-3. **Play.** Insert the card, connect a controller and power on the board. In the game list, UP and DOWN choose a game, and A or Start starts it. Select opens the options of the list, and B shows information about the game. A large cartridge game takes up to about a minute and a half to start when its graphics must first be copied into flash memory; Neo Geo CD games start within a few seconds. During a game, Select+Start opens the settings menu; see [Controls](#controls).
+3. **Play.** Insert the card, connect a controller and power on the board. In the game list, UP and DOWN choose a game, and A starts it. Start shows information about the game, Select opens the settings menu, and B opens the filter of the list. A large cartridge game takes up to about a minute and a half to start when its graphics must first be copied into flash memory; Neo Geo CD games start within a few seconds. During a game, Select+Start opens the settings menu; see [Controls](#controls).
 
 ## Screenshots
 
 The pictures were captured on a PC with the [host test programs](hosttest/README.md), which run the same emulation and draw the same game list as the firmware.
 
-**The game list:** the carousel with title screens and with box art, its options, and the info screen of a game (see [Game list](#game-list)).
+**The game list:** the carousel with title screens and with box art, its filter, and the info screen of a game (see [Game list](#game-list)).
 
 <table>
   <tr>
@@ -38,8 +38,12 @@ The pictures were captured on a PC with the [host test programs](hosttest/README
     <td><img width="320" alt="The game list with box art: the box of Metal Slug, between the boxes of two other games in grey" src="docs/screenshots/carousel-boxart.png" /></td>
   </tr>
   <tr>
-    <td><img width="320" alt="The options of the game list: Show, Genre, Sort and Picture, with Picture set to In-game" src="docs/screenshots/carousel-options.png" /></td>
+    <td><img width="320" alt="The filter of the game list: Show, Genre, Sort and Picture, with Picture set to In-game" src="docs/screenshots/carousel-options.png" /></td>
     <td><img width="320" alt="The info screen of Metal Slug: a picture of the game being played, the year, maker, genres and rating, and the description" src="docs/screenshots/carousel-info.png" /></td>
+  </tr>
+  <tr>
+    <td><img width="320" alt="The splash screen: the title and the credits, beside a drawing of an arcade cabinet" src="docs/screenshots/splash.png" /></td>
+    <td></td>
   </tr>
 </table>
 
@@ -126,7 +130,7 @@ At 504 MHz the core voltage is set to 1.70 V, far above the RP2350's rating. Thi
 
 - A controller with four face buttons (a USB controller, a SNES controller or the Wii Classic Controller) has the Neo Geo controller's layout: A is the left button, B the bottom one, C the top one and D the right one.
 - On a NES controller, B is the Neo Geo's A and A is its B.
-- Start is Start. Select is the console's select button; in arcade mode it inserts a coin. Select+Start opens the settings menu.
+- Start is Start. Select is the console's select button; in arcade mode it inserts a coin. Select+Start opens the settings menu; in the game list, Select alone does (see [Game list](#game-list)).
 
 ## Game data
 
@@ -263,20 +267,22 @@ On the MVS hardware:
 
 ## Game list
 
-The games are listed in a carousel: a picture of each game, and beside it its title, year and maker, genres and rating. "Neo Geo CD" is added for a disc, and the name of the set for another version of a game. The list holds up to 512 games, of which up to 256 discs.
+The games are listed in a carousel: a picture of each game, and beside it its title, year and maker, genres and rating, as one to five stars. "Neo Geo CD" is added for a disc, and the name of the set for another version of a game. The list holds up to 512 games, of which up to 256 discs.
 
-In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT three games at a time; held for 1.5 seconds, they scroll on quickly until they are released. A or Start starts the selected game.
+With **Pictures in list** turned off in the settings menu, the list shows only the titles, 17 on the screen, with "CD" or the name of the set at the right. LEFT and RIGHT then move ten games at a time, and a direction held for half a second scrolls on quickly. The info screen keeps its pictures.
 
-**Select opens the options of the list.** UP and DOWN choose a row, LEFT and RIGHT change it; the list behind it follows at once. B, A or Select closes the options. They are kept in `/SAVES/NEOGEO/NEOGEO.CFG`.
+In the list, UP and DOWN move to the previous or next game, and LEFT and RIGHT three games at a time; held for 1.5 seconds, they scroll on quickly until they are released. A starts the selected game, and Select opens the settings menu. The buttons are the same as in the file browser of the other emulators, and the bottom line of the screen shows them with the names they have on the connected controller, such as O and X on a DualShock 4.
+
+**B opens the filter of the list**, which also sets the order and the picture shown. UP and DOWN choose a row, LEFT and RIGHT change it; the list behind it follows at once. B, A, Start or Select closes the filter. The choices are kept in `/SAVES/NEOGEO/NEOGEO.CFG`.
 
 - *Show*: all games, the cartridge games or the Neo Geo CD discs. This row is there only when the card holds both.
 - *Genre*: all, or one of the genres of the games on the card, with its number of games.
 - *Sort*: by title, from A to Z, or by rating, the highest first. Games with the same rating are in the order of their titles, and games without a rating come last. Changing the order selects its first game. This row is there only when the card holds the game info.
-- *Picture*: the title screen, a picture of the game being played (*In-game*), or the box art. A game without the picture chosen shows its title screen, and a game without any picture a placeholder.
+- *Picture*: the title screen, a picture of the game being played (*In-game*), or the box art. A game without the picture chosen shows its title screen, and a game without any picture a placeholder. This row is there only when the list shows pictures.
 
-**B opens the game's info screen**, with its year, maker, genres, rating and description. UP and DOWN scroll the description, LEFT and RIGHT show the other pictures of the game, A or Start starts it, and B returns to the list.
+**Start opens the game's info screen**, with its year, maker, genres, rating and description. UP and DOWN scroll the description, LEFT and RIGHT show the other pictures of the game, A or Start starts it, and B returns to the list.
 
-The pictures and the game info are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`, where the other emulators keep their artwork as well. [ngoTool](#pc-converter-ngotool) can install and update them too. Without them the list shows titles, and the year and maker of the cartridge games.
+The pictures and the game info are a download of each release: [NeoGeoMetadata.zip](https://github.com/PicoPlus-devel/pico-neogeo/releases/latest/download/NeoGeoMetadata.zip) (also in this repository, `metadata/NeoGeoMetadata.zip`). Unpack it to the root of the SD card; it holds the folders `Metadata/neogeo` and `Metadata/neogeocd`, where the other emulators keep their artwork as well. [ngoTool](#pc-converter-ngotool) can install and update them too. Without them the list shows titles, the year and maker of the cartridge games, and a QR code with the download link of the zip.
 
 | In each of the two folders | Contents |
 |:--|:--|
@@ -287,7 +293,7 @@ The pictures and the game info are a download of each release: [NeoGeoMetadata.z
 
 `<name>` is the name of the set, or of the disc's `.cue` sheet, and `<c>` its first character. A picture is 128 x 96 pixels. Discs are found when they are named as Redump names them. Another version of a game uses the info of its parent set, and its pictures when it has none of its own.
 
-The pictures come from [libretro-thumbnails](https://github.com/libretro-thumbnails), except the title screens of a few sets it lacks, which were made from the games. The game info comes from [IGDB](https://www.igdb.com/). The zip is made with `tools/mkmetadata.py`, and `info.tsv` with `tools/mkinfo.py`, which needs an IGDB account; the board and ngoTool need none.
+The pictures come from [libretro-thumbnails](https://github.com/libretro-thumbnails), except the title screens of a few sets it lacks, which were made from the games. The game info comes from [IGDB](https://www.igdb.com/), except the genres and descriptions of a few games it has none of, which are in `tools/info_texts.txt`. The zip is made with `tools/mkmetadata.py`, and `info.tsv` with `tools/mkinfo.py`, which needs an IGDB account; the board and ngoTool need none.
 
 On Windows, [ngoTool](#pc-converter-ngotool) picks a game's picture from its demo. The pictures can also be made from your own games on a Linux host, for example for a game the set lacks:
 
@@ -299,6 +305,16 @@ tools/mkpictures.py /path/to/roms/neogeo /path/to/roms/neogeo/uni-bios-40.zip ne
 Copy the resulting `neogeo` folder to `/metadata/neogeo` on the SD card. For Neo Geo CD discs, `tools/mkpictures.py --cd /path/to/roms/neogeocd /path/to/uni-bioscd-33.zip neogeocd` does the same with the frames listed in `tools/pictures_cd.txt`; the resulting `neogeocd` folder goes to `/metadata/neogeocd` on the card. A disc's picture is named after its `.cue` sheet. `tools/mkpictures.py` runs each game's attract mode on the host up to the frame listed for it in `tools/pictures.txt`, usually its title screen, and stores that frame at 128 x 96 pixels. It takes Darksoft folders, `.neo` files and MAME zips; `--sheet FILE.ppm` also writes all pictures to one image for checking. A game whose frame shows nothing, because part of its cartridge is not emulated yet, gets no picture. `tools/art_frames.sh` keeps a game's frames of its first 50 seconds, from which the frame for `tools/pictures.txt` is chosen.
 
 The board keeps what it found in `/roms/neogeo` in `/SAVES/NEOGEO/GAMES.IDX`: for each file and folder there, by its name, size and date, the games it holds. At the next start, entries that are unchanged are taken from this index instead of being read again, so a card with many games is listed quickly. A folder's date does not change when the files in it do, so a game listed from the index is checked again when it is started; if its files have changed, the new ones are used and the index is made anew at the next start. The index is also made anew after a firmware update. Deleting the file makes the board read every entry again. While it reads the entries, which on a card with many games can take half a minute, the board shows a progress bar.
+
+## Graphical menu
+
+- The game list, the settings and the messages have the same look, with the colors selected with **Theme** in the settings menu: *Dark*, *Light* or *NES grey*. The settings open in a panel; during a game, the game remains visible around and through it.
+- Changed settings are saved when the settings are closed, also when that is done with an entry such as *Reset Game*. **UNDO** takes back the changes made since the settings were opened, and **DEFAULT** restores the default values; SELECT goes to these two buttons. A change that restarts the board or the game asks for confirmation first.
+- The picture of the splash screen shows a game playing on the arcade cabinet: a title screen and a few seconds of the game, repeated for as long as the splash screen is shown.
+- A short tune is played with the splash screen, and the line under the title ends in a firework on its last chord. The game list then opens as a circle from the firework. The tune starts 4 seconds after the video signal, because a monitor needs a few seconds before it shows a picture. Any button closes the splash screen and ends the tune. The tune can be turned off with **Startup tune** in the settings menu. The splash screen is not shown when the emulator is started from pico-bootLoader.
+- With **Pictures in list** in the settings menu, opened from the game list, the pictures in the list are turned on or off.
+- With **Button clicks** in the settings menu, a short click is heard when a button is pressed in the game list or the settings. It is off by default.
+- **System info** in the settings menu shows the version, the board the program was built for, a QR code that links to this repository, and the available space and size of the SD card, the flash memory, the internal SRAM and PSRAM.
 
 ## Building
 
@@ -353,4 +369,4 @@ See [Licence](#licence) for the licences of the code included.
 
 ### Use of AI
 
-The emulation core (the memory maps of the AES, the MVS and the Neo Geo CD, the protection chips, the video and the sound), the reading of graphics and samples from the SD card during play, the game list, the board glue, ngoTool, the host programs and the documentation were developed by Frank Hoedemakers with the help of [Anthropic Claude](https://www.anthropic.com/claude) (Opus 5.5 and Opus 5.6).
+The emulation core (the memory maps of the AES, the MVS and the Neo Geo CD, the protection chips, the video and the sound), the reading of graphics and samples from the SD card during play, the game list and the graphical menu with its splash picture and tune, the board glue, ngoTool, the host programs and the documentation were developed by Frank Hoedemakers with the help of [Anthropic Claude](https://www.anthropic.com/claude) (Opus 5.5 and Opus 5.6).

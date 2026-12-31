@@ -19,8 +19,9 @@ ROMS=/path/to/roms/neogeo        # holds uni-bios-40.zip and one folder per game
 hosttest/build.sh                                   # -> hosttest/ng_host
 OPT="-O2" OUT=hosttest/ng_host_o2 hosttest/build.sh  # -> hosttest/ng_host_o2
 gcc -O2 -o hosttest/pagesim hosttest/pagesim.c      # -> hosttest/pagesim
-g++ -O1 -g -fsanitize=address,undefined -Wno-narrowing -std=c++17 -DNGLIST_HOST -I . -I hosttest -I neogeo -I pico_shared \
-    nglist.cpp hosttest/listsim.cpp pico_shared/FrensFonts.cpp -o hosttest/listsim   # -> hosttest/listsim
+g++ -O1 -g -fsanitize=address,undefined -Wno-narrowing -std=c++17 -DNGLIST_HOST -DMENU_GFX_HOST -DFRENS_GFX_MENU=1 -DHSTX=1 \
+    -I . -I hosttest -I neogeo -I pico_shared -I pico_shared/tools/menusim nglist.cpp hosttest/listsim.cpp \
+    pico_shared/FrensFonts.cpp pico_shared/menu_gfx.cpp -o hosttest/listsim          # -> hosttest/listsim
 ```
 
 - **`ng_host`:** built with AddressSanitizer and UndefinedBehaviorSanitizer. It reports memory errors and undefined behaviour, and runs about four times slower.
@@ -340,6 +341,8 @@ With `NG_DRYCHECK=1` in the environment, a paged run also checks each frame's pa
 `listsim` runs the board's list of games on a folder that holds `metadata/`, the unpacked `NeoGeoMetadata.zip` renamed to lower case, and writes the screen to PPM files. The last argument is the keys to press; they are listed at the top of `hosttest/listsim.cpp`.
 
 ```sh
-# three games: the list, the options, and the info screen of the second game
-./hosttest/listsim card out 'mslug|kof98|garou' '-=list;s-=options;b-d-b-=info;'
+# three games: the list, its filter, and the info screen of the second game
+./hosttest/listsim card out 'mslug|kof98|garou' '-=list;b-=filter;b-d-t-=info;'
+# every cartridge game of the table, without the pictures
+LIST_NAMES=1 ./hosttest/listsim card out all '-=names;D=scrolling;'
 ```

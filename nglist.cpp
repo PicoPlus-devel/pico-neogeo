@@ -7,9 +7,13 @@
  *   rows  16-223  the window: slots of 104 rows, a 96-row picture in each,
  *                 the selected slot in the middle (window rows 52-155)
  *   rows 224-239  the footer: the buttons
- * In a slot the picture is at x 12-139; from x 152, 20 columns of the 8x8
- * font: the title, twice as high, and up to four lines below it. The panel
- * covers that text and leaves the pictures in sight.
+ * In a slot the picture is at x 12-139; from x 150 the title, twice as large
+ * or, when it is too long for that, twice as high, and up to four lines below
+ * it. The panel covers that text and leaves the pictures in sight.
+ *
+ * Without the pictures (NgListPort::namesOnly) the slots are rows of text, 17
+ * on the screen: the title and at the right its version. Games that fit all at
+ * once stand still. As pico_shared's carousel.cpp does it.
  *
  * Nothing is kept of the drawing: a changed window is drawn again in full.
  */
@@ -21,8 +25,6 @@
 #include "ff.h"
 #endif
 #include "nglist.h"
-#include "FrensFonts.h"
-#include "frens_pixel.h"
 #include "neogeo/ng_placeholder.h"
 
 #include <ctype.h>
@@ -41,22 +43,23 @@
 #define PIC_H 96
 #define PIC_X 12
 #define PIC_Y 4 // in the slot
-#define TEXT_X 152
-#define TEXT_COLS 20
+#define TEXT_X 150
+#define TEXT_X1 314
+#define TEXT_COLS 30 // characters kept of a line, cut to the width when it is drawn
 #define TITLE_LINES 3
 #define TITLE_PITCH 18 // a title line: 16 rows (the font twice as high) and 2
 #define SUB_LINES 4
 #define SUB_PITCH 10
 #define SUB_GAP 6
-#define CENTRE ((WIN_H - SLOT_H) / 2) // window row of the selected slot's top
+#define ROW_H 12  // without the pictures: a game's row, as in the emulators' list
+#define ROWS_Y 2  // the window row of the first of 17
 
 // A direction held this long after its press scrolls on fast, the selection
 // the game in the middle: UP/DOWN a game, LEFT/RIGHT a page of three, in
 // FAST_FRAMES frames
 #define HOLD_FRAMES 90 // 1.5 s
 #define FAST_FRAMES 4
-#define FAST_GAME ((SLOT_H + FAST_FRAMES - 1) / FAST_FRAMES) // pixels a frame
-#define FAST_PAGE (3 * FAST_GAME)
+#define ROW_HOLD_FRAMES 30 // rows of text: sooner, 0.5 s
 // In the panel and on the info screen: again every 4 frames
 #define REPEAT_FRAMES 24
 #define REPEAT_EVERY 4
@@ -75,7 +78,8 @@
 #define INFO_TEXT 4400 // a line, at most (the zip's longest: 2.8 KB)
 #define INFO_PART 4096
 #define INFO_LINES 200 // the description's lines, at most
-#define INFO_COLS 38
+#define INFO_X 6
+#define INFO_X1 308
 #define INFO_PITCH 10
 #define INFO_SIDE 8        // the info screen's lines beside the picture
 #define INFO_SIDE_PITCH 12
@@ -134,12 +138,14 @@ struct Span
     int r0; // its first row in the slot
     const uint16_t *pic;
     const char *title;
-    uint8_t start[TITLE_LINES], len[TITLE_LINES];
+    uint16_t start[TITLE_LINES];
+    uint8_t len[TITLE_LINES];
     int lines;
-    const char *sub[SUB_LINES];
-    uint16_t subFg[SUB_LINES];
+    bool large; // the title: else only twice as high
+    const char *sub[SUB_LINES]; // nullptr: the rating
+    MenuGfx::Ink subFg[SUB_LINES];
     int subs;
-    char rating[16];
+    int stars; // the rating, 0-10
     int textTop, subTop; // in the slot
     bool active;
 };
@@ -167,7 +173,13 @@ struct NgList
     uint32_t prev;     // last frame's buttons
     int hold;          // frames a direction is held since its press, 0: none pressed
     uint8_t dirty;     // DIRTY_*
+    char nameA[2], nameB[2]; // the buttons, as the controller names them
+    const char *nameSelect;
     bool panel, info;  // shown
+    uint8_t reveal;    // the circle: 1 to be started, 2 growing
+    uint32_t revealAt; // us
+    int circle;        // the radius now, 0: the whole screen
+    bool noPack;       // no metadata pack on the card: the link to it
     char header[COLS + 1];
     Span spans[4]; // the window's, while drawing
     PanelText panelText;
@@ -182,7 +194,7 @@ struct NgList
     int infoShown; // description lines on the screen
     int sides;
     char side[INFO_SIDE][TEXT_COLS + 1];
-    uint16_t sideFg[INFO_SIDE];
+    MenuGfx::Ink sideFg[INFO_SIDE];
     uint16_t lineStart[INFO_LINES];
     uint8_t lineLen[INFO_LINES];
     char text[INFO_TEXT + 64]; // the game's line; then its description
@@ -208,12 +220,17 @@ struct NgList
     FIL file;
     char head[INFO_HEAD];
     char part[INFO_PART];
+    frens_pixel_t px[SCR_W]; // the line being drawn
     char name[NAME_LEN], path[PATH_LEN];
 };
 
 static NgList *L = nullptr;
 
+namespace C = MenuGfx::Canvas;
+using MenuGfx::Ink;
+
 static_assert(sizeof(ng_placeholder) == PIC_BYTES, "the placeholder is a picture");
+static_assert((WIN_H - 2 * ROWS_Y) % ROW_H == 0 && (WIN_H - ROW_H) / 2 % ROW_H == ROWS_Y, "whole rows, with one in the middle");
 
 // ---------------------------------------------------------------------------
 // Text
@@ -507,11 +524,11 @@ static void makeList(int g)
             L->sel = i;
     if (L->sel < 0)
         L->sel = L->n ? L->n - 1 : 0;
-    L->offset = L->n > 2 ? offsetOf(L->sel) : 0;
+    L->offset = L->n ? offsetOf(L->sel) : 0;
     const char *kind = bothKinds() ? names[c.show] : "";
     const char *genre = k >= 0 ? L->genre[L->order[k]] : "";
-    snprintf(L->header, sizeof(L->header), "%s%s%s - %d game%s", kind[0] || genre[0] ? kind : "picoNeoGeo",
-             kind[0] && genre[0] ? " - " : "", genre, L->n, L->n == 1 ? "" : "s");
+    snprintf(L->header, sizeof(L->header), "%s%s%s", kind[0] || genre[0] ? kind : "Neo Geo",
+             kind[0] && genre[0] ? " - " : "", genre);
     L->dirty = DIRTY_ALL;
 }
 
@@ -649,77 +666,74 @@ static void picturesRead()
 // Position
 // ---------------------------------------------------------------------------
 
+static bool compact()
+{
+    return L->port->namesOnly();
+}
+
+static int slotH()
+{
+    return compact() ? ROW_H : SLOT_H;
+}
+
+// The games that LEFT and RIGHT move
+static int page()
+{
+    return compact() ? 10 : 3;
+}
+
 static int listLen()
 {
-    return L->n * SLOT_H;
+    return L->n * slotH();
+}
+
+// All games are on the screen at once: they stand still, else the list scrolls round
+static bool still()
+{
+    return listLen() <= WIN_H;
 }
 
 // The scroll position with game k in the middle
 static int offsetOf(int k)
 {
-    return (k * SLOT_H - CENTRE + listLen()) % listLen();
+    const int h = slotH(), len = listLen();
+    return still() ? 0 : ((k * h - (WIN_H - h) / 2) % len + len) % len;
 }
 
 // The game on window row wy, as an index (-1: none), and its row in the slot
 static int slotAt(int wy, int *r)
 {
+    const int h = slotH(), len = listLen();
     int pos;
-    if (L->n <= 2)
+    if (compact() && (wy < ROWS_Y || wy >= WIN_H - ROWS_Y)) // whole rows only
+        return -1;
+    if (still())
     {
-        pos = wy - (WIN_H - L->n * SLOT_H) / 2;
-        if (pos < 0 || pos >= L->n * SLOT_H)
+        pos = wy - (compact() ? ROWS_Y : (WIN_H - len) / 2);
+        if (pos < 0 || pos >= len)
             return -1;
     }
     else
-        pos = (wy + L->offset) % listLen();
-    *r = pos % SLOT_H;
-    return pos / SLOT_H;
+        pos = (wy + L->offset) % len;
+    *r = pos % h;
+    return pos / h;
 }
 
 // ---------------------------------------------------------------------------
 // The info screen
 // ---------------------------------------------------------------------------
 
-static void addSide(uint16_t fg, const char *s)
+static void addSide(Ink fg, const char *s)
 {
-    const int n = (int)strlen(s);
-    for (int i = 0; i < n && L->sides < INFO_SIDE;)
+    uint16_t start[3];
+    uint8_t len[3];
+    const int n = MenuGfx::wrapText(s, TEXT_X1 - TEXT_X, start, len, 3);
+    for (int i = 0; i < n && L->sides < INFO_SIDE; i++)
     {
-        int next;
-        const int len = lineOf(s, n, i, TEXT_COLS, &next);
-        snprintf(L->side[L->sides], TEXT_COLS + 1, "%.*s", len, s + i);
+        snprintf(L->side[L->sides], TEXT_COLS + 1, "%.*s", len[i], s + start[i]);
         L->sideFg[L->sides++] = fg;
-        i = next;
     }
 }
-
-// The description at the start of text, broken into lines
-static void breakText()
-{
-    const char *t = L->text;
-    const int n = (int)strlen(t);
-    for (int p = 0; p < n && L->infoLines < INFO_LINES;)
-    {
-        int pe = p;
-        while (pe < n && t[pe] != '\n')
-            pe++;
-        int s = p;
-        do // (an empty line between paragraphs)
-        {
-            int next = pe;
-            const int len = lineOf(t, pe, s, INFO_COLS, &next);
-            L->lineStart[L->infoLines] = (uint16_t)s;
-            L->lineLen[L->infoLines++] = (uint8_t)len;
-            s = next;
-        } while (s < pe && L->infoLines < INFO_LINES);
-        p = pe + 1;
-    }
-}
-
-static const uint16_t white = FRENS_RGB(255, 255, 255), light = FRENS_RGB(200, 200, 200),
-                      mid = FRENS_RGB(150, 150, 150), dim = FRENS_RGB(90, 90, 90), red = FRENS_RGB(255, 64, 64),
-                      amber = FRENS_RGB(255, 200, 80), blue = FRENS_RGB(130, 190, 255),
-                      barBg = FRENS_RGB(24, 64, 128), panelBg = FRENS_RGB(24, 24, 40);
 
 // Game g's line read from its file: the lines beside the picture, and the
 // description
@@ -751,10 +765,10 @@ static void infoOpen(int g)
     char *f[7];
     const int nf = split(t, f, 7);
 
-    addSide(mid, cd ? "Neo Geo CD" : "Neo Geo");
+    addSide(MenuGfx::SOFT, cd ? "Neo Geo CD" : "Neo Geo");
     const char *version = L->port->version(g);
     if (version)
-        addSide(mid, version);
+        addSide(MenuGfx::SOFT, version);
     const char *maker = nullptr;
     int year = L->port->by(g, &maker);
     if (!year && nf >= 6)
@@ -765,16 +779,16 @@ static void infoOpen(int g)
     if (year)
     {
         snprintf(s, sizeof(s), "%d", year);
-        addSide(white, s);
+        addSide(MenuGfx::TEXT, s);
     }
     if (maker)
-        addSide(white, maker);
+        addSide(MenuGfx::TEXT, maker);
     if (nf >= 6)
-        addSide(blue, f[5]);
+        addSide(MenuGfx::SOFT, f[5]);
     if (x.rating != 255)
     {
-        snprintf(s, sizeof(s), "Rating %d/100", x.rating);
-        addSide(amber, s);
+        snprintf(s, sizeof(s), "%d of 100", x.rating);
+        addSide(MenuGfx::STAR, s);
     }
 
     // the description unescaped, to the buffer's start
@@ -787,7 +801,7 @@ static void infoOpen(int g)
             *o++ = *p;
     }
     strcpy(o, o == t ? "There is no description of this game on the card." : "\n\nGame info from IGDB.com");
-    breakText();
+    L->infoLines = MenuGfx::wrapText(t, INFO_X1 - INFO_X, L->lineStart, L->lineLen, INFO_LINES);
 }
 
 // The picture kinds the game has: those not looked for yet count
@@ -811,14 +825,14 @@ static int nextKind(int g, int kind, int d)
 
 static int infoFrame(uint32_t pressed, uint32_t again)
 {
-    if (pressed & NGL_INFO)
+    if (pressed & NGL_B)
     {
         L->info = false;
         L->nwant = 0;
         L->dirty = DIRTY_ALL;
         return -1;
     }
-    if (pressed & NGL_PLAY)
+    if (pressed & (NGL_A | NGL_START))
         return L->infoGame;
     int top = L->infoTop, kind = L->infoKind;
     if (again & NGL_UP)
@@ -851,12 +865,12 @@ static bool rowOn(int row)
     return row == ROW_SHOW    ? bothKinds()
            : row == ROW_GENRE ? L->ngenres > 0
            : row == ROW_SORT  ? L->nrated > 0
-                              : L->pix != nullptr;
+                              : L->pix != nullptr && !compact();
 }
 
 static void panelFrame(uint32_t pressed, uint32_t again)
 {
-    if (pressed & (NGL_PLAY | NGL_INFO | NGL_SELECT))
+    if (pressed & (NGL_A | NGL_B | NGL_START | NGL_SELECT))
     {
         L->panel = false;
         L->dirty = DIRTY_ALL;
@@ -959,8 +973,10 @@ bool ngListOpen(const NgListPort &port, int games, int sel, NgListChoice *choice
         snprintf(L->path, PATH_LEN, "%s/images", baseDir[cd]);
         found = f_stat(L->path, fno) == FR_OK && (fno->fattrib & AM_DIR);
     }
+    L->noPack = !found && port.code;
     if (pictures && found)
         L->pix = (uint16_t *)((uint8_t *)L + size);
+    MenuGfx::begin(port.line, port.theme(), 0, 0, L->px);
     makeList(sel);
     int with = 0;
     for (int g = 0; g < L->ngames; g++)
@@ -977,6 +993,7 @@ void ngListClose()
         return;
     if (L->slot >= 0 && L->done)
         f_close(&L->picFile);
+    MenuGfx::end();
     const NgListPort *port = L->port;
     port->free(L);
     L = nullptr;
@@ -984,74 +1001,92 @@ void ngListClose()
 
 void ngListRedraw()
 {
+    if (!L)
+        return;
+    MenuGfx::end(); // the settings menu had it, or another theme is chosen
+    MenuGfx::begin(L->port->line, L->port->theme(), 0, 0, L->px);
+    L->reveal = 0;
+    // The button that left the settings menu, often still held, is not for the list
+    L->prev = ~0u;
+    L->hold = 0;
+    L->offset = L->n ? offsetOf(L->sel) : 0; // namesOnly() may have changed
+    L->dirty = DIRTY_ALL;
+}
+
+void ngListReveal()
+{
     if (L)
-        L->dirty = DIRTY_ALL;
+        L->reveal = 1;
 }
 
 // The carousel's own input. Returns the game to start, or -1.
-static int carouselFrame(uint32_t held, uint32_t pressed)
+static int carouselFrame(uint32_t held, uint32_t pressed, uint32_t again)
 {
     const int n = L->n;
-    if (n > 2 && L->hold >= HOLD_FRAMES)
+    if (!still() && L->hold >= (compact() ? ROW_HOLD_FRAMES : HOLD_FRAMES))
     {
         // the list runs on, the game in the middle selected; when the button
         // is let go the scroll below settles on it
+        const int game = (slotH() + FAST_FRAMES - 1) / FAST_FRAMES; // pixels a frame
         int v = 0;
         if (held & NGL_DOWN)
-            v += FAST_GAME;
+            v += game;
         if (held & NGL_UP)
-            v -= FAST_GAME;
+            v -= game;
         if (held & NGL_RIGHT)
-            v += FAST_PAGE;
+            v += page() * game;
         if (held & NGL_LEFT)
-            v -= FAST_PAGE;
+            v -= page() * game;
         if (v)
         {
             const int len = listLen();
             L->offset = ((L->offset + v) % len + len) % len;
             int r;
             L->sel = slotAt(WIN_H / 2, &r);
-            L->dirty |= DIRTY_WINDOW;
+            L->dirty |= DIRTY_WINDOW | DIRTY_HEADER;
             return -1;
         }
     }
 
     int sel = L->sel;
-    if (pressed & NGL_UP)
+    // rows of text that stand still: the selection runs on while a direction is held
+    const uint32_t step = compact() && still() ? again : pressed;
+    if (step & NGL_UP)
         sel--;
-    if (pressed & NGL_DOWN)
+    if (step & NGL_DOWN)
         sel++;
     if (n > 2)
     {
         // a page: no further than the first or last game
+        const int by = page();
         if (pressed & NGL_LEFT)
-            sel = (sel == 0) ? n - 1 : (sel < 3 ? 0 : sel - 3);
+            sel = (sel == 0) ? n - 1 : (sel < by ? 0 : sel - by);
         if (pressed & NGL_RIGHT)
-            sel = (sel == n - 1) ? 0 : (sel + 3 >= n ? n - 1 : sel + 3);
+            sel = (sel == n - 1) ? 0 : (sel + by >= n ? n - 1 : sel + by);
     }
     sel = (sel + n) % n;
     if (sel != L->sel)
     {
         L->sel = sel;
-        L->dirty |= DIRTY_WINDOW;
+        L->dirty |= DIRTY_WINDOW | DIRTY_HEADER;
     }
-    if (n > 2)
+    if (!still())
     {
-        // scroll 8 pixels a frame towards the selection, the short way round,
-        // three times as fast when it is more than a game away
+        // scroll 8 pixels a frame (rows of text: 3) towards the selection, the short
+        // way round, faster when it is more than a game away
         const int len = listLen(), target = offsetOf(L->sel);
         if (L->offset != target)
         {
             const int diff = ((target - L->offset) % len + len) % len;
             const bool fwd = diff < len / 2;
             const int dist = fwd ? diff : len - diff;
-            const int step = dist > SLOT_H ? 24 : 8;
-            const int move = dist < step ? dist : step;
+            const int most = dist > slotH() ? (compact() ? 12 : 24) : (compact() ? 3 : 8);
+            const int move = dist < most ? dist : most;
             L->offset = fwd ? (L->offset + move) % len : (L->offset - move + len) % len;
             L->dirty |= DIRTY_WINDOW;
         }
     }
-    return pressed & NGL_PLAY ? L->list[L->sel] : -1;
+    return pressed & NGL_A ? L->list[L->sel] : -1;
 }
 
 int ngListFrame(uint32_t buttons, bool *changed)
@@ -1086,6 +1121,8 @@ int ngListFrame(uint32_t buttons, bool *changed)
         }
     }
     else if (pressed & NGL_SELECT)
+        g = NGL_SETTINGS;
+    else if (pressed & NGL_B)
     {
         L->row = 0;
         while (L->row < ROWS && !rowOn(L->row))
@@ -1098,10 +1135,10 @@ int ngListFrame(uint32_t buttons, bool *changed)
             L->dirty = DIRTY_ALL;
         }
     }
-    else if (pressed & NGL_INFO)
+    else if (pressed & NGL_START)
         infoOpen(L->list[L->sel]);
     else
-        g = carouselFrame(buttons, pressed);
+        g = carouselFrame(buttons, pressed, again);
     if (g < 0)
         picturesRead();
     return g;
@@ -1119,78 +1156,80 @@ static inline uint16_t grey(uint16_t c)
     return (uint16_t)((y << 10) | (y << 5) | y);
 }
 
-// Row `gr` (0-7) of n characters at x, each pixel w wide
-static void textRow(uint16_t *dst, int x, const char *s, int n, int gr, uint16_t fg, int w = 1)
+// n characters of s in the middle of x0..x1
+static void centred(int x0, int top, int x1, const char *s, int n, Ink c, C::Size size)
 {
-    for (int i = 0; i < n && x + 8 * w <= SCR_W; i++, x += 8 * w)
+    const int w = MenuGfx::textWidth(s, n) * (size == C::Size::LARGE ? 2 : 1);
+    C::part(x0 + (x1 - x0 - w) / 2, top, x1, s, n, c, size);
+}
+
+// The bars at the top and the bottom
+static void header()
+{
+    char at[24];
+    snprintf(at, sizeof(at), "%d / %d", L->sel + 1, L->n);
+    for (int y = 0; y < WIN_Y; y++)
     {
-        char c = s[i];
-        if (c < FONT_FIRST_ASCII || c >= FONT_FIRST_ASCII + FONT_N_CHARS)
-            c = ' ';
-        unsigned slice = (unsigned char)getcharslicefrom8x8font(c, gr);
-        for (uint16_t *d = dst + x; slice; slice >>= 1, d += w)
-            if (slice & 1)
-            {
-                d[0] = fg;
-                if (w == 2)
-                    d[1] = fg;
-            }
+        C::line(y, MenuGfx::BAND);
+        C::fill(0, WIN_Y - 1, SCR_W, 1, MenuGfx::ACCENT);
+        C::text(6, 4, SCR_W - 70, L->header, MenuGfx::BAND_TEXT);
+        C::textRight(SCR_W - 66, 4, SCR_W - 6, at, MenuGfx::BAND_SOFT);
+        C::show(L->circle);
     }
 }
 
-static void clearRow(uint16_t *dst)
+static void footer(const char *s)
 {
-    memset(dst, 0, SCR_W * sizeof(uint16_t));
-}
-
-static void fillRow(uint16_t *dst, int x0, int x1, uint16_t c)
-{
-    for (int x = x0; x < x1; x++)
-        dst[x] = c;
-}
-
-// A band of 16 rows with one line of text in its middle
-static void band(int y0, const char *s, uint16_t fg)
-{
-    const int n = (int)strlen(s);
-    for (int y = y0; y < y0 + 16; y++)
+    for (int y = FOOT_Y; y < SCR_H; y++)
     {
-        uint16_t *dst = L->port->line(y);
-        clearRow(dst);
-        const int gr = y - y0 - 4;
-        if (gr >= 0 && gr < 8)
-            textRow(dst, (SCR_W - 8 * n) / 2, s, n, gr, fg);
+        C::line(y, MenuGfx::BAND);
+        C::textCentre(4, FOOT_Y + 4, SCR_W - 4, s, MenuGfx::BAND_TEXT);
+        C::show(L->circle);
     }
+}
+
+// The lines of a title that is `width` wide: large when it fits in `most`
+// lines, else only twice as high
+static int titleLines(const char *s, int width, int most, uint16_t *start, uint8_t *len, bool *large)
+{
+    uint16_t st[TITLE_LINES + 1];
+    uint8_t ln[TITLE_LINES + 1];
+    int n = MenuGfx::wrapText(s, width / 2, st, ln, most + 1);
+    *large = n <= most;
+    for (int i = 0; i < n && *large; i++)
+        *large = MenuGfx::textWidth(s + st[i], ln[i]) - 1 <= width / 2; // (a word cut in two)
+    if (*large)
+        for (int i = 0; i + 1 < n; i++)
+            *large = *large && s[st[i] + ln[i]] == ' ';
+    if (!*large)
+        n = MenuGfx::wrapText(s, width, st, ln, most);
+    memcpy(start, st, n * sizeof(st[0]));
+    memcpy(len, ln, n * sizeof(ln[0]));
+    return n;
 }
 
 static void spanText(Span &s, int g)
 {
     const GameInfo &x = L->game[g];
     s.title = L->port->title(g);
-    const int n = (int)strlen(s.title);
-    for (int i = 0; i < n && s.lines < TITLE_LINES;)
-    {
-        int next;
-        const int len = lineOf(s.title, n, i, TEXT_COLS, &next);
-        s.start[s.lines] = (uint8_t)i;
-        s.len[s.lines++] = (uint8_t)len;
-        i = next;
-    }
-    auto add = [&](const char *t, uint16_t fg) {
-        if (!t || !t[0])
+    s.lines = titleLines(s.title, TEXT_X1 - TEXT_X, TITLE_LINES, s.start, s.len, &s.large);
+    auto add = [&](const char *t, Ink fg) {
+        if (t && !t[0])
             return;
         s.sub[s.subs] = t;
-        s.subFg[s.subs++] = s.active ? fg : dim;
+        s.subFg[s.subs++] = s.active ? fg : MenuGfx::SOFT;
     };
-    add(x.by, light);
-    add(x.kinds, blue);
+    add(x.by, MenuGfx::TEXT);
+    add(x.kinds, MenuGfx::SOFT);
     if (x.rating != 255)
     {
-        snprintf(s.rating, sizeof(s.rating), "Rating %d/100", x.rating);
-        add(s.rating, amber);
+        s.stars = (x.rating + 5) / 10;
+        add(nullptr, MenuGfx::STAR);
     }
     const char *version = L->port->version(g);
-    add(version ? version : L->port->cd(g) ? "Neo Geo CD" : nullptr, mid);
+    add(version ? version : L->port->cd(g) ? "Neo Geo CD" : "", MenuGfx::FOLDER);
+    if (L->noPack && s.active)
+        add("Scan to get the pictures", MenuGfx::STAR);
     const int th = s.lines ? s.lines * TITLE_PITCH - 2 : 0;
     const int h = th + (s.subs ? SUB_GAP + s.subs * SUB_PITCH - 2 : 0);
     s.textTop = PIC_Y + (PIC_H - h) / 2;
@@ -1224,16 +1263,26 @@ static int spansOf(Span *s)
     return k;
 }
 
-static void slotRow(uint16_t *dst, const Span &s, int r)
+// Row r of a slot, on screen row y
+static void codeAt(int top)
 {
-    clearRow(dst);
+    const int side = 2 * L->port->code->size + 16;
+    C::code(PIC_X + (PIC_W - side) / 2, top + (PIC_H - side) / 2, *L->port->code);
+}
+
+static void slotRow(const Span &s, int r, int y)
+{
     if (s.k < 0)
         return;
-    const int py = r - PIC_Y;
+    const int top = y - r, py = r - PIC_Y; // the slot's
+    if (L->noPack && s.active)
+        codeAt(top + PIC_Y);
+    if (s.pic && s.active)
+        C::box(PIC_X - 2, top + PIC_Y - 2, PIC_X + PIC_W + 2, PIC_H + 4, 1, MenuGfx::ACCENT);
     if (s.pic && py >= 0 && py < PIC_H)
     {
         const uint16_t *src = s.pic + 2 + py * PIC_W;
-        uint16_t *d = dst + PIC_X;
+        uint16_t *d = MenuGfx::lineBuffer() + PIC_X;
         if (s.active)
             memcpy(d, src, PIC_W * sizeof(uint16_t));
         else
@@ -1242,65 +1291,60 @@ static void slotRow(uint16_t *dst, const Span &s, int r)
     }
     if (L->panel)
         return; // over the text
-    const int ty = r - s.textTop, sy = r - s.subTop;
-    if (ty >= 0 && ty < s.lines * TITLE_PITCH && ty % TITLE_PITCH < 16)
+    const C::Size size = s.large ? C::Size::LARGE : C::Size::TALL;
+    for (int i = 0; i < s.lines; i++)
+        C::part(TEXT_X, top + s.textTop + i * TITLE_PITCH, TEXT_X1, s.title + s.start[i], s.len[i],
+                s.active ? MenuGfx::TEXT : MenuGfx::SOFT, size);
+    for (int i = 0; i < s.subs; i++)
     {
-        const int li = ty / TITLE_PITCH;
-        textRow(dst, TEXT_X, s.title + s.start[li], s.len[li], ty % TITLE_PITCH / 2, s.active ? white : dim);
-    }
-    if (sy >= 0 && sy < s.subs * SUB_PITCH && sy % SUB_PITCH < 8)
-    {
-        const int li = sy / SUB_PITCH;
-        textRow(dst, TEXT_X, s.sub[li], (int)strlen(s.sub[li]), sy % SUB_PITCH, s.subFg[li]);
+        const int t = top + s.subTop + i * SUB_PITCH;
+        if (s.sub[i])
+            C::text(TEXT_X, t, TEXT_X1, s.sub[i], s.subFg[i]);
+        else if (s.active)
+            C::stars(TEXT_X, t - 1, s.stars);
     }
 }
 
 // The panel, beside the pictures: a row's name, and below it its value
-#define PANEL_X 144
-#define PANEL_W 174
-#define PANEL_ROW 32
+#define PANEL_X 146
+#define PANEL_X1 316
+#define PANEL_ROW 28
 static void makePanel(PanelText &p)
 {
     p.rows = 0;
     for (int row = 0; row < ROWS; row++)
         if (rowOn(row))
         {
-            char v[PANEL_COLS - 3];
-            rowValue(row, v, sizeof(v));
-            snprintf(p.value[p.rows], PANEL_COLS + 1, row == L->row ? "< %s >" : "  %s", v);
+            rowValue(row, p.value[p.rows], sizeof(p.value[0]));
             p.row[p.rows++] = row;
         }
-    const int h = p.rows * PANEL_ROW + 8;
+    const int h = p.rows * PANEL_ROW + 10;
     p.y0 = WIN_Y + (WIN_H - h) / 2;
     p.y1 = p.y0 + h;
 }
 
-static void panelRow(uint16_t *dst, const PanelText &p, int y)
+static void panelRow(const PanelText &p, int y)
 {
     static const char *const names[] = {"Show", "Genre", "Sort", "Picture"};
     if (y < p.y0 || y >= p.y1)
         return;
-    if (y == p.y0 || y == p.y1 - 1)
-    {
-        fillRow(dst, PANEL_X, PANEL_X + PANEL_W, mid);
-        return;
-    }
-    fillRow(dst, PANEL_X, PANEL_X + PANEL_W, panelBg);
-    dst[PANEL_X] = dst[PANEL_X + PANEL_W - 1] = mid;
-    const int r = y - p.y0 - 4;
+    C::fill(PANEL_X, p.y0, PANEL_X1, p.y1 - p.y0, MenuGfx::ACCENT);
+    C::fill(PANEL_X + 1, p.y0 + 3, PANEL_X1 - 1, p.y1 - p.y0 - 4, MenuGfx::PANEL);
+    const int r = y - p.y0 - 5;
     if (r < 0 || r >= p.rows * PANEL_ROW)
         return;
-    const int i = r / PANEL_ROW, ry = r % PANEL_ROW;
+    const int i = r / PANEL_ROW, top = p.y0 + 5 + i * PANEL_ROW;
     const bool on = p.row[i] == L->row;
-    if (ry >= 14 && ry < 28 && on)
-        fillRow(dst, PANEL_X + 2, PANEL_X + PANEL_W - 2, barBg);
-    if (ry >= 4 && ry < 12)
+    const Ink c = on ? MenuGfx::ON_ACCENT : MenuGfx::TEXT;
+    if (on)
+        C::box(PANEL_X + 4, top + 11, PANEL_X1 - 4, 14, 2, MenuGfx::ACCENT);
+    C::text(PANEL_X + 8, top + 1, PANEL_X1 - 8, names[p.row[i]], MenuGfx::SOFT);
+    C::text(PANEL_X + (on ? 20 : 8), top + 14, PANEL_X1 - 20, p.value[i], c);
+    if (on)
     {
-        const char *s = names[p.row[i]];
-        textRow(dst, PANEL_X + 5, s, (int)strlen(s), ry - 4, mid);
+        C::text(PANEL_X + 8, top + 14, PANEL_X1 - 8, "<", c);
+        C::textRight(PANEL_X + 8, top + 14, PANEL_X1 - 8, ">", c);
     }
-    if (ry >= 17 && ry < 25)
-        textRow(dst, PANEL_X + 5, p.value[i], (int)strlen(p.value[i]), ry - 17, on ? white : light);
 }
 
 // The info screen, all of it: the title (up to two lines), the picture with
@@ -1319,71 +1363,115 @@ static void infoRender()
         own += L->game[g].pic[k] > 0 && hasKind(g, k);
     }
     char caption[24] = "";
+    if (L->noPack)
+        snprintf(caption, sizeof(caption), "Scan for pictures");
     if (pic && pic != ng_placeholder)
         snprintf(caption, sizeof(caption), own > 1 ? "< %s >" : "%s", kinds[L->infoKind]);
-    const int capLen = (int)strlen(caption);
 
     const char *title = L->port->title(g);
-    const int tn = (int)strlen(title), wide = tn < SCR_W / 16 ? 2 : 1;
-    int start[2] = {}, len[2] = {}, tl = 0;
-    for (int i = 0; i < tn && tl < 2;)
-    {
-        int next;
-        len[tl] = lineOf(title, tn, i, COLS - 2, &next);
-        start[tl++] = i;
-        i = next;
-    }
-    const int picY = 6 + TITLE_PITCH * tl + 4, capY = picY + PIC_H + 3, textY = capY + 14;
+    uint16_t start[2];
+    uint8_t len[2];
+    bool large;
+    // twice as wide only when that is one line: a second one costs two lines of the description
+    int tl = titleLines(title, INFO_X1 - INFO_X, 1, start, len, &large);
+    if (!large)
+        tl = MenuGfx::wrapText(title, INFO_X1 - INFO_X, start, len, 2);
+    const int bandH = 4 + TITLE_PITCH * tl;
+    const int picY = bandH + 5, capY = picY + PIC_H + 4, textY = capY + 13;
     L->infoShown = (FOOT_Y - textY) / INFO_PITCH;
     const int last = L->infoLines > L->infoShown ? L->infoLines - L->infoShown : 0;
     if (L->infoTop > last)
         L->infoTop = last;
-    const int barH = L->infoShown * INFO_PITCH - 2;
-    const char *foot = last ? "A play   B back   UP/DOWN scroll" : "A play   B back";
-    const int fn = (int)strlen(foot);
+    const int rating = L->game[g].rating;
 
-    for (int y = 0; y < SCR_H; y++)
+    for (int y = 0; y < FOOT_Y; y++)
     {
-        uint16_t *dst = L->port->line(y);
-        clearRow(dst);
-        const int ty = y - 6;
-        if (ty >= 0 && ty < tl * TITLE_PITCH && ty % TITLE_PITCH < 16)
-        {
-            const int i = ty / TITLE_PITCH;
-            textRow(dst, (SCR_W - 8 * wide * len[i]) / 2, title + start[i], len[i], ty % TITLE_PITCH / 2, red, wide);
-        }
+        C::line(y, MenuGfx::BG);
+        C::fill(0, 0, SCR_W, bandH, MenuGfx::BAND);
+        C::fill(0, bandH, SCR_W, 1, MenuGfx::ACCENT);
+        for (int i = 0; i < tl; i++)
+            centred(INFO_X, 3 + i * TITLE_PITCH, INFO_X1, title + start[i], len[i], MenuGfx::BAND_TEXT,
+                    large ? C::Size::LARGE : C::Size::TALL);
         const int py = y - picY;
+        if (L->noPack)
+            codeAt(picY);
+        if (pic)
+            C::box(PIC_X - 2, picY - 2, PIC_X + PIC_W + 2, PIC_H + 4, 1, MenuGfx::LINE);
         if (pic && py >= 0 && py < PIC_H)
-            memcpy(dst + PIC_X, pic + 2 + py * PIC_W, PIC_W * sizeof(uint16_t));
-        if (py >= 0 && py < L->sides * INFO_SIDE_PITCH && py % INFO_SIDE_PITCH < 8)
+            memcpy(MenuGfx::lineBuffer() + PIC_X, pic + 2 + py * PIC_W, PIC_W * sizeof(uint16_t));
+        for (int i = 0; i < L->sides; i++)
+            C::text(TEXT_X, picY + 2 + i * INFO_SIDE_PITCH, TEXT_X1, L->side[i], L->sideFg[i]);
+        if (rating != 255)
+            C::stars(TEXT_X, picY + 2 + L->sides * INFO_SIDE_PITCH, (rating + 5) / 10);
+        C::textCentre(PIC_X, capY, PIC_X + PIC_W, caption, MenuGfx::SOFT);
+        const int r = y - textY, l = L->infoTop + r / INFO_PITCH;
+        if (r >= 0 && r / INFO_PITCH < L->infoShown && l < L->infoLines)
+            C::part(INFO_X, textY + r / INFO_PITCH * INFO_PITCH, INFO_X1, L->text + L->lineStart[l], L->lineLen[l],
+                    MenuGfx::TEXT);
+        C::scrollBar(312, textY, L->infoShown * INFO_PITCH - 2, L->infoTop, L->infoShown, L->infoLines);
+        C::show();
+    }
+    char keys[40];
+    snprintf(keys, sizeof(keys), "%s Play  %s Back%s", L->nameA, L->nameB, last ? "  UP/DOWN Scroll" : "");
+    footer(keys);
+}
+
+// The window without the pictures: a game a row, the title and at the right its version
+static void rowsRender()
+{
+    constexpr int X0 = 3, X1 = SCR_W - 3, TITLE_X = X0 + 6, SUB_X1 = X1 - 6, GAP = 10;
+    int shown = -1, titleX1 = SUB_X1;
+    const char *title = nullptr, *sub = nullptr;
+    L->nwant = 0;
+    if (L->panel)
+        makePanel(L->panelText);
+    for (int wy = 0; wy < WIN_H; wy++)
+    {
+        const int y = WIN_Y + wy;
+        int r = 0;
+        const int k = slotAt(wy, &r);
+        C::line(y, MenuGfx::BG);
+        if (k >= 0)
         {
-            const char *s = L->side[py / INFO_SIDE_PITCH];
-            textRow(dst, TEXT_X, s, (int)strlen(s), py % INFO_SIDE_PITCH, L->sideFg[py / INFO_SIDE_PITCH]);
-        }
-        if (y >= capY && y < capY + 8)
-            textRow(dst, PIC_X + (PIC_W - 8 * capLen) / 2, caption, capLen, y - capY, mid);
-        const int dy = y - textY;
-        if (dy >= 0 && dy < L->infoShown * INFO_PITCH)
-        {
-            const int l = L->infoTop + dy / INFO_PITCH;
-            if (l < L->infoLines && dy % INFO_PITCH < 8)
-                textRow(dst, 4, L->text + L->lineStart[l], L->lineLen[l], dy % INFO_PITCH, light);
-            if (last && dy < barH) // the place in the text
+            if (k != shown)
             {
-                const int at = barH * L->infoTop / L->infoLines, size = barH * L->infoShown / L->infoLines;
-                fillRow(dst, 313, 316, dy >= at && dy <= at + size ? mid : panelBg);
+                shown = k;
+                const int g = L->list[k];
+                title = L->port->title(g);
+                sub = L->port->version(g);
+                if (!sub && L->port->cd(g))
+                    sub = "CD";
+                // the title is the more important one: what is left is for the version
+                titleX1 = SUB_X1;
+                if (sub)
+                {
+                    const int end = TITLE_X + MenuGfx::textWidth(title) + GAP, room = SUB_X1 - 60;
+                    titleX1 = end < room ? end : room;
+                }
             }
+            const int top = y - r;
+            const bool on = k == L->sel;
+            if (on)
+                C::box(X0, top, L->panel ? PANEL_X1 : X1, ROW_H, 2, MenuGfx::ACCENT); // not past the panel
+            else if (r == 0 && k == 0 && !still())
+                C::fill(X0, top, X1, 1, MenuGfx::LINE); // where the list begins again
+            C::text(TITLE_X, top + 2, titleX1, title, on ? MenuGfx::ON_ACCENT : MenuGfx::TEXT);
+            if (sub)
+                C::textRight(titleX1, top + 2, SUB_X1, sub, on ? MenuGfx::ON_ACCENT : MenuGfx::SOFT);
         }
-        if (y >= FOOT_Y + 4 && y < FOOT_Y + 12)
-            textRow(dst, (SCR_W - 8 * fn) / 2, foot, fn, y - FOOT_Y - 4, mid);
+        if (L->panel)
+            panelRow(L->panelText, y);
+        C::show(L->circle);
     }
 }
 
 static void carouselRender(uint8_t dirty)
 {
     if (dirty & DIRTY_HEADER)
-        band(0, L->header, red);
-    if (dirty & DIRTY_WINDOW)
+        header();
+    if ((dirty & DIRTY_WINDOW) && compact())
+        rowsRender();
+    else if (dirty & DIRTY_WINDOW)
     {
         L->nwant = 0; // only what is in sight now
         picture(L->list[L->sel], L->choice->picture); // the selected one first
@@ -1394,30 +1482,65 @@ static void carouselRender(uint8_t dirty)
         for (const Span *s = L->spans; s < L->spans + nspans; s++)
             for (int i = 0; i < s->rows; i++, y++)
             {
-                uint16_t *dst = L->port->line(y);
-                slotRow(dst, *s, s->r0 + i);
+                C::line(y, MenuGfx::BG);
+                slotRow(*s, s->r0 + i, y);
                 if (L->panel)
-                    panelRow(dst, L->panelText, y);
+                    panelRow(L->panelText, y);
+                C::show(L->circle);
             }
     }
     if (dirty & DIRTY_FOOTER)
-        band(FOOT_Y, L->panel ? "UP/DOWN LEFT/RIGHT choose   B close" : "A play   B info   SELECT options", mid);
+    {
+        char keys[56];
+        if (L->panel)
+            snprintf(keys, sizeof(keys), "UP/DOWN and LEFT/RIGHT Choose  %s Close", L->nameB);
+        else
+            snprintf(keys, sizeof(keys), "%s Play  %s Filter  START Info  %s Settings", L->nameA, L->nameB, L->nameSelect);
+        footer(keys);
+    }
 }
 
 void ngListRender()
 {
-    if (!L || !L->n || !L->dirty)
+    if (!L || !L->n)
+        return;
+    // Another controller: its names in the footer
+    char a[2], b[2];
+    const char *select;
+    L->port->names(a, b, &select);
+    if (a[0] != L->nameA[0] || b[0] != L->nameB[0] || select != L->nameSelect)
+    {
+        memcpy(L->nameA, a, sizeof(a));
+        memcpy(L->nameB, b, sizeof(b));
+        L->nameSelect = select;
+        L->dirty |= DIRTY_FOOTER;
+    }
+    if (!L->dirty && !L->reveal)
         return;
     // An SPI LCD (FRENS_LCD) still sending the last frame: drawn next time, not torn while it
     // scrolls. Elsewhere always true.
     if (!display_frame_begin())
         return;
+    if (L->reveal)
+    {
+        constexpr uint32_t TIME_US = 667000;
+        const uint32_t now = time_us_32();
+        if (L->reveal == 1)
+            L->revealAt = now;
+        L->reveal = 2;
+        const uint32_t t = (now - L->revealAt) / 1000;
+        L->circle = 1 + (int)(t * t * (MenuGfx::CIRCLE_ALL - 1) / ((TIME_US / 1000) * (TIME_US / 1000)));
+        if (L->circle >= MenuGfx::CIRCLE_ALL || L->info || L->panel)
+            L->circle = L->reveal = 0;
+        L->dirty = DIRTY_ALL;
+    }
     const uint8_t dirty = L->dirty;
     L->dirty = 0;
     if (L->info)
         infoRender();
     else
         carouselRender(dirty);
+    L->circle = 0;
     display_frame_end();
 }
 
@@ -1425,6 +1548,18 @@ void ngListRender()
 const char *ngListHeader() // listsim's check
 {
     return L->header;
+}
+bool ngListOpened() // the panel or the info screen
+{
+    return L->panel || L->info;
+}
+int ngListInfoRows() // lines of the description on the info screen
+{
+    return L->info ? L->infoShown : 0;
+}
+int ngListSelected()
+{
+    return L->sel;
 }
 int ngListGame(int k) // the k-th of the games shown, -1: no more
 {
